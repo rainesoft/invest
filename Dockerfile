@@ -9,7 +9,7 @@ WORKDIR /app
 # Copy the monorepo root config files
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 # Copy the apps and packages
-COPY apps/web ./apps/web
+COPY apps/rainebank ./apps/rainebank
 # If you have packages/strategy, copy it too
 COPY packages ./packages
 
@@ -17,7 +17,7 @@ COPY packages ./packages
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile
 
 # Build the Next.js app
-WORKDIR /app/apps/web
+WORKDIR /app/apps/rainebank
 # Next.js standalone build requires setting this env var
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm run build
@@ -31,12 +31,12 @@ RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
 # Set correct permissions
-COPY --from=builder /app/apps/web/public ./apps/web/public
+COPY --from=builder /app/apps/rainebank/public ./apps/rainebank/public
 
 # Automatically leverage output traces to reduce image size
 # https://nextjs.org/docs/advanced-features/output-file-tracing
-COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/apps/rainebank/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/apps/rainebank/.next/static ./apps/rainebank/.next/static
 
 USER nextjs
 
@@ -45,4 +45,4 @@ ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
 # Start the server
-CMD ["node", "apps/web/server.js"]
+CMD ["node", "apps/rainebank/server.js"]
