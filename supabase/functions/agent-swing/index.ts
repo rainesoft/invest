@@ -921,6 +921,21 @@ serve(async (req) => {
             let reason = "";
             if (evaluation.recommended_direction === "REQUIRE_LTF_DRILLDOWN") {
               reason = `LTF_ENTRY_WAIT: Macro trend is strong but price is overextended. Waiting for LTF pullback.`;
+              
+              const expiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
+              const targetDirection = snapshot.trend_alignment.startsWith("BULLISH") ? "LONG" : "SHORT";
+              
+              await supabase.from("trade_watchlists").update({ status: 'CANCELLED' }).eq('symbol', symbol).eq('status', 'WATCHING');
+              await supabase.from("trade_watchlists").insert({
+                symbol,
+                direction: targetDirection,
+                status: "WATCHING",
+                macro_score: String(confidence),
+                source_agent: "agent-swing",
+                current_price: snapshot.current_price,
+                context: snapshot,
+                expires_at: expiresAt
+              });
             } else {
               reason = evaluation.recommended_direction === "NONE"
                 ? `No valid swing setup identified: ${evaluation.thought_process?.slice(0, 200)}`

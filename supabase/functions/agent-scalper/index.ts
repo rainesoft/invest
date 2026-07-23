@@ -850,6 +850,21 @@ serve(async (req) => {
               let rejectReason = "";
               if (evaluation.recommended_direction === "REQUIRE_LTF_DRILLDOWN") {
                 rejectReason = `LTF_ENTRY_WAIT: Macro trend is strong but price is overextended. Waiting for LTF pullback.`;
+                
+                const expiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
+                const targetDirection = snapshot.trend_alignment.startsWith("BULLISH") ? "LONG" : "SHORT";
+                
+                await supabase.from("trade_watchlists").update({ status: 'CANCELLED' }).eq('symbol', symbol).eq('status', 'WATCHING');
+                await supabase.from("trade_watchlists").insert({
+                  symbol,
+                  direction: targetDirection,
+                  status: "WATCHING",
+                  macro_score: String(confidence_score),
+                  source_agent: "agent-scalper",
+                  current_price: snapshot.current_price,
+                  context: snapshot,
+                  expires_at: expiresAt
+                });
               } else {
                 rejectReason = !is_valid 
                   ? institutional_rationale 
