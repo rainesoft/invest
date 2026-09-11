@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+import urllib.request
+import json
+
+url = 'https://ktezlusdkqlfdwqrldtn.supabase.co/rest/v1'
+key = 'REDACTED_JWT'
+headers = {'apikey': key, 'Authorization': f'Bearer {key}'}
+
+def q(ep):
+    req = urllib.request.Request(f'{url}/{ep}', headers=headers)
+    with urllib.request.urlopen(req) as resp:
+        return json.loads(resp.read().decode())
+
+# Fetch last 25 signals to analyze 20 comprehensively
+signals = q('trade_opportunities?order=created_at.desc&limit=25')
+
+with open('scratch/signals_analysis_dump.json', 'w') as f:
+    json.dump(signals, f, indent=2)
+
+print(f"Dumped {len(signals)} signals to scratch/signals_analysis_dump.json")
