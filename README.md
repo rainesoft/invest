@@ -92,7 +92,7 @@ The system is engineered to run completely hands-off, managing its own execution
 ## 🚀 Local Development Quick Start
 
 1. **Install Dependencies**
-   If you do not have Node.js and `pnpm` installed, please refer to the [Developer Setup Guide](docs/developer_setup.md) for full installation instructions (including Mac/Homebrew). Once installed, run:
+   If you do not have Node.js and `pnpm` installed, please refer to the [Developer Setup Guide](docs/Developer%20Setup.md) for full installation instructions (including Mac/Homebrew). Once installed, run:
    ```bash
    pnpm install
    ```
@@ -121,6 +121,14 @@ The system is engineered to run completely hands-off, managing its own execution
    ```bash
    npx supabase functions deploy
    ```
+
+---
+
+## 🔒 Security
+
+- **Secrets live only in environment variables or a secret store** — local `.env` files (git-ignored), `supabase secrets set` for Edge Functions, and Supabase Vault / Azure Key Vault for runtime credentials.
+- **Never commit keys, tokens, or service-role credentials** — not in code, docs, SQL migrations, scripts, or example files. Use placeholders in `.env.example`.
+- **CI scans every push and pull request with [gitleaks](https://github.com/gitleaks/gitleaks)** (config: `.gitleaks.toml`). A finding fails the build; if a secret is ever committed, rotate it immediately — removing it from the tree does not remove it from git history.
 
 ---
 

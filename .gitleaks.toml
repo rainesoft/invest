@@ -1,0 +1,7 @@
+# Gitleaks configuration (used by the `secrets` job in .github/workflows/ci.yml).
+# Extends the built-in default ruleset. Add [allowlist] entries only for
+# confirmed false positives -- never to silence a real credential.
+title = "raine-invest gitleaks config"
+
+[extend]
+useDefault = true
