@@ -2,22 +2,126 @@ name: ci
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
+  web:
+    name: web (Next.js)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Dummy values: the build must not need real credentials.
+      NEXT_PUBLIC_SUPABASE_URL: http://localhost:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: dummy
+      SUPABASE_SERVICE_ROLE_KEY: dummy
     steps:
       - uses: actions/checkout@v4
+
+      # No `version:` -> reads "packageManager" from package.json (pnpm@10.14.0).
       - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
         with:
-          version: 9
-      - name: Setup Node
-        uses: actions/setup-node@v4
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm --filter @raine/invest lint
+
+      - name: Test
+        run: pnpm --filter @raine/invest test
+
+      - name: Build
+        run: pnpm --filter @raine/invest build
+
+      # Runs after `next build` because the build generates next-env.d.ts and
+      # .next/types, which tsconfig.json includes.
+      - name: Typecheck
+        run: pnpm --filter @raine/invest exec tsc --noEmit
+
+  edge-functions:
+    name: edge functions (Deno)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Keep Deno from resolving the pnpm workspace's package.json files;
+      # edge functions only use deno.json imports / npm: specifiers.
+      DENO_NO_PACKAGE_JSON: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
         with:
-          node-version: 20
-          cache: 'pnpm'
-      - run: pnpm install
-      - run: pnpm -r lint || true
-      - run: pnpm -r build
+          deno-version: v2.x
+          cache: true
+
+      - name: Type-check functions
+        run: deno task check
+
+      - name: Test
+        run: deno task test
+
+  secrets:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.21.2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The gitleaks CLI is used directly: gitleaks-action needs a paid licence for
+      # organisation-owned repositories.
+      - name: Install gitleaks
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+
+      # Scan only the commits introduced by this push / PR. Secrets already in history
+      # were rotated; a full-history scan runs on manual dispatch.
+      - name: Scan
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            RANGE="${BASE_SHA}..HEAD"
+          elif [ "${{ github.event_name }}" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            RANGE="${BEFORE}..HEAD"
+          else
+            RANGE=""
+          fi
+          if [ -n "$RANGE" ]; then
+            gitleaks git --redact --verbose --config .gitleaks.toml --log-opts="$RANGE" .
+          else
+            gitleaks git --redact --verbose --config .gitleaks.toml .
+          fi
+
+  python:
+    name: python scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Byte-compile scripts
+        run: python -m py_compile scripts/*.py

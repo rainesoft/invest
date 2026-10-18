@@ -1,6 +1,8 @@
-FROM node:20-alpine AS base
+FROM node:22-alpine AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
+# corepack provisions the pnpm version pinned in package.json's "packageManager"
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 
 FROM base AS builder
@@ -8,9 +10,11 @@ FROM base AS builder
 WORKDIR /app
 # Copy the monorepo root config files
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# Pre-fetch the pinned pnpm (from packageManager) so later steps don't download it
+RUN corepack install
 # Copy the apps and packages
 COPY apps/raineinvest ./apps/raineinvest
-# If you have packages/strategy, copy it too
+# Shared packages (referenced via tsconfig paths)
 COPY packages ./packages
 
 # Install dependencies for the workspace

@@ -40,10 +40,9 @@ coverage/
 .DS_Store
 Thumbs.db
 
-# Package manager files
+# Package manager files (pnpm-lock.yaml is committed; other managers' lockfiles are not used)
 package-lock.json
 yarn.lock
-pnpm-lock.yaml
 
 # TypeScript
 *.tsbuildinfo
@@ -54,7 +53,6 @@ next-env.d.ts
 .temp/
 .eslintcache
 .vercel
-supabase/config.toml
 scratch/
 .env*
 temp/
@@ -65,3 +63,7 @@ supabase/functions/temp-sql/
 
 # Confidential Documentation
 docs/confidential/
+
+# Python
+__pycache__/
+*.pyc
