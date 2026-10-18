@@ -1,9 +1,9 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isVpsRequest } from "../_shared/auth.ts";
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
-    if (req.headers.get("x-vps-secret") !== Deno.env.get("VPS_SECRET_KEY")) {
+    if (!isVpsRequest(req)) {
       return new Response("Unauthorized", { status: 401 });
     }
     const url = new URL(req.url);
@@ -147,7 +147,7 @@ serve(async (req) => {
     return new Response("OK", { headers: { "Content-Type": "text/plain" } });
   } catch (error: any) {
     console.error("Error updating VPS callback:", error);
-    return new Response(`ERROR:${error.message}`, { status: 500 });
+    return new Response("ERROR:INTERNAL", { status: 500 });
   }
 });
 

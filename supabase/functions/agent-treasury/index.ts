@@ -1,6 +1,6 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
+import { isCronRequest, isServiceRoleRequest, safeEqual, unauthorized } from "../_shared/auth.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -12,29 +12,21 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
-const ADMIN_SECRET = Deno.env.get("ADMIN_SECRET_KEY") || "SUPER_SECRET_ADMIN_KEY";
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
     if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
       return new Response(JSON.stringify({ error: "Missing Supabase credentials" }), { status: 500 });
     }
 
-    const authHeader = req.headers.get("Authorization");
-    const cronSecretHeader = req.headers.get("x-cron-secret");
-    const adminSecretHeader = req.headers.get("x-admin-secret");
-
+    // No default admin secret: an unset ADMIN_SECRET_KEY never matches.
     const isAuthorized =
-      authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` ||
-      (cronSecretHeader && CRON_SECRET && cronSecretHeader === CRON_SECRET) ||
-      (adminSecretHeader && adminSecretHeader === ADMIN_SECRET);
+      isServiceRoleRequest(req) ||
+      isCronRequest(req) ||
+      safeEqual(req.headers.get("x-admin-secret"), Deno.env.get("ADMIN_SECRET_KEY"));
 
     if (!isAuthorized) {
-      return new Response(JSON.stringify({ error: "Unauthorized" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
+      return unauthorized();
     }
 
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
@@ -60,76 +52,38 @@ serve(async (req) => {
         return new Response(JSON.stringify({ error: "Missing deposit_id" }), { status: 400 });
       }
 
-      // 1. Fetch deposit request
-      const { data: request, error: reqError } = await supabase
-        .from("deposit_requests")
-        .select("*")
-        .eq("id", depositId)
-        .single();
+      // Status check, wallet credit and ledger entry happen atomically in SQL.
+      const { data: cleared, error: clearError } = await supabase.rpc("clear_deposit", {
+        p_request_id: depositId,
+        p_actor_id: typeof body?.actor_id === "string" ? body.actor_id : null,
+      });
 
-      if (reqError || !request) {
-        return new Response(JSON.stringify({ error: "Deposit request not found" }), { status: 404 });
-      }
-
-      if (request.status !== "PENDING_CLEARANCE") {
+      if (clearError || !cleared) {
         return new Response(
-          JSON.stringify({ error: `Deposit is in status: ${request.status}. Only PENDING_CLEARANCE can be cleared.` }),
-          { status: 400 }
+          JSON.stringify({ error: "Deposit not found or not in PENDING_CLEARANCE status" }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
         );
       }
 
-      // 2. Fetch user wallet
-      const { data: wallet, error: walletError } = await supabase
-        .from("wallets")
-        .select("*")
-        .eq("id", request.wallet_id)
-        .single();
-
-      if (walletError || !wallet) {
-        return new Response(JSON.stringify({ error: "Wallet not found" }), { status: 404 });
-      }
-
+      const request = cleared as { user_id: string; amount: number; currency: string };
       const amount = Number(request.amount);
 
-      // 3. Mark deposit as CLEARED
-      const { error: updateReqError } = await supabase
-        .from("deposit_requests")
-        .update({ status: "CLEARED", updated_at: new Date().toISOString() })
-        .eq("id", depositId);
-
-      if (updateReqError) {
-        throw new Error(`Failed to update deposit status: ${updateReqError.message}`);
-      }
-
-      // 4. Update wallet balance
-      const { error: updateWalletError } = await supabase
-        .from("wallets")
-        .update({
-          balance: Number(wallet.balance || 0) + amount,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", request.wallet_id);
-
-      if (updateWalletError) {
-        throw new Error(`Failed to update wallet balance: ${updateWalletError.message}`);
-      }
-
-      // 5. Execute Internal PAMM Broker Transfer
-      const transferId = `EXN-TRF-${Math.floor(Math.random() * 1000000)}`;
+      // Broker-side PAMM transfer is not automated yet: record it as pending manual action
+      // instead of logging a fabricated SUCCESS transfer id.
       await insertAuditLog(supabase, {
-        action: "EXNESS_INTERNAL_TRANSFER_EXECUTED",
+        action: "EXNESS_INTERNAL_TRANSFER_PENDING",
         actor_type: "SYSTEM",
         entity_type: "users",
         entity_id: request.user_id,
         payload_json: {
           amount,
-          reference: request.reference_code,
-          broker_transfer_id: transferId,
-          status: "SUCCESS",
+          currency: request.currency,
+          deposit_id: depositId,
+          status: "MANUAL_ACTION_REQUIRED",
         },
       });
 
-      // 6. Record Admin Deposit Clearance in Audit Log
+      // Record Admin Deposit Clearance in Audit Log
       await insertAuditLog(supabase, {
         action: "MANUAL_DEPOSIT_CLEARANCE",
         actor_type: "ADMIN",
@@ -139,16 +93,14 @@ serve(async (req) => {
           amount,
           old_status: "PENDING_CLEARANCE",
           new_status: "CLEARED",
-          broker_transfer_id: transferId,
         },
       });
 
       return new Response(
         JSON.stringify({
           success: true,
-          message: "Deposit cleared and synced to broker",
+          message: "Deposit cleared; broker transfer pending manual action",
           deposit_id: depositId,
-          broker_transfer_id: transferId,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
@@ -166,29 +118,28 @@ serve(async (req) => {
         );
       }
 
-      console.log(`[Agent Treasury] Executing Internal Transfer of $${amount} for user ${user_id}`);
-      const transferId = `EXN-TRF-${Math.floor(Math.random() * 1000000)}`;
+      // No broker API integration exists yet: record the request for manual execution
+      // rather than reporting a fabricated successful transfer.
+      console.log(`[Agent Treasury] Internal transfer of $${amount} for user ${user_id} queued for manual execution`);
 
       await insertAuditLog(supabase, {
-        action: "EXNESS_INTERNAL_TRANSFER_EXECUTED",
+        action: "EXNESS_INTERNAL_TRANSFER_PENDING",
         actor_type: "SYSTEM",
         entity_type: "users",
         entity_id: user_id,
         payload_json: {
           amount,
           reference,
-          broker_transfer_id: transferId,
-          status: "SUCCESS",
+          status: "MANUAL_ACTION_REQUIRED",
         },
       });
 
       return new Response(
         JSON.stringify({
-          status: "success",
-          message: "Internal transfer executed",
-          broker_transfer_id: transferId,
+          status: "pending",
+          message: "Internal transfer recorded; broker execution is manual",
         }),
-        { headers: { "Content-Type": "application/json" } }
+        { status: 202, headers: { "Content-Type": "application/json" } }
       );
     }
 
@@ -196,7 +147,13 @@ serve(async (req) => {
     // ACTION 3: SYNC_BALANCE (Broker Equity Update in Treasury)
     // ─────────────────────────────────────────────────────────────
     if (action === "SYNC_BALANCE") {
-      const currentEquity = Number(body?.equity ?? 0.0);
+      const currentEquity = Number(body?.equity);
+      if (!Number.isFinite(currentEquity) || currentEquity < 0) {
+        return new Response(JSON.stringify({ error: "equity must be a non-negative number" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
 
       const { error: updateError } = await supabase
         .from("treasury_accounts")
@@ -282,7 +239,7 @@ serve(async (req) => {
     );
   } catch (error: any) {
     console.error("[Agent Treasury] Exception:", error);
-    return new Response(JSON.stringify({ error: error.message }), {
+    return new Response(JSON.stringify({ error: "Treasury operation failed" }), {
       status: 500,
       headers: { "Content-Type": "application/json" },
     });

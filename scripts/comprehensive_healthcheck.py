@@ -27,7 +27,7 @@ if ENV_PATH.exists():
                 env_vars[key.strip()] = val.strip().strip('"').strip("'")
 
 # Extract configuration
-supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL") or "https://ktezlusdkqlfdwqrldtn.supabase.co"
+supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL")
 if not supabase_url.endswith("/rest/v1"):
     rest_url = f"{supabase_url.rstrip('/')}/rest/v1"
 else:
@@ -36,8 +36,9 @@ else:
 service_role_key = (
     os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
     or env_vars.get("SUPABASE_SERVICE_ROLE_KEY")
-    or "REDACTED_JWT"
 )
+if not supabase_url or not service_role_key:
+    sys.exit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (environment or .env).")
 
 def query_table(table: str, params: str = "") -> list:
     """Query a Supabase table using PostgREST API with service role key."""

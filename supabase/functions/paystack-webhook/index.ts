@@ -1,209 +1,190 @@
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { hmac } from "https://deno.land/x/crypto@v0.10.1/hmac.ts";
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
+import { safeEqual } from "../_shared/auth.ts";
 
-const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const paystackSecretKey = Deno.env.get("PAYSTACK_SECRET_KEY")!;
+const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const paystackSecretKey = Deno.env.get("PAYSTACK_SECRET_KEY") ?? "";
+// Paystack-managed plan (used by /api/checkout/subscribe). Charges for any other plan are ignored.
+const alphaPlanCode = Deno.env.get("PAYSTACK_ALPHA_PLAN_CODE") ?? Deno.env.get("NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE") ?? "";
 
-// Paystack verifies with HMAC SHA512
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Paystack signs the raw body with HMAC-SHA512 using the secret key.
 async function verifyPaystackSignature(payload: string, signature: string): Promise<boolean> {
   if (!signature || !paystackSecretKey) return false;
-  
-  // Deno Web Crypto API implementation of HMAC-SHA512
+
   const encoder = new TextEncoder();
-  const keyBuf = encoder.encode(paystackSecretKey);
-  
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
-    keyBuf,
+    encoder.encode(paystackSecretKey),
     { name: "HMAC", hash: "SHA-512" },
     false,
-    ["sign"]
+    ["sign"],
   );
-  
-  const payloadBuf = encoder.encode(payload);
-  const signatureBuf = await crypto.subtle.sign("HMAC", cryptoKey, payloadBuf);
-  
-  // Convert ArrayBuffer to Hex String
-  const hashArray = Array.from(new Uint8Array(signatureBuf));
-  const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  
-  return hashHex === signature;
+  const signatureBuf = await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(payload));
+  const hashHex = Array.from(new Uint8Array(signatureBuf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  return safeEqual(hashHex, signature.toLowerCase());
 }
 
-serve(async (req) => {
-  if (req.method !== 'POST') {
-    return new Response('Method Not Allowed', { status: 405 });
+function ok(body: Record<string, unknown> = { received: true }): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+}
+
+/** Resolves the platform user for a Paystack customer: email first, then server-set metadata. */
+async function findUserId(supabase: SupabaseClient, data: any): Promise<string | null> {
+  const email = data?.customer?.email;
+  if (email) {
+    // Supabase Auth stores emails lower-cased.
+    const { data: row, error } = await supabase.from("users").select("id").eq("email", String(email).toLowerCase()).maybeSingle();
+    if (error) throw new Error(`User lookup failed: ${error.message}`);
+    if (row?.id) return row.id;
+  }
+
+  const metaUserId = data?.metadata?.user_id;
+  if (typeof metaUserId === "string" && UUID_RE.test(metaUserId)) {
+    const { data: row, error } = await supabase.from("users").select("id").eq("id", metaUserId).maybeSingle();
+    if (error) throw new Error(`User lookup failed: ${error.message}`);
+    if (row?.id) return row.id;
+  }
+
+  return null;
+}
+
+/** Upgrades a user whose Paystack-managed plan subscription was charged or created. */
+async function activatePlanSubscription(supabase: SupabaseClient, data: any): Promise<string> {
+  const userId = await findUserId(supabase, data);
+  if (!userId) return "USER_NOT_FOUND";
+
+  const nextBillingDate = new Date();
+  nextBillingDate.setDate(nextBillingDate.getDate() + 30);
+
+  // Paystack bills plan subscriptions itself, so billing_amount_usd stays NULL:
+  // process-recurring-billing must not charge these users a second time.
+  const { error: subError } = await supabase
+    .from("user_subscriptions")
+    .upsert({
+      user_id: userId,
+      plan_tier: "pro",
+      status: "active",
+      paystack_customer_code: data?.customer?.customer_code ?? null,
+      paystack_subscription_code: data?.subscription_code ?? null,
+      billing_amount_usd: null,
+      next_billing_date: nextBillingDate.toISOString(),
+      cancel_at_period_end: false,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "user_id" });
+  if (subError) throw new Error(`Failed to update user_subscriptions: ${subError.message}`);
+
+  const { error: riskError } = await supabase
+    .from("user_risk_settings")
+    .update({ is_live_execution_enabled: true })
+    .eq("user_id", userId);
+  if (riskError) console.error("[Paystack] Failed to enable live execution", riskError);
+
+  return "ACTIVATED";
+}
+
+Deno.serve(async (req) => {
+  if (req.method !== "POST") {
+    return new Response("Method Not Allowed", { status: 405 });
   }
 
   try {
-    const signature = req.headers.get('x-paystack-signature');
+    const signature = req.headers.get("x-paystack-signature") ?? "";
     const rawBody = await req.text();
-    
-    if (!signature) {
-      return new Response('Missing signature', { status: 401 });
-    }
 
-    const isValid = await verifyPaystackSignature(rawBody, signature);
-    
-    if (!isValid) {
-      console.error('Invalid Paystack signature');
-      return new Response('Invalid signature', { status: 401 });
+    if (!(await verifyPaystackSignature(rawBody, signature))) {
+      console.error("[Paystack] Invalid or missing signature");
+      return new Response("Invalid signature", { status: 401 });
     }
 
     const event = JSON.parse(rawBody);
-    console.log(`Received Paystack Event: ${event.event}`);
+    const data = event?.data ?? {};
+    const reference: string = typeof data.reference === "string" ? data.reference : "";
+    console.log(`[Paystack] Event ${event?.event} reference=${reference || "-"}`);
 
-    // Create Supabase client with admin privileges to bypass RLS
     const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
 
-    if (event.event === 'charge.success' && event.data.reference?.startsWith('DEP-')) {
-      const reference = event.data.reference;
-      console.log(`Processing successful deposit for reference: ${reference}`);
-      
-      // 1. Get deposit request
-      const { data: request, error: reqError } = await supabase
-        .from('deposit_requests')
-        .select('*')
-        .eq('reference_code', reference)
-        .single();
-        
-      if (reqError || !request) {
-        console.error(`Deposit request not found for reference: ${reference}`);
-        return new Response('Deposit request not found', { status: 404 });
-      }
-      
-      if (request.status !== 'PENDING_PAYMENT') {
-        console.log(`Deposit ${reference} already processed. Current status: ${request.status}`);
-        return new Response('Already processed', { status: 200 });
-      }
+    if (event.event === "charge.success") {
+      const paidMinor = Number.isSafeInteger(data.amount) ? data.amount : null;
+      const currency = typeof data.currency === "string" ? data.currency : null;
 
-      // 2. Update status to PENDING_CLEARANCE
-      await supabase
-        .from('deposit_requests')
-        .update({ status: 'PENDING_CLEARANCE' })
-        .eq('id', request.id);
-        
-      // 3. Update the wallet's ledger_balance
-      const { data: wallet, error: walletError } = await supabase
-        .from('wallets')
-        .select('ledger_balance')
-        .eq('id', request.wallet_id)
-        .single();
-        
-      if (!walletError && wallet) {
-        await supabase
-          .from('wallets')
-          .update({ ledger_balance: Number(wallet.ledger_balance) + Number(request.amount) })
-          .eq('id', request.wallet_id);
-      }
-      
-      return new Response(JSON.stringify({ received: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    }
-
-    if (event.event === 'charge.success' || event.event === 'subscription.create') {
-      const email = event.data.customer.email;
-      const customerCode = event.data.customer.customer_code;
-      
-      // Extract custom tokenized billing fields
-      const authCode = event.data.authorization?.authorization_code || null;
-      let billingAmountUSD = null;
-      
-      if (event.data.metadata && event.data.metadata.custom_fields) {
-        const amountField = event.data.metadata.custom_fields.find((f: any) => f.variable_name === 'billing_amount_usd');
-        if (amountField) {
-          billingAmountUSD = parseInt(amountField.value, 10);
+      // 1. Wallet deposit (reference created server-side by /api/wallet/deposit)
+      if (reference.startsWith("DEP-")) {
+        const { data: result, error } = await supabase.rpc("confirm_deposit_payment", {
+          p_reference: reference,
+          p_paid_amount_minor: paidMinor,
+          p_currency: currency,
+        });
+        if (error) throw new Error(`confirm_deposit_payment failed: ${error.message}`);
+        if (result !== "CONFIRMED" && result !== "ALREADY_PROCESSED") {
+          console.error(`[Paystack] Deposit ${reference} not credited: ${result} (paid ${paidMinor} ${currency})`);
         }
+        return ok({ received: true, result });
       }
 
-      console.log(`Processing successful payment for: ${email}`);
-
-      // 1. Look up the user by email in auth.users
-      const { data: users, error: userError } = await supabase.auth.admin.listUsers();
-      
-      if (userError || !users.users) {
-        throw new Error(`Failed to list users: ${userError?.message}`);
-      }
-      
-      const user = users.users.find((u: any) => u.email === email);
-
-      if (!user) {
-        console.warn(`User not found for email: ${email}. The webhook was successful but no account is linked.`);
-        return new Response('User not found but webhook processed', { status: 200 });
-      }
-
-      // Calculate next billing date (30 days from now)
-      const nextBillingDate = new Date();
-      nextBillingDate.setDate(nextBillingDate.getDate() + 30);
-
-      // 2. Update their subscription record with tokenized billing data
-      const { error: updateError } = await supabase
-        .from('user_subscriptions')
-        .update({
-          plan_tier: 'pro',
-          paystack_customer_code: customerCode,
-          paystack_auth_code: authCode,
-          billing_amount_usd: billingAmountUSD,
-          next_billing_date: nextBillingDate.toISOString(),
-          status: 'active',
-          updated_at: new Date().toISOString()
-        })
-        .eq('user_id', user.id);
-
-      if (updateError) {
-        console.error('Failed to update user_subscriptions', updateError);
-        throw updateError;
+      // 2. Server-priced subscription checkout (reference created by /api/checkout/session)
+      if (reference.startsWith("SUB-")) {
+        const { data: result, error } = await supabase.rpc("activate_subscription_checkout", {
+          p_reference: reference,
+          p_paid_amount_minor: paidMinor,
+          p_currency: currency,
+          p_customer_code: data?.customer?.customer_code ?? null,
+          p_auth_code: data?.authorization?.reusable ? data?.authorization?.authorization_code ?? null : null,
+        });
+        if (error) throw new Error(`activate_subscription_checkout failed: ${error.message}`);
+        if (result !== "ACTIVATED" && result !== "ALREADY_PROCESSED") {
+          console.error(`[Paystack] Subscription checkout ${reference} not activated: ${result} (paid ${paidMinor} ${currency})`);
+        }
+        return ok({ received: true, result });
       }
 
-      // 3. Auto-unlock Live Execution!
-      const { error: riskError } = await supabase
-        .from('user_risk_settings')
-        .update({
-          is_live_execution_enabled: true
-        })
-        .eq('user_id', user.id);
-
-      if (riskError) {
-        console.error('Failed to update user_risk_settings', riskError);
+      // 3. Renewal charged by process-recurring-billing, which already updated the subscription.
+      if (reference.startsWith("REN-")) {
+        return ok({ received: true, result: "RENEWAL_ACKNOWLEDGED" });
       }
 
-      console.log(`Successfully upgraded user ${user.id} to pro tier and unlocked live execution.`);
-    } else if (event.event === 'subscription.disable' || event.event === 'charge.failed') {
-      const email = event.data.customer.email;
-      console.log(`Processing subscription cancellation for: ${email}`);
-      
-      const { data: users, error: userError } = await supabase.auth.admin.listUsers();
-      if (userError || !users.users) throw new Error(`Failed to list users: ${userError?.message}`);
-      
-      const user = users.users.find((u: any) => u.email === email);
-      if (user) {
-        await supabase.from('user_subscriptions').update({
-          plan_tier: 'free',
-          status: 'canceled',
-          updated_at: new Date().toISOString()
-        }).eq('user_id', user.id);
-
-        await supabase.from('user_risk_settings').update({
-          is_live_execution_enabled: false
-        }).eq('user_id', user.id);
-
-        console.log(`Successfully downgraded user ${user.id} to free tier and locked live execution.`);
+      // 4. Paystack-managed plan charge
+      if (alphaPlanCode && data?.plan?.plan_code === alphaPlanCode) {
+        const result = await activatePlanSubscription(supabase, data);
+        console.log(`[Paystack] Plan charge ${reference}: ${result}`);
+        return ok({ received: true, result });
       }
+
+      console.warn(`[Paystack] Ignoring charge.success with unrecognised reference/plan: ${reference}`);
+      return ok({ received: true, result: "IGNORED" });
     }
 
-    // You can handle other events here (e.g. subscription.disable, invoice.payment_failed)
+    if (event.event === "subscription.create") {
+      if (alphaPlanCode && data?.plan?.plan_code === alphaPlanCode) {
+        const result = await activatePlanSubscription(supabase, data);
+        return ok({ received: true, result });
+      }
+      return ok({ received: true, result: "IGNORED" });
+    }
 
-    return new Response(JSON.stringify({ received: true }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' }
-    });
+    if (event.event === "subscription.disable" || event.event === "subscription.not_renew") {
+      const userId = await findUserId(supabase, data);
+      if (userId) {
+        await supabase.from("user_subscriptions").update({
+          plan_tier: "free",
+          status: "canceled",
+          updated_at: new Date().toISOString(),
+        }).eq("user_id", userId);
 
-  } catch (err: any) {
-    console.error('Webhook Error:', err.message);
-    return new Response(`Webhook Error: ${err.message}`, { status: 500 });
+        await supabase.from("user_risk_settings").update({ is_live_execution_enabled: false }).eq("user_id", userId);
+        console.log(`[Paystack] Downgraded user ${userId} after ${event.event}`);
+      }
+      return ok();
+    }
+
+    // charge.failed and other events need no state change: failed renewals are
+    // handled by process-recurring-billing, failed deposits stay PENDING_PAYMENT.
+    return ok();
+  } catch (err) {
+    console.error("[Paystack] Webhook error:", err);
+    // 500 makes Paystack retry; all handlers above are idempotent.
+    return new Response("Webhook processing failed", { status: 500 });
   }
 });
