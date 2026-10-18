@@ -1,9 +1,9 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isVpsRequest } from "../_shared/auth.ts";
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
-    if (req.headers.get("x-vps-secret") !== Deno.env.get("VPS_SECRET_KEY")) {
+    if (!isVpsRequest(req)) {
       return new Response("Unauthorized", { status: 401 });
     }
     const url = new URL(req.url);
@@ -37,6 +37,9 @@ serve(async (req) => {
 
     const trade = trades[0];
     const profitUsd = Number(profit);
+    if (!Number.isFinite(profitUsd) || !Number.isFinite(Number(closePrice))) {
+      return new Response("Invalid profit or close_price", { status: 400 });
+    }
     const isWin = profitUsd > 0;
     const finalStatus = isWin ? "WON" : "LOST";
     const closedAt = new Date().toISOString();
@@ -49,13 +52,22 @@ serve(async (req) => {
       error_message: reason
     };
 
-    // 2. Update user_trades
-    const { error: updateError } = await supabase
+    // 2. Update user_trades. Only the first close report for a trade wins, so a retried
+    // callback from the EA cannot apply the same P&L twice.
+    const { data: closedRows, error: updateError } = await supabase
       .from("user_trades")
       .update(updatePayload)
-      .eq("id", trade.id);
+      .eq("id", trade.id)
+      .not("status", "in", "(WON,LOST)")
+      .select("id");
 
     if (updateError) throw updateError;
+    if (!closedRows || closedRows.length === 0) {
+      return new Response(JSON.stringify({ ok: true, status: "ALREADY_CLOSED" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
     // 2b. Companion Breakeven Trigger
     if (finalStatus === "WON" && trade.trade_type === "QUICK_EXIT" && trade.opportunity_id) {
@@ -106,26 +118,13 @@ serve(async (req) => {
       }
     }
 
-    // 3. Update user_risk_settings (Drawdown Breaker: Capital & HWM)
+    // 3. Update user_risk_settings (Drawdown Breaker: Capital & HWM), atomically in SQL
     if (trade.user_id) {
-      const { data: userRisk } = await supabase
-        .from("user_risk_settings")
-        .select("portfolio_capital, high_water_mark_equity")
-        .eq("user_id", trade.user_id)
-        .maybeSingle();
-        
-      if (userRisk) {
-        const newCapital = Number(userRisk.portfolio_capital || 0) + profitUsd;
-        const newHighWaterMark = Math.max(Number(userRisk.high_water_mark_equity) || 0, newCapital);
-        
-        await supabase
-          .from("user_risk_settings")
-          .update({
-            portfolio_capital: newCapital,
-            high_water_mark_equity: newHighWaterMark
-          })
-          .eq("user_id", trade.user_id);
-      }
+      const { error: pnlError } = await supabase.rpc("apply_trade_close_pnl", {
+        p_user_id: trade.user_id,
+        p_profit: profitUsd,
+      });
+      if (pnlError) console.error(`[VPS History] Failed to apply P&L for trade ${trade.id}:`, pnlError);
     }
 
     // 4. Reconcile parent trade_opportunity if all legs closed
@@ -161,6 +160,6 @@ serve(async (req) => {
     return new Response("OK", { headers: { "Content-Type": "text/plain" } });
   } catch (error: any) {
     console.error("Error updating VPS history:", error);
-    return new Response(`ERROR: ${error.message}`, { status: 500 });
+    return new Response("ERROR: INTERNAL", { status: 500 });
   }
 });

@@ -529,7 +529,7 @@ Tables in non-public schemas (`net`, `cron`, `vault`) cannot be queried directly
    const recentBars = await fetchRecentBars(supabase, signal.symbol, 1);
    const currentPrice = recentBars.length > 0 ? recentBars[recentBars.length - 1].c : (defaultEntryPrice || 0);
    ```
-3. **Full Deno Typecheck Enforcement:** Ensure all Edge Functions strictly pass `deno check --import-map=supabase/functions/import_map.json <file>` prior to deployment to catch undeclared variables and type mismatches.
+3. **Full Deno Typecheck Enforcement:** Ensure all Edge Functions strictly pass `deno task check` (root `deno.json`, also run in CI) prior to deployment to catch undeclared variables and type mismatches.
 
 ---
 
@@ -562,19 +562,21 @@ Tables in non-public schemas (`net`, `cron`, `vault`) cannot be queried directly
 ## ⚠️ 1T. Database Trigger Webhook Secret Synchronization & Dual-Header Auth (HTTP 401 Prevention)
 
 > [!CAUTION]
-> **Incident (2026-09-11):** 43 consecutive database trigger calls from Postgres (`trigger_trade_executor`, `trigger_telegram_broadcast`, `handle_rejected_signal`) failed with `HTTP 401 Unauthorized`. The triggers retrieved `webhook_secret` from `vault.decrypted_secrets` (`5d8901e4-54e9-4986-a6d7-816c9468dce9`), but the deployed Edge Functions environment (`WEBHOOK_SECRET`) was desynchronized and only permitted `"FALLBACK_SECRET_123"`. This silently silenced automated Telegram broadcasts and auto-eject hooks.
+> **Incident (2026-09-11):** 43 consecutive database trigger calls from Postgres (`trigger_trade_executor`, `trigger_telegram_broadcast`, `handle_rejected_signal`) failed with `HTTP 401 Unauthorized`. The triggers retrieved `webhook_secret` from `vault.decrypted_secrets`, but the deployed Edge Functions environment (`WEBHOOK_SECRET`) was desynchronized and only permitted a hardcoded fallback value. This silently silenced automated Telegram broadcasts and auto-eject hooks.
 
 ### Standard Architecture Rules:
 1. **Dual-Header Authentication Standard:**
    All database triggers invoking Edge Functions via `net.http_post` MUST pass BOTH:
    - `x-webhook-secret`: Retrieved from `vault.decrypted_secrets WHERE name = 'webhook_secret'`.
    - `Authorization`: `Bearer <service_role_key>` retrieved from `vault.decrypted_secrets WHERE name = 'service_role_key'`.
-2. **Canonical Secret Fallback in Edge Functions:**
-   `agent-trade` and `telegram-broadcast` must accept:
-   - Matching `Deno.env.get("WEBHOOK_SECRET")`
-   - Canonical vault UUID `5d8901e4-54e9-4986-a6d7-816c9468dce9`
-   - `FALLBACK_SECRET_123`
-   - Valid Supabase Service Role Key Bearer Token
+2. **No Fallback Secrets (2026-10 security hardening):**
+   Edge Functions authenticate through `supabase/functions/_shared/auth.ts` and accept only:
+   - `x-webhook-secret` matching `Deno.env.get("WEBHOOK_SECRET")`
+   - `x-cron-secret` matching `Deno.env.get("CRON_SECRET")` (cron-invoked functions)
+   - A valid Supabase Service Role Key Bearer Token
+   Hardcoded fallback secrets were removed and the previously committed values must be treated as compromised.
+   The vault `webhook_secret` and the Edge Function `WEBHOOK_SECRET` MUST be rotated together and kept identical;
+   if the vault secret is missing, the triggers skip the call and log a `WARNING` instead of sending a fallback.
 3. **Autonomous SRE Auditing (Probe 2C):**
    `agent-sre` invokes `public.check_vault_secrets_health()` RPC hourly to verify that both `webhook_secret` and `service_role_key` are present and valid in `vault.decrypted_secrets`.
 

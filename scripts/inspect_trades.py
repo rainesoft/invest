@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import sys
 import json
 import urllib.request
 from pathlib import Path
@@ -17,12 +18,13 @@ if ENV_PATH.exists():
                 key, val = line.split("=", 1)
                 env_vars[key.strip()] = val.strip().strip('"').strip("'")
 
-supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL") or "https://ktezlusdkqlfdwqrldtn.supabase.co"
+supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL")
 service_role_key = (
     os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
     or env_vars.get("SUPABASE_SERVICE_ROLE_KEY")
-    or "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imt0ZXpsdXNka3FsZmR3cXJsZHRuIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc0NDYyNDQ2MiwiZXhwIjoyMDYwMjAwNDYyfQ.t1U0KpSeGL8SrsMDuLWVfpXI-SsV5UnJIdRIRNAi9ZM"
 )
+if not supabase_url or not service_role_key:
+    sys.exit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (environment or .env).")
 
 headers = {
     "apikey": service_role_key,

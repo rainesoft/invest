@@ -19,10 +19,10 @@ function parseEnv(filePath) {
 
 const prodEnv = parseEnv('.env');
 const serviceKey = prodEnv['SUPABASE_SERVICE_ROLE_KEY'];
-const PROJECT_URL = prodEnv['SUPABASE_URL'] || 'https://ktezlusdkqlfdwqrldtn.supabase.co';
+const PROJECT_URL = prodEnv['SUPABASE_URL'];
 
-if (!serviceKey || serviceKey === '[SENSITIVE]' || serviceKey === '') {
-  console.error("Service key missing or redacted in .env. Please check credentials.");
+if (!PROJECT_URL || !serviceKey || serviceKey === '[SENSITIVE]') {
+  console.error("SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY missing or redacted in .env. Please check credentials.");
   process.exit(1);
 }
 

@@ -1,5 +1,5 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { safeEqual } from "../_shared/auth.ts";
 
 const TELEGRAM_API = `https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_TOKEN")}`;
 
@@ -21,8 +21,18 @@ async function sendMessage(chatId: number, text: string) {
   }
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+  // Telegram echoes the secret_token given to setWebhook in this header.
+  const webhookSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
+  if (webhookSecret) {
+    if (!safeEqual(req.headers.get("X-Telegram-Bot-Api-Secret-Token"), webhookSecret)) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+  } else {
+    console.warn("[Telegram Webhook] TELEGRAM_WEBHOOK_SECRET not set; requests are not authenticated");
+  }
 
   try {
     const update = await req.json();

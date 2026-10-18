@@ -11,7 +11,7 @@
 // --- HARDCODED MASTER NODE CONFIGURATION ---
 string InpSupabaseURL = "https://ktezlusdkqlfdwqrldtn.supabase.co"; 
 string InpUserID = "912d249b-9be8-4691-a11b-5b00f386a804"; 
-string InpVPSSecret = "f4751d7f27496451f31eafbd3c937ab8036ce26ef30415b3"; 
+string InpVPSSecret = ""; // Set on the VPS only; never commit the real value. 
 // -----------------------------------------
 #define MAGIC_PAMM 410673
 #define MAGIC_HFT  410674
