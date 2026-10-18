@@ -1,13 +1,9 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from '@lib/supabase';
 import { CheckCircle, Clock, Loader2, DollarSign } from 'lucide-react';
 import toast from 'react-hot-toast';
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export default function AdminDepositsPage() {
   const [deposits, setDeposits] = useState<any[]>([]);
@@ -33,14 +29,14 @@ export default function AdminDepositsPage() {
       if (error) throw error;
       
       if (data && data.length > 0) {
-        const userIds = [...new Set(data.map(d => d.user_id))];
+        const userIds = [...new Set(data.map((d: any) => d.user_id))];
         const { data: usersData } = await supabase
           .from('users')
           .select('id, email')
           .in('id', userIds);
           
         const userMap = (usersData || []).reduce((acc: any, u: any) => ({...acc, [u.id]: u.email}), {});
-        const enrichedData = data.map(d => ({...d, user_email: userMap[d.user_id] || d.user_id}));
+        const enrichedData = data.map((d: any) => ({...d, user_email: userMap[d.user_id] || d.user_id}));
         setDeposits(enrichedData);
       } else {
         setDeposits([]);

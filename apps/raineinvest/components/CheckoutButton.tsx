@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { usePaystackPayment } from 'react-paystack';
 import { useRouter } from 'next/navigation';
 import { CreditCard, Loader2 } from 'lucide-react';
@@ -9,126 +9,117 @@ import toast from 'react-hot-toast';
 interface CheckoutButtonProps {
   email: string;
   userId: string;
-  amountUSD: number; // The base software fee in USD
+  /** Display only. The amount actually charged is set by /api/checkout/session. */
+  amountUSD: number;
 }
 
-export default function CheckoutButton({
-  email,
-  userId,
-  amountUSD,
-}: CheckoutButtonProps) {
+type CheckoutSession = {
+  reference: string;
+  amount_minor: number;
+  currency: string;
+  email: string;
+  amount_usd: number;
+};
+
+const PAYSTACK_PUBLIC_KEY = process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '';
+
+export default function CheckoutButton({ email }: CheckoutButtonProps) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
-  const [exchangeRate, setExchangeRate] = useState<number | null>(null);
   const [coupon, setCoupon] = useState('');
 
-  // Fetch the live USD -> GHS exchange rate on mount
-  useEffect(() => {
-    async function fetchRate() {
-      try {
-        const res = await fetch('https://api.exchangerate-api.com/v4/latest/USD');
-        const data = await res.json();
-        if (data && data.rates && data.rates.GHS) {
-          setExchangeRate(data.rates.GHS);
-        } else {
-          setExchangeRate(15.0); // Fallback rate if API fails
-        }
-      } catch (err) {
-        console.error("Failed to fetch exchange rate", err);
-        setExchangeRate(15.0); // Fallback rate
-      }
-    }
-    fetchRate();
-  }, []);
-
-  // Calculate dynamic amount in pesewas (lowest denomination)
-  const dynamicAmountPesewas = exchangeRate ? Math.round(amountUSD * exchangeRate * 100) : 0;
-
-  const config = {
-    reference: new Date().getTime().toString(),
+  // Base config; the server-issued session overrides reference/amount/currency
+  // at initialisation time.
+  const initializePayment = usePaystackPayment({
+    publicKey: PAYSTACK_PUBLIC_KEY,
     email,
-    amount: dynamicAmountPesewas, 
+    amount: 0,
     currency: 'GHS',
-    publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
     channels: ['card', 'bank', 'ussd', 'qr', 'mobile_money', 'bank_transfer'],
-    metadata: {
-      custom_fields: [
-        {
-          display_name: 'User ID',
-          variable_name: 'user_id',
-          value: userId,
-        },
-        {
-          display_name: 'Billing Amount USD',
-          variable_name: 'billing_amount_usd',
-          value: amountUSD,
-        }
-      ],
-    },
-  };
+  });
 
-  const handleCheckout = async () => {
-    if (!exchangeRate) return; // Prevent checkout until rate loads
-    setLoading(true);
-
-    if (coupon.trim().toUpperCase() === 'MYTRADEBUDDY') {
-      try {
-        const res = await fetch('/api/coupon', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ couponCode: coupon.trim() })
-        });
-        const data = await res.json();
-        if (res.ok) {
-          toast.success("Coupon Applied! 3 Months Free.");
-          setTimeout(() => {
-            router.refresh();
-            setLoading(false);
-          }, 1500);
-          return;
-        } else {
-          toast.error(data.error || "Invalid Coupon");
-          setLoading(false);
-          return;
-        }
-      } catch (err) {
-        toast.error("Failed to verify coupon");
+  const redeemCoupon = async (code: string) => {
+    try {
+      const res = await fetch('/api/coupon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ couponCode: code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Invalid coupon');
         setLoading(false);
         return;
       }
+      toast.success(data.message || 'Coupon applied!');
+      setTimeout(() => {
+        router.refresh();
+        setLoading(false);
+      }, 1500);
+    } catch {
+      toast.error('Failed to verify coupon');
+      setLoading(false);
+    }
+  };
+
+  const handleCheckout = async () => {
+    setLoading(true);
+
+    const code = coupon.trim();
+    if (code) {
+      await redeemCoupon(code);
+      return;
     }
 
-    console.log("PAYSTACK CONFIG DEBUG:", config);
-    if (!config.publicKey) {
-      alert("Missing Paystack Public Key! Did you restart the server?");
+    if (!PAYSTACK_PUBLIC_KEY) {
+      toast.error('Payments are not configured. Please contact support.');
       setLoading(false);
       return;
     }
-    initializePayment({ onSuccess, onClose } as any);
-  };
 
-  const initializePayment = usePaystackPayment(config);
-
-  const onSuccess = (reference: any) => {
-    setLoading(true);
-    // We refresh the router to aggressively invalidate cache and re-fetch the subscription tier
-    setTimeout(() => {
-      router.refresh();
+    let session: CheckoutSession;
+    try {
+      const res = await fetch('/api/checkout/session', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Could not start checkout');
+        setLoading(false);
+        return;
+      }
+      session = data as CheckoutSession;
+    } catch {
+      toast.error('Could not start checkout');
       setLoading(false);
-    }, 2000); // Wait a moment for webhook to process
-  };
+      return;
+    }
 
-  const onClose = () => {
-    setLoading(false);
+    initializePayment({
+      config: {
+        email: session.email,
+        reference: session.reference,
+        amount: session.amount_minor,
+        currency: session.currency,
+        channels: ['card', 'bank', 'ussd', 'qr', 'mobile_money', 'bank_transfer'],
+      },
+      onSuccess: () => {
+        // The webhook performs the upgrade; give it a moment, then refresh.
+        setTimeout(() => {
+          router.refresh();
+          setLoading(false);
+        }, 2000);
+      },
+      onClose: () => setLoading(false),
+    });
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', width: '100%' }}>
-      <input 
-        type="text" 
-        placeholder="Coupon Code (Optional)" 
+      <input
+        type="text"
+        placeholder="Coupon Code (Optional)"
         value={coupon}
         onChange={(e) => setCoupon(e.target.value)}
+        maxLength={64}
         style={{
           width: '100%',
           padding: '0.75rem',
@@ -137,7 +128,7 @@ export default function CheckoutButton({
           borderRadius: '8px',
           color: 'var(--text-primary)',
           fontSize: '0.9rem',
-          outline: 'none'
+          outline: 'none',
         }}
       />
       <button

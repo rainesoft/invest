@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
-import { createClient } from '@supabase/supabase-js';
 import { supabaseServer } from '@lib/supabase-server';
+import { isAdmin } from '@lib/auth';
 import { ThemeProvider } from '@components/ThemeProvider';
 import VaultNavbar from '@components/VaultNavbar';
 import AdminNav from '@components/AdminNav';
@@ -13,19 +13,8 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     redirect('/login');
   }
 
-  const adminSupabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
-
-  // Check if the user is an admin bypassing RLS
-  const { data: userData, error } = await adminSupabase
-    .from('users')
-    .select('is_admin')
-    .eq('id', user.id)
-    .single();
-
-  if (error || !userData?.is_admin) {
+  // Trusted admin check (is_admin RPC via service role).
+  if (!(await isAdmin(user.id))) {
     // If not an admin, redirect them back to the vault
     redirect('/wallet');
   }

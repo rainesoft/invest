@@ -1,102 +1,89 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
+import { requireUser } from '@lib/auth';
+import { supabaseAdmin } from '@lib/supabase-admin';
+import { errorResponse, readJson } from '@lib/api';
+import { depositRequestSchema, describeZodError, toMinorUnits } from '@lib/validation';
 
-const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY!;
-const NEXT_PUBLIC_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-
-const supabase = createClient(NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  const auth = await requireUser(req);
+  if (!auth.ok) return auth.response;
+  const user = auth.user;
+
+  const parsed = depositRequestSchema.safeParse(await readJson(req));
+  if (!parsed.success) {
+    return NextResponse.json({ error: describeZodError(parsed.error) }, { status: 400 });
+  }
+  const { amount, currency } = parsed.data;
+
+  const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
+  if (!paystackSecret) {
+    return errorResponse('wallet/deposit', 'PAYSTACK_SECRET_KEY missing', 'Payments are not configured');
+  }
+
   try {
-    const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Missing Authorization header' }, { status: 401 });
-    }
-
-    const token = authHeader.replace('Bearer ', '');
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-    
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const { amount, currency } = await req.json();
-    if (!amount || !currency) {
-      return NextResponse.json({ error: 'Amount and currency are required' }, { status: 400 });
-    }
-
-    // Generate unique reference code for ledger constraints
+    const supabase = supabaseAdmin();
     const reference = `DEP-${crypto.randomUUID()}`;
 
-    // 1. Get the target wallet
+    // 1. Resolve the caller's own wallet for this currency.
     const { data: wallet, error: walletError } = await supabase
       .from('wallets')
       .select('id')
       .eq('user_id', user.id)
       .eq('currency', currency)
-      .single();
+      .eq('is_platform', false)
+      .maybeSingle();
 
-    if (walletError || !wallet) {
+    if (walletError) return errorResponse('wallet/deposit', walletError);
+    if (!wallet) {
       return NextResponse.json({ error: 'Wallet not found for specified currency' }, { status: 400 });
     }
 
-    // 2. Insert into deposit_requests table as PENDING_PAYMENT
-    const { error: insertError } = await supabase
-      .from('deposit_requests')
-      .insert({
-        user_id: user.id,
-        wallet_id: wallet.id,
-        amount: amount,
-        currency: currency,
-        reference_code: reference,
-        status: 'PENDING_PAYMENT',
-        payment_gateway: 'paystack'
-      });
+    // 2. Record the intent as PENDING_PAYMENT.
+    const { error: insertError } = await supabase.from('deposit_requests').insert({
+      user_id: user.id,
+      wallet_id: wallet.id,
+      amount,
+      currency,
+      reference_code: reference,
+      status: 'PENDING_PAYMENT',
+      payment_gateway: 'paystack',
+    });
 
-    if (insertError) {
-      console.error('Failed to create deposit request:', insertError);
-      return NextResponse.json({ error: 'Failed to initiate deposit' }, { status: 500 });
-    }
+    if (insertError) return errorResponse('wallet/deposit', insertError, 'Failed to initiate deposit');
 
-    // Initialize Paystack Checkout
+    // 3. Initialise the Paystack checkout with the server-validated amount.
     const response = await fetch('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-        'Content-Type': 'application/json'
+        Authorization: `Bearer ${paystackSecret}`,
+        'Content-Type': 'application/json',
       },
       body: JSON.stringify({
         email: user.email,
-        amount: Math.round(amount * 100), // Paystack requires smallest currency unit
-        currency: currency,
-        reference: reference,
+        amount: toMinorUnits(amount),
+        currency,
+        reference,
         metadata: {
-          custom_fields: [
-            {
-              display_name: "User ID",
-              variable_name: "user_id",
-              value: user.id
-            }
-          ]
-        }
-      })
+          custom_fields: [{ display_name: 'User ID', variable_name: 'user_id', value: user.id }],
+        },
+      }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
     });
 
-    const data = await response.json();
-    
-    if (!data.status) {
-      return NextResponse.json({ error: data.message }, { status: 400 });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.status || !data?.data?.authorization_url) {
+      return errorResponse('wallet/deposit', data ?? `Paystack HTTP ${response.status}`, 'Payment provider could not start the deposit', 502);
     }
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       authorization_url: data.data.authorization_url,
-      reference: reference
+      reference,
     });
-    
-  } catch (error: any) {
-    console.error('Deposit Init Error:', error);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  } catch (err) {
+    return errorResponse('wallet/deposit', err);
   }
 }

@@ -1,18 +1,12 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { supabaseAdmin as createSupabaseAdmin } from '@lib/supabase-admin';
 
 export const dynamic = 'force-dynamic';
 
-// Initialize Supabase with Service Role Key to bypass RLS
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-  global: { fetch: (url, options) => fetch(url, { ...options, cache: 'no-store' }) }
-});
-
-export async function GET(request: Request) {
+export async function GET() {
   try {
+    // Service role (bypasses RLS); only non-sensitive columns are returned below.
+    const supabaseAdmin = createSupabaseAdmin();
     // 1. Fetch the master account's user ID securely
     const { data: masterSettings, error: masterError } = await supabaseAdmin
       .from('user_risk_settings')
