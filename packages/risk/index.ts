@@ -117,4 +117,4 @@ export function trailStop(
 export function shouldTightenTrail(rMultiple: number, lastLevel = 0) {
   // tighten when we cross discrete thresholds like +0.5R, +1R, etc.
   return nextTrailLevel(rMultiple, lastLevel) !== null;
-}
+}export * from "./sizing.ts";

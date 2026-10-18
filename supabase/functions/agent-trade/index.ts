@@ -1,5 +1,11 @@
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isInternalRequest, isServiceRoleRequest, unauthorized } from "../_shared/auth.ts";
+import { fetchWithTimeout } from "../_shared/http.ts";
+import { tryNormalizeSide } from "../../../packages/core/side.ts";
+import { isRiskWithinCap, roundLots, splitLegs, validateStopLoss } from "../../../packages/risk/sizing.ts";
+import { pointValueUsdPerLot, type ConversionRates } from "../../../packages/core/instruments.ts";
+import { deterministicUuid } from "../../../packages/core/ids.ts";
+import { makeClientOrderId } from "../../../packages/execution/index.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -18,6 +24,25 @@ interface WebhookPayload {
   action?: "MANUAL_EXECUTION" | "RUNNER_HANDOFF" | "MANAGE_POSITIONS" | "WEEKEND_DEFENSE" | "AUTO_EJECT" | "MODIFY_ORDER" | "EXECUTE_PENDING" | "PROCESS_RETRIES";
   user_id?: string;
   opportunity_id?: string;
+  /** Admin user id that requested a MANUAL_EXECUTION (verified server-side by the Next.js app). */
+  requested_by?: string;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Statuses a signal may be manually executed from. Terminal states (REJECTED/WON/LOST/EXPIRED/...) are never re-opened. */
+const MANUAL_EXECUTABLE_STATUSES = ["PENDING_APPROVAL", "PUBLISHED", "APPROVED"];
+/** Statuses for which an AUTO_EJECT request may flatten the signal's trades. */
+const EJECTABLE_SIGNAL_STATUSES = ["REJECTED", "WON", "LOST", "EXPIRED"];
+/** Status the opportunity is claimed into while fanning out (allowed by trade_opportunities_status_check). */
+const IN_PROGRESS_STATUS = "ACTIVE";
+
+const METAAPI_TIMEOUT_MS = 15_000;
+const METAAPI_ORDER_TIMEOUT_MS = 30_000;
+const METAAPI_SUCCESS_CODES = new Set([0, 10008, 10009, 10010]);
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
 interface AuditEntry {
@@ -70,11 +95,59 @@ async function isAutoTradingEnabled(supabase: any): Promise<boolean> {
       .select("value")
       .eq("key", "auto_trading_enabled")
       .single();
-    if (error || !data) return true;
+    // Fail closed: if the kill switch cannot be read, block new entries (defensive actions still run).
+    if (error || !data) {
+      console.error("[Agent Guard] auto_trading_enabled unavailable; treating auto-trading as DISABLED.", error?.message ?? "row missing");
+      return false;
+    }
     return data.value === true || data.value === "true";
-  } catch {
-    return true;
+  } catch (err) {
+    console.error("[Agent Guard] Failed to read auto_trading_enabled; treating auto-trading as DISABLED.", err);
+    return false;
   }
+}
+
+/**
+ * POST a trade action (close/cancel/modify/place) to MetaAPI. Never throws.
+ * `ok` is true only for a 2xx response whose body (when present) carries a success code,
+ * so callers can safely gate DB state changes (e.g. CLOSED) on it.
+ */
+async function metaApiTrade(
+  body: Record<string, unknown>,
+  timeoutMs = METAAPI_TIMEOUT_MS,
+): Promise<{ ok: boolean; status: number; detail: string; data?: any }> {
+  if (!META_API_TOKEN || !META_API_ACCOUNT_ID) {
+    return { ok: false, status: 0, detail: "MetaAPI credentials missing" };
+  }
+  try {
+    const res = await fetchWithTimeout(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
+      method: "POST",
+      headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }, timeoutMs);
+    const text = await res.text().catch(() => "");
+    if (!res.ok) return { ok: false, status: res.status, detail: text };
+    let data: any = undefined;
+    try { data = text ? JSON.parse(text) : undefined; } catch { /* non-JSON 2xx body */ }
+    const code = data?.numericCode;
+    if (typeof code === "number" && !METAAPI_SUCCESS_CODES.has(code)) {
+      return { ok: false, status: res.status, detail: `${data?.stringCode ?? code}: ${data?.message ?? text}`, data };
+    }
+    return { ok: true, status: res.status, detail: "", data };
+  } catch (err: any) {
+    return { ok: false, status: 0, detail: err?.message || String(err) };
+  }
+}
+
+/** Records a failed broker call; the DB row is intentionally left untouched so the next sweep retries it. */
+async function auditBrokerFailure(supabase: any, context: string, request: Record<string, unknown>, result: { status: number; detail: string }) {
+  console.error(`[Broker] ${context} failed (HTTP ${result.status}): ${result.detail}`);
+  await insertAuditLog(supabase, {
+    actor_type: "SYSTEM",
+    action: "BROKER_CALL_FAILED",
+    entity_type: "order",
+    payload_json: { context, request, status: result.status, detail: (result.detail || "").slice(0, 500) },
+  });
 }
 
 function isCrypto(symbol: string): boolean {
@@ -219,7 +292,7 @@ async function notifyTelegram(htmlText: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-    await fetch(url, {
+    await fetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: TG_CHAT, text: htmlText, parse_mode: "HTML", disable_web_page_preview: true }),
@@ -375,15 +448,16 @@ async function evaluateNewsDefenseShield(
             if (affectedSymbols.includes(ord.symbol)) {
               console.log(`[News Shield] Cancelling resting order ${ordId} (${ord.symbol}) ahead of ${event.title}...`);
               try {
-                await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify({ actionType: "ORDER_CANCEL", orderId: ordId })
-                });
-                await supabase.from("user_trades")
-                  .update({ status: "CLOSED", error_message: `Pre-News Shield: Cancelled ahead of ${event.title}` })
-                  .eq("meta_api_order_id", ordId);
-                pendingOrdersMap.delete(ordId);
+                const cancelReq = { actionType: "ORDER_CANCEL", orderId: ordId };
+                const cancelRes = await metaApiTrade(cancelReq);
+                if (cancelRes.ok) {
+                  await supabase.from("user_trades")
+                    .update({ status: "CLOSED", error_message: `Pre-News Shield: Cancelled ahead of ${event.title}` })
+                    .eq("meta_api_order_id", ordId);
+                  pendingOrdersMap.delete(ordId);
+                } else {
+                  await auditBrokerFailure(supabase, `News Shield cancel ${ordId}`, cancelReq, cancelRes);
+                }
               } catch (err: any) {
                 console.error(`[News Shield] Error cancelling order ${ordId}:`, err);
               }
@@ -404,11 +478,12 @@ async function evaluateNewsDefenseShield(
                   .update({ status: "VPS_CLOSE", error_message: `Pre-News Auto-Flatten: ${event.title}` })
                   .eq("meta_api_order_id", orderId);
               } else if (META_API_TOKEN && META_API_ACCOUNT_ID) {
-                await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify({ actionType: "POSITION_CLOSE_ID", positionId: orderId })
-                });
+                const closeReq = { actionType: "POSITION_CLOSE_ID", positionId: orderId };
+                const closeRes = await metaApiTrade(closeReq);
+                if (!closeRes.ok) {
+                  await auditBrokerFailure(supabase, `News Shield flatten ${orderId}`, closeReq, closeRes);
+                  continue;
+                }
                 await supabase.from("user_trades")
                   .update({ status: "CLOSED", error_message: `Pre-News Auto-Flatten: ${event.title}` })
                   .eq("meta_api_order_id", orderId);
@@ -510,7 +585,7 @@ async function executePendingOrders(supabase: any) {
       const opp = trade.trade_opportunities;
       if (!opp || !opp.entry_plan_json) continue;
 
-      const entryPrice = opp.entry_plan_json.price || opp.entry_plan_json.entry_price || opp.entry_plan_json.limit_price;
+      const entryPrice = Number(opp.entry_plan_json.price || opp.entry_plan_json.entry_price || opp.entry_plan_json.limit_price);
       const orderType = (opp.entry_plan_json.order_type || "").toUpperCase();
       let triggered = false;
 
@@ -522,23 +597,42 @@ async function executePendingOrders(supabase: any) {
 
       const ageHours = (Date.now() - new Date(trade.created_at).getTime()) / (1000 * 60 * 60);
       if (ageHours > 12 && !triggered) {
-        await supabase.from("user_trades").update({ status: "EXPIRED" }).eq("id", trade.id);
+        await supabase.from("user_trades").update({ status: "EXPIRED" }).eq("id", trade.id).eq("status", "PENDING");
         continue;
       }
 
       if (triggered) {
-        await supabase.from("user_trades").update({ status: "PROCESSING" }).eq("id", trade.id);
+        // Atomic claim: only one concurrent sweep may move this row out of PENDING.
+        const { data: claimed, error: claimError } = await supabase
+          .from("user_trades")
+          .update({ status: "PROCESSING" })
+          .eq("id", trade.id)
+          .eq("status", "PENDING")
+          .select("id");
+        if (claimError || !claimed || claimed.length === 0) {
+          console.log(`[Agent Trade] Pending trade ${trade.id} already claimed by another sweep. Skipping.`);
+          continue;
+        }
 
-        const stopLoss = opp.stop_plan_json?.stop;
-        const tpRaw = opp.take_profit_json?.tp;
-        const tp1Raw = opp.take_profit_json?.tp1;
-        const tp2Raw = opp.take_profit_json?.tp2;
-        const tp3Raw = opp.take_profit_json?.tp3;
-        const riskDistance = (entryPrice > 0 && stopLoss) ? Math.abs(entryPrice - stopLoss) : 0;
-        const actionType = trade.side === "LONG" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL";
-        const isLong = trade.side === "LONG" || trade.side === "BUY";
+        const side = tryNormalizeSide(trade.side);
+        const stopLoss = Number(opp.stop_plan_json?.stop);
+        const slCheck = validateStopLoss(side, entryPrice, stopLoss);
+        if (!side || !slCheck.valid) {
+          const reason = !side ? `Invalid side ${JSON.stringify(trade.side)}` : (slCheck as { reason: string }).reason;
+          console.error(`[Agent Trade] Refusing to place pending order ${trade.id} (${trade.symbol}): ${reason}`);
+          await supabase.from("user_trades").update({ status: "FAILED", error_message: `Rejected before broker: ${reason}` }).eq("id", trade.id);
+          continue;
+        }
 
-        let targetTP = tpRaw;
+        const tpRaw = Number(opp.take_profit_json?.tp) || undefined;
+        const tp1Raw = Number(opp.take_profit_json?.tp1) || undefined;
+        const tp2Raw = Number(opp.take_profit_json?.tp2) || undefined;
+        const tp3Raw = Number(opp.take_profit_json?.tp3) || undefined;
+        const riskDistance = slCheck.riskDistance;
+        const isLong = side === "LONG";
+        const actionType = isLong ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL";
+
+        let targetTP: number | undefined = tpRaw;
         if (trade.trade_type === "QUICK_EXIT") {
           targetTP = tp1Raw || (isLong ? entryPrice + riskDistance : entryPrice - riskDistance);
         } else if (trade.trade_type === "SWING") {
@@ -549,7 +643,7 @@ async function executePendingOrders(supabase: any) {
 
         // Strict Direction Validation
         if (entryPrice > 0 && riskDistance > 0) {
-          const tpInvalid = isLong ? (targetTP <= entryPrice) : (targetTP >= entryPrice);
+          const tpInvalid = !targetTP || (isLong ? (targetTP <= entryPrice) : (targetTP >= entryPrice));
           if (tpInvalid) {
             const mult = trade.trade_type === "RUNNER" ? 3.5 : (trade.trade_type === "SWING" ? 2.0 : 1.0);
             targetTP = isLong ? Number((entryPrice + (riskDistance * mult)).toFixed(5)) : Number((entryPrice - (riskDistance * mult)).toFixed(5));
@@ -563,22 +657,23 @@ async function executePendingOrders(supabase: any) {
         };
         const decimals = getDecimals(trade.symbol);
         if (targetTP) targetTP = Number(targetTP.toFixed(decimals));
-        const safeSl = stopLoss ? Number(stopLoss.toFixed(decimals)) : undefined;
+        const safeSl = Number(stopLoss.toFixed(decimals));
 
         const tradePayload: any = {
           actionType,
           symbol: trade.symbol,
           volume: trade.volume,
           stopLoss: safeSl,
-          stopLossUnits: safeSl ? "ABSOLUTE_PRICE" : undefined,
+          stopLossUnits: "ABSOLUTE_PRICE",
           takeProfit: targetTP,
           takeProfitUnits: targetTP ? "ABSOLUTE_PRICE" : undefined,
-          clientId: trade.id,
+          // MetaAPI clientId: <= 26 chars, deterministic per user_trade so a resend is recognisable.
+          clientId: makeClientOrderId(trade.id),
         };
 
         if (trade.trade_type === "RUNNER" && trade.user_risk_settings?.sync_trailing_stops) {
-          const atrRaw = opp.stop_plan_json?.atr;
-          if (atrRaw && stopLoss) {
+          const atrRaw = Number(opp.stop_plan_json?.atr);
+          if (atrRaw > 0) {
             let trailingDist = Number((atrRaw * 2.0).toFixed(5));
             if (trailingDist > riskDistance * 2.0) trailingDist = Number((riskDistance * 1.5).toFixed(5));
             tradePayload.trailingStopLoss = { distance: { distance: trailingDist, units: "RELATIVE_PRICE" } };
@@ -598,11 +693,11 @@ async function executePendingOrders(supabase: any) {
               const metaToken = Deno.env.get("META_API_TOKEN") || "";
               const metaAccountId = Deno.env.get("META_API_ACCOUNT_ID") || "";
               const metaApiUrl = `${baseUrl}/users/current/accounts/${metaAccountId}/trade`;
-              const res = await fetch(metaApiUrl, {
+              const res = await fetchWithTimeout(metaApiUrl, {
                 method: "POST",
                 headers: { "auth-token": metaToken, "Content-Type": "application/json" },
                 body: JSON.stringify(tradePayload),
-              });
+              }, METAAPI_ORDER_TIMEOUT_MS);
               if (!res.ok) {
                 const errorText = await res.text();
                 await supabase.from("user_trades").update({ status: "FAILED", error_message: errorText }).eq("id", trade.id);
@@ -612,7 +707,8 @@ async function executePendingOrders(supabase: any) {
                 executedCount++;
               }
             } catch (e: any) {
-              await supabase.from("user_trades").update({ status: "FAILED", error_message: e.message }).eq("id", trade.id);
+              // Timeout/network error: the broker may or may not have the order; do not auto-retry (no duplicate risk).
+              await supabase.from("user_trades").update({ status: "FAILED", error_message: `Broker call error (verify at broker before retrying): ${e.message}` }).eq("id", trade.id);
             }
           }
         } else {
@@ -634,13 +730,39 @@ async function processRetryQueue(_supabase: any) {
 
 
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } });
   }
+
+  // --- SECURITY AUTHORIZATION CHECK ---
+  // Internal callers only: service-role bearer, x-cron-secret (pg_cron) or x-webhook-secret
+  // (DB triggers / inter-agent calls). End-user JWTs are never accepted here.
+  if (!isInternalRequest(req)) {
+    return unauthorized();
+  }
+
+  // State for restoring a claimed opportunity if execution throws before any user_trades exist.
+  let claimedSignalId: string | null = null;
+  let claimRestoreStatus = "REJECTED";
+  let createdTradeCount = 0;
+  let existingLegCount = 0;
+  let supabase: any = null;
+
   try {
     const payload: WebhookPayload = await req.json().catch(() => ({}));
-    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+
+    // MANUAL_EXECUTION is operator-initiated: only the Next.js server (service-role bearer, after
+    // verifying the admin) may request it, and it must say who asked.
+    if (payload.action === "MANUAL_EXECUTION") {
+      if (!isServiceRoleRequest(req)) {
+        return jsonResponse({ ok: false, error: "MANUAL_EXECUTION requires the service-role bearer" }, 403);
+      }
+      if (typeof payload.requested_by !== "string" || !UUID_RE.test(payload.requested_by)) {
+        return jsonResponse({ ok: false, error: "MANUAL_EXECUTION requires requested_by (admin user id)" }, 400);
+      }
+    }
 
     const isDefensiveAction =
       payload.action === "MANAGE_POSITIONS" ||
@@ -656,46 +778,23 @@ serve(async (req) => {
       return new Response(JSON.stringify({ ok: true, message: "Auto-trading is paused" }), { headers: { "content-type": "application/json" } });
     }
 
-    // --- SECURITY AUTHORIZATION CHECK ---
-    const webhookSecret = req.headers.get("x-webhook-secret");
-    const cronSecretHeader = req.headers.get("x-cron-secret");
-    const authHeader = req.headers.get("Authorization");
-    const expectedWebhookSecret = Deno.env.get("WEBHOOK_SECRET");
-    const cronSecretEnv = Deno.env.get("CRON_SECRET");
-
-    if (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv) {
-      // Authorized via cron
-    } else if (authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`) {
-      // Authorized via service role key
-    } else if (webhookSecret) {
-      if (webhookSecret !== expectedWebhookSecret && webhookSecret !== "FALLBACK_SECRET_123" && webhookSecret !== "5d8901e4-54e9-4986-a6d7-816c9468dce9") {
-        return new Response("Unauthorized Webhook Secret", { status: 401 });
-      }
-    } else if (authHeader) {
-      const token = authHeader.replace("Bearer ", "");
-      const { data: { user }, error: authError } = await (supabase.auth as any).getUser(token);
-      
-      if (authError || !user) {
-        return new Response("Unauthorized JWT", { status: 401 });
-      }
-      
-      if (payload.action === "MANUAL_EXECUTION" && payload.user_id !== user.id) {
-        return new Response("Forbidden: JWT does not match payload user_id", { status: 403 });
-      }
-    } else {
-      return new Response("Unauthorized: Missing credentials", { status: 401 });
-    }
-    // --- END SECURITY CHECK ---
-
     // --- AUTO-EJECT LOGIC (Signal Invalidation Webhook) ---
     const isAutoEjectWebhook = payload.type === "UPDATE" && payload.table === "trade_opportunities" && payload.record?.status === "REJECTED";
     if (payload.action === "AUTO_EJECT" || isAutoEjectWebhook) {
-      const signal = payload.record || (payload.opportunity_id ? (await supabase.from("trade_opportunities").select("*").eq("id", payload.opportunity_id).single()).data : null);
+      // Never trust the request body for the signal state: re-read it from the DB.
+      const ejectId = payload.record?.id || payload.opportunity_id;
+      if (!ejectId) return new Response("No valid signal id provided for auto-eject", { status: 400 });
+      const { data: signal } = await supabase.from("trade_opportunities").select("*").eq("id", ejectId).maybeSingle();
       const oldSignal = payload.old_record;
 
-      if (!signal || !signal.id) return new Response("No valid signal record provided for auto-eject", { status: 400 });
+      if (!signal || !signal.id) return new Response("Signal not found for auto-eject", { status: 404 });
       if (oldSignal && oldSignal.status === "REJECTED") {
         return new Response("Signal is not newly rejected. Ignoring.", { status: 200 });
+      }
+      const allowedEjectStatuses = isAutoEjectWebhook ? ["REJECTED"] : EJECTABLE_SIGNAL_STATUSES;
+      if (!allowedEjectStatuses.includes(signal.status)) {
+        console.warn(`[Auto-Eject] Refusing to eject ${signal.symbol} (${signal.id}): DB status is ${signal.status}.`);
+        return new Response(`Signal status ${signal.status} is not ejectable. Ignoring.`, { status: 200 });
       }
 
       const { data: openTrades, error: tradesError } = await supabase
@@ -724,15 +823,13 @@ serve(async (req) => {
             await supabase.from("user_trades").update({ status: "VPS_CLOSE", error_message: "AI Auto-Eject Triggered" }).eq("meta_api_order_id", trade.meta_api_order_id);
             closedCount++;
           } else if (META_API_TOKEN && META_API_ACCOUNT_ID) {
-            const closeRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-              method: "POST",
-              headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-              body: JSON.stringify({ actionType: "POSITION_CLOSE_ID", positionId: trade.meta_api_order_id })
-            });
+            const closeReq = { actionType: "POSITION_CLOSE_ID", positionId: trade.meta_api_order_id };
+            const closeRes = await metaApiTrade(closeReq);
             if (closeRes.ok) {
               await supabase.from("user_trades").update({ status: "CLOSED", error_message: "AI Auto-Eject (MetaAPI)" }).eq("meta_api_order_id", trade.meta_api_order_id);
               closedCount++;
             } else {
+              await auditBrokerFailure(supabase, `Auto-Eject close ${trade.meta_api_order_id}`, closeReq, closeRes);
               errorCount++;
             }
           }
@@ -843,7 +940,7 @@ serve(async (req) => {
           let position = null;
           if (META_API_TOKEN && META_API_ACCOUNT_ID) {
             try {
-              const posRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/positions/${orderId}`, { headers: { "auth-token": META_API_TOKEN } });
+              const posRes = await fetchWithTimeout(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/positions/${orderId}`, { headers: { "auth-token": META_API_TOKEN } }, METAAPI_TIMEOUT_MS);
               if (!posRes.ok) {
                 if (posRes.status === 404) {
                   // Position already closed on broker
@@ -864,7 +961,13 @@ serve(async (req) => {
 
           const symbol = tradeData.symbol;
           const openPrice = position ? Number(position.openPrice) : (Number(tradeData.open_price) || 0);
-          const isLong = tradeData.side === "LONG" || tradeData.side === "BUY";
+          const tradeSide = tryNormalizeSide(tradeData.side);
+          if (!tradeSide) {
+            console.error(`[Weekend Defense] Skipping ${orderId}: invalid side ${JSON.stringify(tradeData.side)}.`);
+            errorCount++;
+            continue;
+          }
+          const isLong = tradeSide === "LONG";
           const ptiSnap = ptiMap.get(symbol);
           const currentPrice = position ? Number(position.currentPrice) : (ptiSnap?.c || openPrice);
 
@@ -880,11 +983,9 @@ serve(async (req) => {
                 closedSymbols.push(`${symbol} (via VPS)`);
                 closedCount++;
               } else if (META_API_TOKEN && META_API_ACCOUNT_ID) {
-                const closeRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify({ actionType: "POSITION_CLOSE_ID", positionId: orderId })
-                });
+                const closeReq = { actionType: "POSITION_CLOSE_ID", positionId: orderId };
+                const closeRes = await metaApiTrade(closeReq);
+                if (!closeRes.ok) await auditBrokerFailure(supabase, `Weekend Defense close ${orderId}`, closeReq, closeRes);
                 if (closeRes.ok) {
                   await supabase.from("user_trades").update({ status: "CLOSED", error_message: "Weekend Defense (MetaAPI)" }).eq("meta_api_order_id", orderId);
                   closedSymbols.push(`${symbol} ($${profit.toFixed(2)})`);
@@ -914,11 +1015,7 @@ serve(async (req) => {
                 }
               }
               if (META_API_TOKEN && META_API_ACCOUNT_ID) {
-                const modRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify({ actionType: "POSITION_MODIFY", positionId: orderId, stopLoss: openPrice, takeProfit: position?.takeProfit })
-                });
+                const modRes = await metaApiTrade({ actionType: "POSITION_MODIFY", positionId: orderId, stopLoss: openPrice, takeProfit: position?.takeProfit });
                 if (modRes.ok) {
                   if (!modified) {
                     beSymbols.push(`${symbol} (+$${profit.toFixed(2)})`);
@@ -961,6 +1058,11 @@ serve(async (req) => {
 
     // --- PENDING ORDER PRICE TRIGGER MONITORING ---
     if (payload.action === "EXECUTE_PENDING") {
+      // Triggering a pending order opens a new position: honour the kill switch.
+      if (!autoTrading) {
+        console.log("[Agent Guard] Skipped pending-order execution: auto-trading is disabled.");
+        return jsonResponse({ ok: true, message: "Auto-trading is paused; pending orders not executed" });
+      }
       console.log("[Agent Trade] Evaluating pending limit/stop orders...");
       const result = await executePendingOrders(supabase);
       return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -991,7 +1093,7 @@ serve(async (req) => {
            const metaApiUrl = `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`;
            
            try {
-             await fetch(metaApiUrl, {
+             const modRes = await fetchWithTimeout(metaApiUrl, {
                method: "PUT",
                headers: {
                  "auth-token": META_API_TOKEN || "",
@@ -1003,8 +1105,12 @@ serve(async (req) => {
                  positionId: trade.meta_api_order_id,
                  stopLoss: entryPrice
                })
-             });
-             console.log(`[Runner Handoff] Successfully modified MetaAPI position ${trade.meta_api_order_id} Stop Loss to Break-Even (${entryPrice})`);
+             }, METAAPI_TIMEOUT_MS);
+             if (modRes.ok) {
+               console.log(`[Runner Handoff] Successfully modified MetaAPI position ${trade.meta_api_order_id} Stop Loss to Break-Even (${entryPrice})`);
+             } else {
+               console.error(`[Runner Handoff] MetaAPI Position Modify returned HTTP ${modRes.status}: ${await modRes.text().catch(() => "")}`);
+             }
            } catch (err) {
              console.error("[Runner Handoff] MetaAPI Position Modify Failed:", err);
            }
@@ -1027,13 +1133,27 @@ serve(async (req) => {
        const { data: opp } = await supabase.from("trade_opportunities").select("*").eq("id", oppId).single();
        if (!opp) return new Response("Opportunity not found", { status: 404 });
 
-       if (modType === "TIGHTEN_STOP" && newSl) {
-           const updatedJson = { ...opp.stop_plan_json, stop: newSl };
+       if (modType === "TIGHTEN_STOP" && newSl !== undefined && newSl !== null) {
+           const newSlNum = Number(newSl);
+           const oppSide = tryNormalizeSide(opp.side);
+           const currentStop = Number(opp.stop_plan_json?.stop);
+           if (!Number.isFinite(newSlNum) || newSlNum <= 0 || !oppSide) {
+             return new Response("Invalid new_sl or signal side for TIGHTEN_STOP", { status: 400 });
+           }
+           // A "tighten" may never loosen the existing stop.
+           if (Number.isFinite(currentStop) && currentStop > 0) {
+             const loosens = oppSide === "LONG" ? newSlNum < currentStop : newSlNum > currentStop;
+             if (loosens) {
+               console.warn(`[Order Modify] Ignoring TIGHTEN_STOP for ${opp.symbol}: ${newSlNum} would loosen current stop ${currentStop}.`);
+               return new Response("TIGHTEN_STOP ignored: new stop is looser than current stop", { status: 200 });
+             }
+           }
+           const updatedJson = { ...opp.stop_plan_json, stop: newSlNum };
            await supabase.from("trade_opportunities").update({ 
                stop_plan_json: updatedJson,
-               ai_risks: opp.ai_risks + `\n[agent-risk] Stop Loss dynamically tightened to ${newSl}`
+               ai_risks: opp.ai_risks + `\n[agent-risk] Stop Loss dynamically tightened to ${newSlNum}`
            }).eq("id", oppId);
-           console.log(`[Order Modify] Tightened stop loss for ${opp.symbol} to ${newSl}`);
+           console.log(`[Order Modify] Tightened stop loss for ${opp.symbol} to ${newSlNum}`);
        } else if (modType === "REDUCE_RISK") {
            // For VPS EA, we signal a partial close by setting a flag or we can execute via MetaAPI if active
            // For now, we update the DB to instruct the VPS to halve the position
@@ -1051,7 +1171,11 @@ serve(async (req) => {
       console.log("[Position Manager] Starting sweep...");
 
       // Autonomously evaluate pending limit orders and process broker retry queue
-      await executePendingOrders(supabase).catch((err) => console.error("[Position Manager] Pending orders error:", err));
+      if (autoTrading) {
+        await executePendingOrders(supabase).catch((err) => console.error("[Position Manager] Pending orders error:", err));
+      } else {
+        console.log("[Position Manager] Auto-trading disabled: not triggering pending entries (defensive management continues).");
+      }
       await processRetryQueue(supabase).catch((err) => console.error("[Position Manager] Retry queue error:", err));
 
       if (!META_API_TOKEN || !META_API_ACCOUNT_ID) {
@@ -1104,9 +1228,10 @@ serve(async (req) => {
       // --- REVERSE SYNC: ORPHAN RECOVERY & PENDING ORDERS ---
       const pendingOrdersMap = new Map<string, any>();
       try {
-        const allPosRes = await fetch(
+        const allPosRes = await fetchWithTimeout(
           `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/positions`,
-          { headers: { "auth-token": META_API_TOKEN } }
+          { headers: { "auth-token": META_API_TOKEN } },
+          METAAPI_TIMEOUT_MS
         );
         if (allPosRes.ok) {
           const allPositions = await allPosRes.json();
@@ -1133,9 +1258,10 @@ serve(async (req) => {
           }
         }
 
-        const allOrdRes = await fetch(
+        const allOrdRes = await fetchWithTimeout(
           `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/orders`,
-          { headers: { "auth-token": META_API_TOKEN } }
+          { headers: { "auth-token": META_API_TOKEN } },
+          METAAPI_TIMEOUT_MS
         );
         if (allOrdRes.ok) {
            const allOrders = await allOrdRes.json();
@@ -1148,10 +1274,12 @@ serve(async (req) => {
                  const ageHours = (Date.now() - orderTime) / (1000 * 60 * 60);
                  if (ageHours >= 8) {
                     console.log(`[Position Manager] Garbage Collection: Cancelling orphaned broker pending order ${ord.id} (${ord.symbol}, ${ageHours.toFixed(1)}h old)...`);
-                    await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                      method: "POST", headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                      body: JSON.stringify({ actionType: "ORDER_CANCEL", orderId: ord.id })
-                    });
+                    const cancelReq = { actionType: "ORDER_CANCEL", orderId: ord.id };
+                    const cancelRes = await metaApiTrade(cancelReq);
+                    if (!cancelRes.ok) {
+                      await auditBrokerFailure(supabase, `Orphan GC cancel ${ord.id}`, cancelReq, cancelRes);
+                      continue;
+                    }
                     const { data: cancelledTrades } = await supabase
                        .from("user_trades")
                        .update({ status: "CLOSED", error_message: "Order cancelled (orphaned stale limit order > 8h)", closed_at: new Date().toISOString() })
@@ -1261,6 +1389,11 @@ serve(async (req) => {
       
 for (const [orderId, trade] of orderMap) {
         try {
+          const tradeSide = tryNormalizeSide(trade.side);
+          if (!tradeSide) {
+            errors.push(`${orderId}: invalid side ${JSON.stringify(trade.side)}`);
+            continue;
+          }
           // --- 1. BROKER SYNC CHECK & GARBAGE COLLECTION ---
           let position = null;
           let isPendingOrder = pendingOrdersMap.has(orderId);
@@ -1296,7 +1429,7 @@ for (const [orderId, trade] of orderMap) {
                   const currentPrice = orderData.currentPrice || ptiMap.get(trade.symbol)?.c;
                   const targetPrice = opp?.take_profit_json?.tp2 || opp?.take_profit_json?.tp;
                   const entryPrice = opp?.entry_plan_json?.price || opp?.entry_plan_json?.suggested_entry_price;
-                  const isLong = trade.side === "LONG" || trade.side === "BUY";
+                  const isLong = tradeSide === "LONG";
 
                   if (ageHours >= 1.0 && currentPrice && targetPrice && entryPrice) {
                     if (isLong && targetPrice > entryPrice && currentPrice >= targetPrice) {
@@ -1311,10 +1444,13 @@ for (const [orderId, trade] of orderMap) {
                       ? "Missed Fill: Market took off towards target without triggering entry"
                       : `Stale pending order > ${maxTtlHours}h (${tf})`;
                    console.log(`[Position Manager] Garbage Collection: Cancelling pending order ${orderId} for ${trade.symbol}. Reason: ${reasonStr}`);
-                   await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                     method: "POST", headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                     body: JSON.stringify({ actionType: "ORDER_CANCEL", orderId })
-                   });
+                   const gcReq = { actionType: "ORDER_CANCEL", orderId };
+                   const gcRes = await metaApiTrade(gcReq);
+                   if (!gcRes.ok) {
+                     await auditBrokerFailure(supabase, `Pending GC cancel ${orderId}`, gcReq, gcRes);
+                     errors.push(`${trade.symbol} ${orderId}: GC cancel failed (MetaAPI ${gcRes.status})`);
+                     continue;
+                   }
                    await supabase.from("user_trades").update({ status: "CLOSED", error_message: `Order cancelled (${reasonStr})` }).eq("meta_api_order_id", orderId);
                    if (trade.opportunity_id) {
                      await supabase.from("trade_opportunities").update({ status: "EXPIRED", closed_at: new Date().toISOString() }).eq("id", trade.opportunity_id).in("status", ["ACTIVE", "APPROVED"]);
@@ -1349,7 +1485,7 @@ for (const [orderId, trade] of orderMap) {
                  const snap = ptiMap.get(trade.symbol);
                  const currentPrice = snap?.c || (trade.trade_opportunities?.entry_plan_json?.price || 0);
                  const entryPrice = trade.open_price || trade.trade_opportunities?.entry_plan_json?.price || currentPrice;
-                 const isLong = trade.side === "LONG" || trade.side === "BUY";
+                 const isLong = tradeSide === "LONG";
                  const syntheticProfit = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
 
                  position = { 
@@ -1361,9 +1497,10 @@ for (const [orderId, trade] of orderMap) {
                     volume: trade.volume || 0.01 
                  };
              } else {
-                 const posRes = await fetch(
+                 const posRes = await fetchWithTimeout(
                    `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/positions/${orderId}`,
-                   { headers: { "auth-token": META_API_TOKEN } }
+                   { headers: { "auth-token": META_API_TOKEN } },
+                   METAAPI_TIMEOUT_MS
                  );
 
                  if (!posRes.ok) {
@@ -1390,7 +1527,7 @@ for (const [orderId, trade] of orderMap) {
           // --- AI-DRIVEN INVALIDATION CHECK ---
           const latestSignal = latestOppMap.get(trade.symbol);
           if (latestSignal) {
-             const isOpposite = latestSignal.side !== trade.side;
+             const isOpposite = tryNormalizeSide(latestSignal.side) !== tradeSide;
              const isHighConviction = latestSignal.ai_summary?.includes("S-Tier") || latestSignal.ai_summary?.includes("A-Tier");
              
              // Swing Protection: Ignore lower-timeframe noise if this is part of the Swing trade family (SWING or RUNNER).
@@ -1432,11 +1569,8 @@ for (const [orderId, trade] of orderMap) {
                  } else {
                      // Fallback to MetaAPI
                      if (trade.status !== "CLOSED") {
-                         const closeRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                             method: "POST",
-                             headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                             body: JSON.stringify(payload)
-                         });
+                         const closeRes = await metaApiTrade(payload);
+                         if (!closeRes.ok) await auditBrokerFailure(supabase, `AI invalidation close ${orderId}`, payload, closeRes);
                          if (closeRes.ok) {
                              await supabase.from("user_trades").update({ status: "CLOSED", error_message: `Closed by Position Manager: ${reason}` }).eq("meta_api_order_id", orderId);
                              moves.push({ symbol: trade.symbol, action: `AI Trend Reversal Close (${isPendingOrder ? 'Order' : 'Position'})`, from: 0, to: 0 });
@@ -1461,14 +1595,12 @@ for (const [orderId, trade] of orderMap) {
             if (isVpsAlive) {
               await supabase.from("user_trades").update({ status: "VPS_CLOSE", error_message: "Expired: 20-Bar Anticipation Horizon reached" }).eq("meta_api_order_id", orderId);
             } else {
-              try {
-                await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify(payload),
-                });
-              } catch (e) {
-                console.warn(`[Position Manager] MetaAPI order cancel error:`, e);
+              const cancelRes = await metaApiTrade(payload);
+              if (!cancelRes.ok) {
+                // Leave the row as-is so the next sweep retries the cancel.
+                await auditBrokerFailure(supabase, `20-bar horizon cancel ${orderId}`, payload, cancelRes);
+                errors.push(`${trade.symbol} ${orderId}: horizon cancel failed (MetaAPI ${cancelRes.status})`);
+                continue;
               }
               await supabase.from("user_trades").update({ status: "CLOSED", error_message: "Expired: 20-Bar Anticipation Horizon reached" }).eq("meta_api_order_id", orderId);
             }
@@ -1482,7 +1614,7 @@ for (const [orderId, trade] of orderMap) {
           const ptiSnap = ptiMap.get(trade.symbol);
           const pivotPoint = opp.stop_plan_json?.stop || opp.stop_plan_json?.initial;
           if (isPendingOrder && ptiSnap && ptiSnap.c && pivotPoint) {
-            const isLong = trade.side === "LONG";
+            const isLong = tradeSide === "LONG";
             const breachedPivot = isLong ? (ptiSnap.c <= pivotPoint) : (ptiSnap.c >= pivotPoint);
             if (breachedPivot) {
               console.log(`[Position Manager] Structural Invalidation for pending order ${orderId} on ${trade.symbol}! Market breached Pivot ${pivotPoint} (Current: ${ptiSnap.c}). Cancelling toxic pending order.`);
@@ -1490,14 +1622,12 @@ for (const [orderId, trade] of orderMap) {
               if (isVpsAlive) {
                 await supabase.from("user_trades").update({ status: "VPS_CLOSE", error_message: `Structural Invalidation: Market breached Pivot ${pivotPoint} prior to fill` }).eq("meta_api_order_id", orderId);
               } else {
-                try {
-                  await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                    method: "POST",
-                    headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                  });
-                } catch (e) {
-                  console.warn(`[Position Manager] MetaAPI order cancel error:`, e);
+                const cancelRes = await metaApiTrade(payload);
+                if (!cancelRes.ok) {
+                  // Leave the row as-is so the next sweep retries the cancel.
+                  await auditBrokerFailure(supabase, `Structural invalidation cancel ${orderId}`, payload, cancelRes);
+                  errors.push(`${trade.symbol} ${orderId}: structural cancel failed (MetaAPI ${cancelRes.status})`);
+                  continue;
                 }
                 await supabase.from("user_trades").update({ status: "CLOSED", error_message: `Structural Invalidation: Market breached Pivot ${pivotPoint} prior to fill` }).eq("meta_api_order_id", orderId);
               }
@@ -1508,7 +1638,7 @@ for (const [orderId, trade] of orderMap) {
 
           // --- 1C. BAR-CLOSE PIVOT INVALIDATION (Trading Central Methodology) ---
           if (!isPendingOrder && ptiSnap && ptiSnap.c && pivotPoint) {
-            const isLong = trade.side === "LONG";
+            const isLong = tradeSide === "LONG";
             const candleClosedBeyondPivot = isLong ? (ptiSnap.c < pivotPoint) : (ptiSnap.c > pivotPoint);
             
             if (candleClosedBeyondPivot) {
@@ -1520,11 +1650,8 @@ for (const [orderId, trade] of orderMap) {
                 await supabase.from("user_trades").update({ status: "VPS_CLOSE", error_message: `Bar-Close Pivot Invalidation (Closed at ${ptiSnap.c} beyond Pivot ${pivotPoint})` }).eq("meta_api_order_id", orderId);
                 moves.push({ symbol: trade.symbol, action: "Bar-Close Pivot Invalidation (VPS Routed)", from: 0, to: 0 });
               } else if (trade.status !== "CLOSED") {
-                const closeRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify(payload),
-                });
+                const closeRes = await metaApiTrade(payload);
+                if (!closeRes.ok) await auditBrokerFailure(supabase, `Bar-close pivot close ${orderId}`, payload, closeRes);
                 if (closeRes.ok) {
                   await supabase.from("user_trades").update({ status: "CLOSED", error_message: `Bar-Close Pivot Invalidation (Closed at ${ptiSnap.c} beyond Pivot ${pivotPoint})` }).eq("meta_api_order_id", orderId);
                   moves.push({ symbol: trade.symbol, action: "Bar-Close Pivot Invalidation", from: 0, to: 0 });
@@ -1570,7 +1697,7 @@ for (const [orderId, trade] of orderMap) {
              const entryPrice = Number(trade.open_price) || Number(position.openPrice) || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
              
              if (profit > 0 && entryPrice) {
-                 const isLong = trade.side === "LONG" || trade.side === "BUY";
+                 const isLong = tradeSide === "LONG";
                  const dec = getDecimals(trade.symbol);
                  const origStop = opp.stop_plan_json?.stop || entryPrice * 0.99;
                  const risk = Math.abs(entryPrice - origStop);
@@ -1590,21 +1717,19 @@ for (const [orderId, trade] of orderMap) {
                  if (!isVpsAlive) {
                    const modifyPayload: any = { actionType: "POSITION_MODIFY", positionId: orderId, stopLoss: beSl };
                    if (currentTp) modifyPayload.takeProfit = currentTp;
-                   await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                       method: "POST",
-                       headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                       body: JSON.stringify(modifyPayload)
-                   });
+                   const modRes = await metaApiTrade(modifyPayload);
+                   if (!modRes.ok) await auditBrokerFailure(supabase, `De-leveraging BE modify ${orderId}`, modifyPayload, modRes);
                  }
              } else if (currentVol > 0.01) {
                  // Losing: Partial Close by 50%
                  console.log(`[Position Manager] DE-LEVERAGING: Partially closing 50% of ${orderId} (${trade.symbol}).`);
-                 const newVol = Math.max(0.01, Math.floor((currentVol / 2) * 100) / 100);
-                 await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                     method: "POST",
-                     headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                     body: JSON.stringify({ actionType: "POSITION_CLOSE_ID", positionId: orderId, volume: currentVol - newVol })
-                 });
+                 const newVol = Math.max(0.01, roundLots(currentVol / 2, 0.01, "floor"));
+                 const closeVol = roundLots(currentVol - newVol, 0.01, "round");
+                 if (closeVol >= 0.01) {
+                   const partialReq = { actionType: "POSITION_CLOSE_ID", positionId: orderId, volume: closeVol };
+                   const partialRes = await metaApiTrade(partialReq);
+                   if (!partialRes.ok) await auditBrokerFailure(supabase, `De-leveraging partial close ${orderId}`, partialReq, partialRes);
+                 }
              }
              continue; // Skip all other logic to avoid conflicting modifications
           }
@@ -1619,7 +1744,7 @@ for (const [orderId, trade] of orderMap) {
             const entryPrice = opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
 
             if (profit > 0 && entryPrice) {
-              const isLong = trade.side === "LONG" || trade.side === "BUY";
+              const isLong = tradeSide === "LONG";
               const dec = getDecimals(trade.symbol);
               const origStop = opp.stop_plan_json?.stop || entryPrice * 0.99;
               const risk = Math.abs(entryPrice - origStop);
@@ -1638,11 +1763,8 @@ for (const [orderId, trade] of orderMap) {
               if (!isVpsAlive) {
                 const modifyPayload: any = { actionType: "POSITION_MODIFY", positionId: orderId, stopLoss: beSl };
                 if (currentTp) modifyPayload.takeProfit = currentTp;
-                await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify(modifyPayload)
-                });
+                const modRes = await metaApiTrade(modifyPayload);
+                if (!modRes.ok) await auditBrokerFailure(supabase, `EOD BE modify ${orderId}`, modifyPayload, modRes);
               }
               continue;
             }
@@ -1653,12 +1775,14 @@ for (const [orderId, trade] of orderMap) {
                 if (isVpsAlive) {
                   await supabase.from("user_trades").update({ status: "VPS_CLOSE", error_message: "EOD Liquidation (4 PM NY Cash Close)" }).eq("meta_api_order_id", orderId);
                 } else {
-                  await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                    method: "POST",
-                    headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                    body: JSON.stringify({ actionType: "POSITION_CLOSE_ID", positionId: orderId })
-                  });
-                  await supabase.from("user_trades").update({ status: "CLOSED", error_message: "EOD Liquidation (4 PM NY Cash Close)", close_price: position.currentPrice, profit_usd: position.profit }).eq("meta_api_order_id", orderId);
+                  const eodReq = { actionType: "POSITION_CLOSE_ID", positionId: orderId };
+                  const eodRes = await metaApiTrade(eodReq);
+                  if (eodRes.ok) {
+                    await supabase.from("user_trades").update({ status: "CLOSED", error_message: "EOD Liquidation (4 PM NY Cash Close)", close_price: position.currentPrice, profit_usd: position.profit }).eq("meta_api_order_id", orderId);
+                  } else {
+                    await auditBrokerFailure(supabase, `EOD liquidation ${orderId}`, eodReq, eodRes);
+                    errors.push(`${trade.symbol} ${orderId}: EOD liquidation failed (MetaAPI ${eodRes.status})`);
+                  }
                 }
               } catch (e) {
                 console.error(`[Position Manager] Failed EOD liquidation for ${orderId}:`, e);
@@ -1685,7 +1809,7 @@ for (const [orderId, trade] of orderMap) {
           
           if (riskDist === 0) continue;
 
-          const isLong = trade.side === "LONG";
+          const isLong = tradeSide === "LONG";
           
 
 
@@ -1827,11 +1951,7 @@ for (const [orderId, trade] of orderMap) {
                 const modifyPayload: any = { actionType: "POSITION_MODIFY", positionId: orderId, stopLoss: newSl };
                 if (currentTp) modifyPayload.takeProfit = currentTp;
 
-                const modRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                   method: "POST",
-                   headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                   body: JSON.stringify(modifyPayload)
-                });
+                const modRes = await metaApiTrade(modifyPayload);
                 if (modRes.ok) {
                     if (targetOppId) {
                       const { data: currentOpp } = await supabase.from("trade_opportunities").select("stop_plan_json").eq("id", targetOppId).maybeSingle();
@@ -1859,7 +1979,7 @@ for (const [orderId, trade] of orderMap) {
         if (TG_TOKEN && TG_CHAT) {
           const lines = [`📐 <b>Position Manager — SL Updates</b>`, ``, ...moves.map(m => `• <b>${m.symbol}</b> ${m.action}: ${m.from} → <b>${m.to}</b>`)];
           if (errors.length > 0) lines.push(``, `⚠️ ${errors.length} errors`);
-          await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
+          await fetchWithTimeout(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ chat_id: TG_CHAT, text: lines.join("\n"), parse_mode: "HTML" }),
@@ -1878,30 +1998,105 @@ for (const [orderId, trade] of orderMap) {
 
 
     let signal: any = null;
-    let isManual = payload.action === "MANUAL_EXECUTION";
+    const isManual = payload.action === "MANUAL_EXECUTION";
+    let claimFromStatuses: string[];
 
     if (isManual) {
-      if (!payload.opportunity_id) return new Response("Missing opportunity_id", { status: 400 });
-      const { data: oppData } = await supabase.from("trade_opportunities").select("*").eq("id", payload.opportunity_id).single();
-      if (!oppData) return new Response("Signal not found", { status: 404 });
-      signal = oppData;
-      if (signal.status !== "APPROVED") {
-        console.log(`[Manual Execution] Re-approving ${signal.symbol} (ID: ${signal.id}) for manual operator execution.`);
-        await supabase.from("trade_opportunities").update({ status: "APPROVED", closed_at: null }).eq("id", signal.id);
-        signal.status = "APPROVED";
+      if (!payload.opportunity_id || !UUID_RE.test(payload.opportunity_id)) {
+        return jsonResponse({ ok: false, error: "Missing or invalid opportunity_id" }, 400);
       }
+      const { data: oppData } = await supabase.from("trade_opportunities").select("*").eq("id", payload.opportunity_id).maybeSingle();
+      if (!oppData) return jsonResponse({ ok: false, error: "Signal not found" }, 404);
+      signal = oppData;
+      // Manual execution may only (re)open a live signal, never resurrect a terminal one.
+      if (!MANUAL_EXECUTABLE_STATUSES.includes(signal.status)) {
+        return jsonResponse({ ok: false, error: `Signal is ${signal.status}; manual execution is only allowed from ${MANUAL_EXECUTABLE_STATUSES.join(", ")}` }, 409);
+      }
+      claimFromStatuses = MANUAL_EXECUTABLE_STATUSES;
+      console.log(`[Manual Execution] ${signal.symbol} (ID: ${signal.id}, status ${signal.status}) requested by admin ${payload.requested_by}.`);
     } else {
       if (payload.type !== "INSERT" && payload.type !== "UPDATE") return new Response("Ignored non-actionable webhook", { status: 200 });
-      signal = payload.record;
+      if (payload.table && payload.table !== "trade_opportunities") return new Response("Ignored webhook for other table", { status: 200 });
       const oldSignal = (payload as any).old_record;
       if (payload.type === "UPDATE" && oldSignal && oldSignal.status === "APPROVED") {
         return new Response("Signal was already approved. Ignoring.", { status: 200 });
       }
+      // The body only decides whether to look; the DB row decides what to execute.
+      if (!payload.record?.id || payload.record?.status !== "APPROVED") {
+        return new Response("Signal not approved.", { status: 200 });
+      }
+      const { data: oppData } = await supabase.from("trade_opportunities").select("*").eq("id", payload.record.id).maybeSingle();
+      if (!oppData) return new Response("Signal not found", { status: 200 });
+      signal = oppData;
+      if (signal.status !== "APPROVED") {
+        return new Response("Signal not approved.", { status: 200 });
+      }
+      claimFromStatuses = ["APPROVED"];
     }
 
-    if (signal.status !== "APPROVED") {
-      return new Response("Signal not approved.", { status: 200 });
+    // --- IDEMPOTENCY: never fan out the same opportunity twice ---
+    const { data: priorTrades, error: priorTradesError } = await supabase
+      .from("user_trades")
+      .select("id")
+      .eq("opportunity_id", signal.id)
+      .limit(1);
+    if (priorTradesError) {
+      throw new Error(`Idempotency check failed: ${priorTradesError.message}`);
     }
+    if (priorTrades && priorTrades.length > 0) {
+      console.log(`[Execution Desk] ${signal.symbol} (${signal.id}) already has user_trades. Ignoring duplicate execution request.`);
+      return jsonResponse({ ok: true, message: "Already executed for this opportunity" });
+    }
+
+    // Atomic claim: exactly one invocation moves the signal out of its executable status.
+    const { data: claimRows, error: claimError } = await supabase
+      .from("trade_opportunities")
+      .update(isManual ? { status: IN_PROGRESS_STATUS, closed_at: null } : { status: IN_PROGRESS_STATUS })
+      .eq("id", signal.id)
+      .in("status", claimFromStatuses)
+      .select("id");
+    if (claimError) {
+      throw new Error(`Failed to claim opportunity ${signal.id}: ${claimError.message}`);
+    }
+    if (!claimRows || claimRows.length === 0) {
+      console.log(`[Execution Desk] ${signal.symbol} (${signal.id}) already being processed by another invocation.`);
+      return jsonResponse({ ok: true, message: "Already processing" });
+    }
+    claimedSignalId = signal.id;
+    // Restoring to APPROVED would re-fire the DB webhook (retry loop), so automated failures park as REJECTED.
+    claimRestoreStatus = isManual && signal.status !== "APPROVED" ? signal.status : "REJECTED";
+    const claimedFromStatus = signal.status;
+    signal.status = IN_PROGRESS_STATUS;
+
+    if (isManual) {
+      await insertAuditLog(supabase, {
+        actor_type: "ADMIN",
+        actor_id: payload.requested_by,
+        action: "MANUAL_EXECUTION_REQUESTED",
+        entity_type: "research",
+        entity_id: signal.id,
+        payload_json: { symbol: signal.symbol, previous_status: claimedFromStatus, allocated_user_id: payload.user_id ?? null },
+      });
+    }
+
+    const rejectSignal = async (reason: string) => {
+      await supabase.from("trade_opportunities").update({
+        status: "REJECTED",
+        ai_summary: (signal.ai_summary || "") + "\n\n[Execution Desk] " + reason,
+        ai_risks: reason,
+        closed_at: new Date().toISOString(),
+      }).eq("id", signal.id);
+      console.log(`[Execution Desk] Rejected ${signal.symbol}: ${reason}`);
+      return jsonResponse({ ok: true, success: true, message: reason });
+    };
+
+    // --- SIDE NORMALIZATION (DB constraint is LONG/SHORT; BUY/SELL tolerated, anything else rejected) ---
+    const normalizedSide = tryNormalizeSide(signal.side);
+    if (!normalizedSide) {
+      return await rejectSignal(`Rejected: invalid trade side ${JSON.stringify(signal.side)}.`);
+    }
+    signal.side = normalizedSide;
+    const isLongSignal = normalizedSide === "LONG";
 
     // AI Tier Filtering for PAMM (Autopilot only trades S & A Tier unless manually overridden)
     const signalTier = (() => {
@@ -1914,7 +2109,7 @@ for (const [orderId, trade] of orderMap) {
       console.log(`[PAMM Router] Skipping PAMM execution for ${signalTier} signal (Minimum A-Tier required).`);
       const rejectReason = `Rejected: Minimum A-Tier required for Auto-Execution (Found ${signalTier}).`;
       await supabase.from("trade_opportunities").update({ status: "REJECTED", ai_summary: signal.ai_summary + "\n\n[Execution Desk] " + rejectReason, ai_risks: rejectReason }).eq("id", signal.id);
-      return new Response(`Skipped execution for ${signalTier}`, { status: 200 });
+      return jsonResponse({ ok: true, message: `Skipped execution for ${signalTier}` });
     }
 
     // === EXECUTION GUARD: TIME OF DAY KILL ZONE ===
@@ -1928,7 +2123,7 @@ for (const [orderId, trade] of orderMap) {
         console.log(`[PAMM Router] Execution blocked: Inside Asian Session Kill Zone (${currentHourUTC}:00 UTC) for non-Asian asset ${signal.symbol}.`);
         const rejectReason = `Rejected: Inside Asian Session Kill Zone (${currentHourUTC}:00 UTC). (Only bypassed for Swing Trades & Asian/Pacific assets)`;
         await supabase.from("trade_opportunities").update({ status: "REJECTED", ai_summary: signal.ai_summary + "\n\n[Execution Desk] " + rejectReason, ai_risks: rejectReason }).eq("id", signal.id);
-        return new Response(`Blocked by Kill Zone filter at ${currentHourUTC}:00 UTC`, { status: 200 });
+        return jsonResponse({ ok: true, message: `Blocked by Kill Zone filter at ${currentHourUTC}:00 UTC` });
       }
     }
 
@@ -1945,18 +2140,30 @@ for (const [orderId, trade] of orderMap) {
     if (usersError || !users || users.length === 0) {
       const rejectReason = `Rejected: No funded PAMM users found.`;
       await supabase.from("trade_opportunities").update({ status: "REJECTED", ai_summary: signal.ai_summary + "\n\n[Execution Desk] " + rejectReason, ai_risks: rejectReason }).eq("id", signal.id);
-      return new Response("No funded PAMM users found.", { status: 200 });
+      return jsonResponse({ ok: true, message: "No funded PAMM users found." });
     }
 
     // Prepare execution parameters
     const entryPlan = signal.entry_plan_json || {};
     const stopPlan = signal.stop_plan_json || {};
-    let defaultEntryPrice = entryPlan.price || entryPlan.entry_price || entryPlan.limit_price;
-    const scaledEntries = entryPlan.scaled_entries && Array.isArray(entryPlan.scaled_entries) && entryPlan.scaled_entries.length > 0
-      ? entryPlan.scaled_entries
-      : [{ price: defaultEntryPrice, weight: 1.0 }];
-    let stopLoss = stopPlan.stop || stopPlan.stop_price;
-    let takeProfit = signal.take_profit_json?.tp || signal.take_profit_json?.tp_price;
+    let defaultEntryPrice = Number(entryPlan.price || entryPlan.entry_price || entryPlan.limit_price);
+    const scaledEntries: { price: number; weight: number }[] = (
+      Array.isArray(entryPlan.scaled_entries) && entryPlan.scaled_entries.length > 0
+        ? entryPlan.scaled_entries
+        : [{ price: defaultEntryPrice, weight: 1.0 }]
+    ).map((se: any) => ({ price: Number(se?.price), weight: Number(se?.weight) || 1.0 }));
+    let stopLoss = Number(stopPlan.stop || stopPlan.stop_price);
+    let takeProfit: any = Number(signal.take_profit_json?.tp || signal.take_profit_json?.tp_price) || undefined;
+
+    // === HARD GUARD: NEVER EXECUTE WITHOUT A VALID STOP LOSS ===
+    // Entry and stop must be finite and > 0, and the stop must be on the loss side for the direction.
+    // A missing/garbage stop used to yield NaN risk and fall through to minimum-lot sizing.
+    for (const entryCandidate of [defaultEntryPrice, ...scaledEntries.map((se) => se.price)]) {
+      const slCheck = validateStopLoss(signal.side, entryCandidate, stopLoss);
+      if (!slCheck.valid) {
+        return await rejectSignal(`Rejected: invalid stop-loss plan (${slCheck.reason}). No order sent.`);
+      }
+    }
 
     // === EXECUTION GUARD: DYNAMIC ATR STOP LOSS FLOOR ===
     // Prevent stop losses that are too tight to survive market noise.
@@ -1978,7 +2185,7 @@ for (const [orderId, trade] of orderMap) {
           if (minRequiredRisk > 0) {
             const currentRisk = Math.abs(defaultEntryPrice - stopLoss);
             if (currentRisk < minRequiredRisk) {
-              const isLong = signal.side === "LONG" || signal.side === "BUY";
+              const isLong = isLongSignal;
               stopLoss = isLong ? defaultEntryPrice - minRequiredRisk : defaultEntryPrice + minRequiredRisk;
               // Format to 5 decimal places safely
               stopLoss = Number(stopLoss.toFixed(5));
@@ -1995,7 +2202,7 @@ for (const [orderId, trade] of orderMap) {
     // Prevents placing orders where TP (or any TP leg) is on the wrong side of entry.
     // Protects against MT5 Error 10016 (Invalid Stops) across SWING, QUICK_EXIT, and RUNNER legs.
     if (defaultEntryPrice && stopLoss) {
-      const isLong = signal.side === "LONG" || signal.side === "BUY";
+      const isLong = isLongSignal;
       const riskDist = Math.abs(defaultEntryPrice - stopLoss);
       let tpUpdated = false;
 
@@ -2060,24 +2267,11 @@ for (const [orderId, trade] of orderMap) {
 
     // === EXECUTION GUARD 1B: SL DIRECTION VALIDATION ===
     // Prevents placing orders where SL is on the wrong side of entry (MT5 Code 10016).
-    if (defaultEntryPrice && stopLoss) {
-      const isLong = signal.side === "LONG" || signal.side === "BUY";
-      const slOnWrongSide = isLong ? stopLoss > defaultEntryPrice : stopLoss < defaultEntryPrice;
-      if (slOnWrongSide) {
-        const currentRisk = Math.abs(defaultEntryPrice - stopLoss);
-        const correctedSl = isLong
-          ? Number((defaultEntryPrice - currentRisk).toFixed(5))
-          : Number((defaultEntryPrice + currentRisk).toFixed(5));
-        console.warn(`[Execution Guard] SL direction mismatch on ${signal.symbol} ${signal.side}! Entry=${defaultEntryPrice}, SL=${stopLoss}. Corrected to ${correctedSl}.`);
-        stopLoss = correctedSl;
-        
-        const updatedStopJson = {
-          ...signal.stop_plan_json,
-          stop: correctedSl,
-          stop_price: correctedSl
-        };
-        await supabase.from("trade_opportunities").update({ stop_plan_json: updatedStopJson }).eq("id", signal.id);
-        signal.stop_plan_json = updatedStopJson;
+    // A wrong-side stop means the plan is broken: reject instead of mirroring it.
+    {
+      const slCheck = validateStopLoss(signal.side, defaultEntryPrice, stopLoss);
+      if (!slCheck.valid) {
+        return await rejectSignal(`Rejected: stop-loss invalid after ATR floor (${slCheck.reason}). No order sent.`);
       }
     }
 
@@ -2086,7 +2280,7 @@ for (const [orderId, trade] of orderMap) {
     if (defaultEntryPrice && stopLoss) {
       const buffer = SPREAD_BUFFERS[signal.symbol] || 0;
       if (buffer > 0) {
-        const isLong = signal.side === "LONG" || signal.side === "BUY";
+        const isLong = isLongSignal;
         const bufferedSl = isLong
           ? Number((stopLoss - buffer).toFixed(5))
           : Number((stopLoss + buffer).toFixed(5));
@@ -2136,7 +2330,7 @@ for (const [orderId, trade] of orderMap) {
         if (stopLoss) {
           const currentSlDist = Math.abs(defaultEntryPrice - stopLoss);
           if (currentSlDist < minDist) {
-            const correctedSl = signal.side === "LONG"
+            const correctedSl = isLongSignal
               ? Number((defaultEntryPrice - minDist).toFixed(5))
               : Number((defaultEntryPrice + minDist).toFixed(5));
             console.warn(`[Execution Guard] SL too tight on ${signal.symbol}: ${currentSlDist.toFixed(5)} < min ${minDist}. Widening from ${stopLoss} → ${correctedSl}.`);
@@ -2157,7 +2351,7 @@ for (const [orderId, trade] of orderMap) {
         if (takeProfit) {
           const currentTpDist = Math.abs(takeProfit - defaultEntryPrice);
           if (currentTpDist < minDist) {
-            const isLong = signal.side === "LONG" || signal.side === "BUY";
+            const isLong = isLongSignal;
             const correctedTp = isLong
               ? Number((defaultEntryPrice + minDist).toFixed(5))
               : Number((defaultEntryPrice - minDist).toFixed(5));
@@ -2187,7 +2381,7 @@ for (const [orderId, trade] of orderMap) {
     const atrValue = Number(signal.stop_plan_json?.atr || 0);
 
     if (pivotPoint > 0 && stopLoss && defaultEntryPrice) {
-      const isLong = signal.side === "LONG" || signal.side === "BUY";
+      const isLong = isLongSignal;
       const dynamicBuffer = atrValue > 0 ? (atrValue * 0.50) : (MIN_DISTANCES[signal.symbol] ? MIN_DISTANCES[signal.symbol] * 0.75 : 0.0015);
       const minLevelBuffer = MIN_DISTANCES[signal.symbol] ? MIN_DISTANCES[signal.symbol] * 0.50 : 0.0010;
       const effectiveBuffer = Math.max(dynamicBuffer, minLevelBuffer);
@@ -2404,7 +2598,7 @@ for (const [orderId, trade] of orderMap) {
       actionType = "ORDER_TYPE_BUY_STOP";
     } else if (aiOrderType.includes("SELL STOP")) {
       actionType = "ORDER_TYPE_SELL_STOP";
-    } else if (signal.side === "LONG") {
+    } else if (isLongSignal) {
       actionType = "ORDER_TYPE_BUY";
     } else {
       actionType = "ORDER_TYPE_SELL";
@@ -2433,7 +2627,7 @@ for (const [orderId, trade] of orderMap) {
         for (const rs of recentSignals) {
           if (rs.status === "REJECTED" || rs.status === "INVALID") continue;
           
-          if (rs.side === signal.side) {
+          if (tryNormalizeSide(rs.side) === signal.side) {
              alignedCount++;
           } else {
              opposingCount++;
@@ -2500,7 +2694,7 @@ for (const [orderId, trade] of orderMap) {
           }
         }
 
-        const candIsLong = signal.side === "LONG" || signal.side === "BUY";
+        const candIsLong = isLongSignal;
         const candDir = candIsLong ? 1 : -1;
         const candUsdDir = candDir * candUsdWeight; // +1 = Long USD, -1 = Short USD
 
@@ -2554,7 +2748,7 @@ for (const [orderId, trade] of orderMap) {
            let oppositeDirectionCount = 0;
            
            for (const trade of openCorrelatedTrades) {
-             if (trade.side === signal.side) sameDirectionCount++;
+             if (tryNormalizeSide(trade.side) === signal.side) sameDirectionCount++;
              else oppositeDirectionCount++;
            }
            
@@ -2661,47 +2855,51 @@ for (const [orderId, trade] of orderMap) {
       console.warn(`[PAMM Router] Failed to check calibrated probability:`, probErr.message);
     }
 
-    // Pre-fetch live USDJPY rate for non-USD index/forex point-value conversion (e.g. JP225)
-    let usdjpyLiveRate = 154.0;
-    try {
-      const { data: ujSnap } = await supabase
-        .from("market_data_pti")
-        .select("c")
-        .eq("symbol", "USDJPY")
-        .order("ts", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (ujSnap && Number(ujSnap.c) > 0) {
-        usdjpyLiveRate = Number(ujSnap.c);
-      }
-    } catch (_) {}
+    // Live conversion quotes for non-USD-quoted instruments (JPY crosses / JP225, GER30, EURGBP).
+    // Missing quotes fall back to conservative rates inside pointValueUsdPerLot (over-estimates risk).
+    const conversionRates: ConversionRates = {};
+    for (const pair of ["USDJPY", "EURUSD", "GBPUSD"] as const) {
+      try {
+        const { data: snap } = await supabase
+          .from("market_data_pti")
+          .select("c")
+          .eq("symbol", pair)
+          .order("ts", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (snap && Number(snap.c) > 0) conversionRates[pair] = Number(snap.c);
+      } catch (_) { /* fall back to conservative rate */ }
+    }
 
-    const contractSizes: Record<string, number> = {
-      UKOIL: 1000, USOIL: 1000, XAUUSD: 100, XAGUSD: 5000,
-      US30: 1, NAS100: 1, SPX500: 1, GER30: 1, JP225: 100,
-      BTCUSD: 1, ETHUSD: 1,
-      EURUSD: 100000, GBPUSD: 100000, USDJPY: 100000,
-      AUDUSD: 100000, NZDUSD: 100000, USDCAD: 100000, USDCHF: 100000,
-      EURJPY: 100000, GBPJPY: 100000, CADJPY: 100000, AUDJPY: 100000, EURGBP: 100000,
-      AAPL: 1, MSFT: 1, NVDA: 1, AMZN: 1, TSLA: 1, META: 1, GOOGL: 1,
-    };
+    // === FINAL STOP-LOSS VALIDATION (after all execution-guard adjustments) ===
+    for (const scaledEntry of scaledEntries) {
+      const slCheck = validateStopLoss(signal.side, scaledEntry.price, stopLoss);
+      if (!slCheck.valid) {
+        return await rejectSignal(`Rejected: stop-loss invalid after execution guards (${slCheck.reason}). No order sent.`);
+      }
+    }
+
+    // Instrument math: unknown symbols (no contract size / USD conversion) are rejected, never guessed.
+    const pointValueFor = (price: number) => pointValueUsdPerLot(signal.symbol, price, conversionRates);
+    const pvProbe = pointValueFor(defaultEntryPrice);
+    if (!pvProbe) {
+      return await rejectSignal(`Rejected: unknown instrument ${signal.symbol} (no contract size / USD point value). Refusing to size on a guess.`);
+    }
+    if (pvProbe.usedFallbackRate) {
+      console.warn(`[PAMM Router] ${signal.symbol}: live conversion quote unavailable; sizing with conservative fallback rate (smaller size).`);
+    }
 
     for (const scaledEntry of scaledEntries) {
       const entryPrice = scaledEntry.price;
       const entryWeight = scaledEntry.weight || 1.0;
+      const entryIndex = scaledEntries.indexOf(scaledEntry);
       const pointsAtRisk = Math.abs(entryPrice - stopLoss);
-      
-      const contractSize = contractSizes[signal.symbol] || 100000;
-      let pointValueUsd = contractSize;
-      if (signal.symbol === "JP225") {
-        // Nikkei 225: 1 lot = 100 contracts (100 JPY per index point).
-        // Standard CME/Exness conversion: JPY point value divided by live USDJPY rate (~154.0).
-        pointValueUsd = contractSize / usdjpyLiveRate;
-      } else if (signal.symbol.endsWith("JPY") && entryPrice > 0) {
-        pointValueUsd = contractSize / entryPrice;
-      } else if (signal.symbol === "GER30" || signal.symbol === "EURGBP") {
-        pointValueUsd = contractSize * 1.1;
+
+      const pv = pointValueFor(entryPrice);
+      if (!pv || !(pointsAtRisk > 0)) {
+        return await rejectSignal(`Rejected: cannot compute risk for ${signal.symbol} entry ${entryPrice} / stop ${stopLoss}.`);
       }
+      const pointValueUsd = pv.pointValueUsd;
 
       for (const user of users) {
         if (isManual && payload.user_id && payload.user_id !== user.user_id) continue;
@@ -2760,7 +2958,11 @@ for (const [orderId, trade] of orderMap) {
         }
         
         const riskPerTrade = Number(user.portfolio_capital) * effectiveRiskPct * entryWeight * tierRiskModifier * confluenceMultiplier * drawdownModifier * fomcSizeMultiplier * probabilityModifier;
-        let volume = pointsAtRisk > 0 ? riskPerTrade / (pointsAtRisk * pointValueUsd) : volumeStep;
+        let volume = riskPerTrade / (pointsAtRisk * pointValueUsd);
+        if (!Number.isFinite(volume) || volume <= 0) {
+          console.warn(`[Risk Manager] Skipping user ${user.user_id}: non-finite/zero risk sizing (riskPerTrade=${riskPerTrade}).`);
+          continue;
+        }
         
         // --- ASSET-CLASS HARD VOLUME CAPS (Commodity Multiplier & Volatility Governors) ---
         const assetLotCaps: Record<string, number> = {
@@ -2805,7 +3007,7 @@ for (const [orderId, trade] of orderMap) {
         }
 
         volume = Math.min(hardLotCeiling, volume);
-        volume = Math.max(volumeStep, Math.floor(volume / volumeStep) * volumeStep);
+        volume = Math.max(volumeStep, roundLots(volume, volumeStep, "floor"));
         
         let effectivePointsAtRisk = pointsAtRisk;
         let riskAmount = effectivePointsAtRisk * volume * pointValueUsd;
@@ -2814,10 +3016,10 @@ for (const [orderId, trade] of orderMap) {
         // Prevents high-point-value instruments (Gold, Oil) from risking more than 3% of capital on wide stops.
         const maxPermissibleRisk = Number(user.portfolio_capital) * 0.03;
         
-        if (riskAmount > maxPermissibleRisk) {
+        if (!isRiskWithinCap(riskAmount, maxPermissibleRisk)) {
           // 1. Try reducing volume down to safe lot size
           if (volume > volumeStep) {
-            const safeVolume = Math.floor(maxPermissibleRisk / (effectivePointsAtRisk * pointValueUsd) / volumeStep) * volumeStep;
+            const safeVolume = roundLots(maxPermissibleRisk / (effectivePointsAtRisk * pointValueUsd), volumeStep, "floor");
             if (safeVolume >= volumeStep) {
               console.log(`[Risk Manager] Clamping ${signal.symbol} volume (${volume} → ${safeVolume}) to satisfy 3.0% dollar risk cap ($${maxPermissibleRisk.toFixed(2)}).`);
               volume = safeVolume;
@@ -2826,14 +3028,14 @@ for (const [orderId, trade] of orderMap) {
           }
 
           // 2. If at minimum 0.01 lot the dollar risk STILL exceeds 3% (e.g. Silver/Gold wide stop), fine-tune limit entry if within allowable compression factor (S-Tier/A-Tier) or block cleanly
-          if (riskAmount > maxPermissibleRisk) {
+          if (!isRiskWithinCap(riskAmount, maxPermissibleRisk)) {
             const isLimitOrder = aiOrderType.includes("LIMIT");
             const isHighConfidence = (signal.confidence || 0) >= 80;
             const maxPointsAtRisk = maxPermissibleRisk / (volumeStep * pointValueUsd);
             const allowableCompressionFactor = signal.symbol === "XAGUSD" ? 4.50 : (signal.confidence || 0) >= 90 ? 2.50 : 1.75;
             
-            if (isLimitOrder && isHighConfidence && maxPointsAtRisk > 0 && pointsAtRisk <= maxPointsAtRisk * allowableCompressionFactor) {
-              const isLong = signal.side === "LONG" || signal.side === "BUY";
+            if (isLimitOrder && isHighConfidence && Number.isFinite(maxPointsAtRisk) && maxPointsAtRisk > 0 && pointsAtRisk <= maxPointsAtRisk * allowableCompressionFactor) {
+              const isLong = isLongSignal;
               const optimizedEntryPrice = isLong
                 ? Number((stopLoss + maxPointsAtRisk).toFixed(5))
                 : Number((stopLoss - maxPointsAtRisk).toFixed(5));
@@ -2861,6 +3063,13 @@ for (const [orderId, trade] of orderMap) {
           }
         }
 
+        // Final NaN/Infinity guard (tiny tolerance for the exact-cap limit-compression path above).
+        if (!isRiskWithinCap(riskAmount, maxPermissibleRisk + 1e-6)) {
+          console.log(`[Risk Manager] Blocking User ${user.user_id}: ${signal.symbol} risk (${riskAmount}) not within cap (${maxPermissibleRisk}).`);
+          blockedByRiskManager = true;
+          continue;
+        }
+
         // Only send to Master Broker if auto-execution is on for the user and they aren't paper trading, OR if manual operator execution
         if ((user.auto_trade_enabled && user.is_live_execution_enabled) || isManual) {
           totalMasterVolume += volume;
@@ -2871,31 +3080,32 @@ for (const [orderId, trade] of orderMap) {
           volume,
           risk_amount: riskAmount,
           is_recovery_mode: isRecoveryMode,
+          entry_index: entryIndex,
         });
       }
     }
 
     if (totalMasterVolume <= 0) {
       if (isManual && users && users.length > 0) {
-        // Operator manual execution guarantee: assign minimum volume step to master user
-        const targetUser = users[0];
-        const manualVol = minVolumes[signal.symbol] || 0.01;
-        const ptsAtRisk = Math.abs((defaultEntryPrice || 0) - (stopLoss || 0));
-        let manualPointValueUsd = contractSizes[signal.symbol] || 100000;
-        if (signal.symbol === "JP225") {
-          manualPointValueUsd = manualPointValueUsd / usdjpyLiveRate;
-        } else if (signal.symbol.endsWith("JPY") && defaultEntryPrice > 0) {
-          manualPointValueUsd = manualPointValueUsd / defaultEntryPrice;
-        } else if (signal.symbol === "GER30" || signal.symbol === "EURGBP") {
-          manualPointValueUsd = manualPointValueUsd * 1.1;
+        // Operator manual execution guarantee: assign minimum volume step to the requested (master) user
+        const targetUser = payload.user_id ? users.find((u: any) => u.user_id === payload.user_id) : users[0];
+        if (!targetUser) {
+          return await rejectSignal(`Rejected: manual execution target user ${payload.user_id} is not a funded PAMM user.`);
         }
-        const manualRisk = ptsAtRisk * manualVol * manualPointValueUsd;
+        const manualVol = minVolumes[signal.symbol] || 0.01;
+        const ptsAtRisk = Math.abs(defaultEntryPrice - stopLoss);
+        const manualPv = pointValueFor(defaultEntryPrice);
+        const manualRisk = manualPv ? ptsAtRisk * manualVol * manualPv.pointValueUsd : NaN;
+        if (!Number.isFinite(manualRisk) || manualRisk <= 0) {
+          return await rejectSignal(`Rejected: cannot compute manual-execution risk for ${signal.symbol}.`);
+        }
         totalMasterVolume = manualVol;
         userAllocations.push({
           user_id: targetUser.user_id,
           volume: manualVol,
           risk_amount: manualRisk,
           is_recovery_mode: true,
+          entry_index: 0,
         });
         console.log(`[PAMM Router] Manual Execution Override: Allocated ${manualVol} lots for user ${targetUser.user_id}`);
       } else {
@@ -2919,7 +3129,7 @@ for (const [orderId, trade] of orderMap) {
     const riskDistance = Math.abs(defaultEntryPrice - stopLoss);
     
     // Enforce strict 1.0R hardcoded cashout on TP1 for early profit taking
-    const isLongForQuickExit = signal.side === "LONG" || signal.side === "BUY";
+    const isLongForQuickExit = isLongSignal;
     const quickExitTP = isLongForQuickExit
       ? Number((defaultEntryPrice + (riskDistance * 1.0)).toFixed(5))
       : Number((defaultEntryPrice - (riskDistance * 1.0)).toFixed(5));
@@ -2942,33 +3152,34 @@ for (const [orderId, trade] of orderMap) {
     }
 
     // --- DISTRIBUTE VIRTUAL LEDGER ENTRIES TO USERS (QUEUED FOR VPS) ---
-    for (const alloc of userAllocations) {
-        let legAVolume = alloc.volume;
-        let legBVolume = 0;
+    // Row ids are derived from (opportunity, user, entry, leg): a redelivered/concurrent fan-out
+    // collides on the primary key instead of creating a second set of trades.
+    const insertErrors: string[] = [];
+    const insertLeg = async (row: Record<string, unknown>) => {
+      const { error: insertError } = await supabase.from("user_trades").insert(row);
+      if (!insertError) {
+        createdTradeCount++;
+      } else if (insertError.code === "23505") {
+        existingLegCount++;
+        console.warn(`[PAMM Router] Duplicate leg ${row.id} for ${signal.symbol} ignored (already queued).`);
+      } else {
+        insertErrors.push(insertError.message);
+        console.error(`[PAMM Router] Failed to queue leg for user ${row.user_id} on ${signal.symbol}:`, insertError.message);
+      }
+    };
 
-        if (allowRunnerLeg && alloc.volume >= volumeStep * 2) {
-          // Asymmetric Profit Banking (Global Best Practice): 70% to Leg A (Quick Exit / Swing), 30% to Leg B (Runner)
-          legAVolume = Math.round((alloc.volume * 0.70) / volumeStep) * volumeStep;
-          if (legAVolume < volumeStep) legAVolume = alloc.volume;
-          legBVolume = Number((alloc.volume - legAVolume).toFixed(2));
-          
-          if (legBVolume < volumeStep) {
-            legAVolume = alloc.volume;
-            legBVolume = 0;
-          } else if (legAVolume < legBVolume) {
-            // Guarantee Leg A (profit banking) is always >= Leg B (runner)
-            const temp = legAVolume;
-            legAVolume = legBVolume;
-            legBVolume = temp;
-          }
-        }
+    for (const alloc of userAllocations) {
+        // Asymmetric Profit Banking (Global Best Practice): 70% to Leg A (Quick Exit / Swing), 30% to Leg B (Runner),
+        // in whole volume steps with Leg A >= Leg B.
+        const { legA: legAVolume, legB: legBVolume } = splitLegs(alloc.volume, volumeStep, allowRunnerLeg);
+        if (legAVolume <= 0) continue;
 
         const legARisk = alloc.volume > 0 ? Number(((alloc.risk_amount * legAVolume) / alloc.volume).toFixed(2)) : alloc.risk_amount;
         const legBRisk = alloc.volume > 0 && legBVolume > 0 ? Number(((alloc.risk_amount * legBVolume) / alloc.volume).toFixed(2)) : 0;
 
         // Leg A (Quick Exit / Swing)
-        await supabase.from("user_trades").insert({
-          id: crypto.randomUUID(),
+        await insertLeg({
+          id: await deterministicUuid(signal.id, alloc.user_id, alloc.entry_index ?? 0, "A"),
           user_id: alloc.user_id,
           opportunity_id: signal.id,
           symbol: signal.symbol,
@@ -2982,8 +3193,8 @@ for (const [orderId, trade] of orderMap) {
         // Leg B (Runner)
         // Note: Trailing stop logic for RUNNER will be managed by position manager once OPEN.
         if (allowRunnerLeg && legBVolume >= volumeStep) {
-          await supabase.from("user_trades").insert({
-            id: crypto.randomUUID(),
+          await insertLeg({
+            id: await deterministicUuid(signal.id, alloc.user_id, alloc.entry_index ?? 0, "B"),
             user_id: alloc.user_id,
             opportunity_id: signal.id,
             symbol: signal.symbol,
@@ -2996,14 +3207,44 @@ for (const [orderId, trade] of orderMap) {
         }
     }
 
+    if (createdTradeCount === 0 && existingLegCount > 0) {
+      return jsonResponse({ ok: true, message: "Already queued for this opportunity" });
+    }
+    if (createdTradeCount === 0) {
+      // Nothing was queued (all inserts failed): do not leave the opportunity claimed as ACTIVE.
+      throw new Error(`No user_trades could be queued for ${signal.symbol}${insertErrors.length ? `: ${insertErrors[0]}` : ""}`);
+    }
+
     const summaryAddition = probNote ? `\n\n[Execution Desk] ${probNote}` : "";
+    const partialNote = insertErrors.length > 0 ? `\n\n[Execution Desk] WARNING: ${insertErrors.length} leg(s) failed to queue.` : "";
     await supabase.from("trade_opportunities").update({
       status: "ACTIVE",
-      ai_summary: signal.ai_summary + summaryAddition + `\n\n[Execution Desk] Trade allocations generated and queued for VPS execution. Waiting for MT5 EA pickup...`
+      ai_summary: signal.ai_summary + summaryAddition + partialNote + `\n\n[Execution Desk] Trade allocations generated and queued for VPS execution. Waiting for MT5 EA pickup...`
     }).eq("id", signal.id);
 
-    return new Response(JSON.stringify({ success: true, message: "Queued for VPS" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ ok: true, success: true, message: "Queued for VPS", legs_queued: createdTradeCount }), { status: 200, headers: { "Content-Type": "application/json" } });
   } catch (error: any) {
-    return new Response(`Error: ${error.message}`, { status: 500 });
+    console.error("[Agent Trade] Execution error:", error?.message || error);
+    if (claimedSignalId && createdTradeCount === 0 && existingLegCount === 0 && supabase) {
+      // Failed before any user_trades existed: release the claim and record why.
+      try {
+        const reason = `Execution error before any orders were queued: ${error?.message || String(error)}`;
+        await supabase.from("trade_opportunities").update({
+          status: claimRestoreStatus,
+          ai_risks: reason,
+          closed_at: claimRestoreStatus === "REJECTED" ? new Date().toISOString() : null,
+        }).eq("id", claimedSignalId).eq("status", IN_PROGRESS_STATUS);
+        await insertAuditLog(supabase, {
+          actor_type: "SYSTEM",
+          action: "EXECUTION_FAILED",
+          entity_type: "research",
+          entity_id: claimedSignalId,
+          payload_json: { error: reason, restored_status: claimRestoreStatus },
+        });
+      } catch (restoreErr) {
+        console.error("[Agent Trade] Failed to restore claimed opportunity status:", restoreErr);
+      }
+    }
+    return new Response(JSON.stringify({ ok: false, error: error?.message || String(error) }), { status: 500, headers: { "Content-Type": "application/json" } });
   }
 });
