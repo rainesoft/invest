@@ -1,5 +1,7 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isInternalRequest } from "../_shared/auth.ts";
+import { fetchWithTimeout } from "../_shared/http.ts";
+import { getModelName, isReasoningModel } from "../../../packages/core/ai.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -14,7 +16,6 @@ import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const TG_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
 
@@ -22,7 +23,7 @@ async function notifyTelegram(htmlText: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-    await fetch(url, {
+    await fetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -71,19 +72,14 @@ async function insertAudit(supabase: any, entry: { action: string; entity_type?:
   }
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
     if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
       return new Response(JSON.stringify({ error: "Missing Supabase configuration" }), { status: 500 });
     }
 
-    const authHeader = req.headers.get("Authorization");
-    const cronSecretHeader = req.headers.get("x-cron-secret");
-    const isAuthorized =
-      authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` ||
-      (cronSecretHeader && CRON_SECRET && cronSecretHeader === CRON_SECRET);
-
-    if (!isAuthorized) {
+    // Internal callers only: service-role bearer, cron secret or webhook secret.
+    if (!isInternalRequest(req)) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
     }
 
@@ -781,8 +777,8 @@ serve(async (req) => {
     const openaiKey = Deno.env.get("OPENAI_API_KEY");
     if (openaiKey) {
       try {
-        const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-        const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
+        const currentModel = getModelName();
+        const isReasoning = isReasoningModel(currentModel);
         const probePayload: any = {
           model: currentModel,
           messages: [{ role: "user", content: "ping" }]
@@ -793,14 +789,14 @@ serve(async (req) => {
           probePayload.max_tokens = 1;
         }
 
-        const probeRes = await fetch("https://api.openai.com/v1/chat/completions", {
+        const probeRes = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
           method: "POST",
           headers: {
             "Authorization": `Bearer ${openaiKey}`,
             "Content-Type": "application/json"
           },
           body: JSON.stringify(probePayload)
-        });
+        }, 30_000);
 
         if (probeRes.status === 429) {
           const errJson = await probeRes.json().catch(() => ({}));

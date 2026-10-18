@@ -1,5 +1,7 @@
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isInternalRequest } from "../_shared/auth.ts";
+import { fetchWithTimeout } from "../_shared/http.ts";
+import { getModelName, isReasoningModel, OPENAI_TIMEOUT_MS } from "../../../packages/core/ai.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 
 /**
@@ -11,7 +13,6 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const CRON_SECRET = Deno.env.get("CRON_SECRET") || "";
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY") || "";
 const TG_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
@@ -20,7 +21,7 @@ async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HT
   if (!TG_TOKEN || !TG_CHAT) return;
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-    await fetch(url, {
+    await fetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -35,19 +36,14 @@ async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HT
   }
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
     if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
       return new Response(JSON.stringify({ error: "Missing Supabase configuration" }), { status: 500 });
     }
 
-    const authHeader = req.headers.get("Authorization");
-    const cronSecretHeader = req.headers.get("x-cron-secret");
-    const isAuthorized =
-      authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` ||
-      (cronSecretHeader && CRON_SECRET && cronSecretHeader === CRON_SECRET);
-
-    if (!isAuthorized) {
+    // Internal callers only: service-role bearer, cron secret or webhook secret.
+    if (!isInternalRequest(req)) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
         status: 401,
         headers: { "Content-Type": "application/json" },
@@ -199,7 +195,7 @@ serve(async (req) => {
             if (!sig.take_profit || !sig.stop_loss) continue;
             const startTime = new Date(sig.created_at).toISOString();
             const url = `${META_BASE_URL}/users/current/accounts/${META_ACCOUNT}/historical-market-data/symbols/${sig.symbol}/candles/1h?startTime=${startTime}&limit=100`;
-            const res = await fetch(url, { headers: { "auth-token": META_TOKEN } });
+            const res = await fetchWithTimeout(url, { headers: { "auth-token": META_TOKEN } });
             if (!res.ok) continue;
             const candles = await res.json();
 
@@ -278,8 +274,8 @@ Analyze:
 Format in clear, institutional Markdown without wrapping the entire output in code blocks.`;
 
         try {
-          const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-          const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
+          const currentModel = getModelName();
+          const isReasoning = isReasoningModel(currentModel);
           const postMortemPayload: any = {
             model: currentModel,
             messages: [
@@ -294,14 +290,14 @@ Format in clear, institutional Markdown without wrapping the entire output in co
             postMortemPayload.max_tokens = 800;
           }
 
-          const aiResponse = await fetch("https://api.openai.com/v1/chat/completions", {
+          const aiResponse = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${OPENAI_API_KEY}`,
             },
             body: JSON.stringify(postMortemPayload),
-          });
+          }, OPENAI_TIMEOUT_MS);
 
           if (aiResponse.ok) {
             const aiData = await aiResponse.json();

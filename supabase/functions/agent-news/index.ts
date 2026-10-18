@@ -1,5 +1,10 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isInternalRequest } from "../_shared/auth.ts";
+import { fetchWithTimeout } from "../_shared/http.ts";
+import { getModelName, isReasoningModel, OPENAI_TIMEOUT_MS } from "../../../packages/core/ai.ts";
+import { internalAgentHeaders } from "../../../packages/core/internal.ts";
+import { normalizeSide } from "../../../packages/core/side.ts";
+import { validateStopLoss } from "../../../packages/risk/sizing.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -19,7 +24,6 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "
 const META_TOKEN               = Deno.env.get("META_API_TOKEN") ?? "";
 const META_ACCOUNT             = Deno.env.get("META_API_ACCOUNT_ID") ?? "";
 const REGION                   = Deno.env.get("METAAPI_REGION") ?? "new-york";
-const WEBHOOK_SECRET           = Deno.env.get("WEBHOOK_SECRET") ?? "";
 const TG_TOKEN                 = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const TG_CHAT                  = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
 const RISK_USD                 = parseFloat(Deno.env.get("SCOUT_RISK_USD") ?? "500");
@@ -36,14 +40,14 @@ async function pingHFTDirector(_supabase: any, symbol: string, bias: string) {
 async function pingAgentSwing(symbol: string) {
   try {
     const webhookUrl = (SUPABASE_URL || "").replace(/\/$/, "") + "/functions/v1/agent-swing";
-    await fetch(webhookUrl, {
+    const headers = internalAgentHeaders({ includeServiceRole: true, caller: "agent-news -> agent-swing" });
+    if (!headers) return;
+    // agent-swing runs a full analysis; bounded so a stalled run cannot hang this function.
+    await fetchWithTimeout(webhookUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
-      },
+      headers,
       body: JSON.stringify({ symbols: [symbol] })
-    });
+    }, 150_000);
     console.log(`[Hive Mind] Woke up agent-swing for real-time analysis of ${symbol}`);
   } catch (e) {
     console.error(`[Hive Mind] Failed to wake up agent-swing for ${symbol}:`, e);
@@ -239,7 +243,7 @@ function getNewsCatalystCategory(title: string): string {
 async function notify(text: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
   const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-  await fetch(url, {
+  await fetchWithTimeout(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -253,7 +257,7 @@ async function notify(text: string) {
 
 async function mtPost(path: string, body: any) {
   const url = `https://mt-client-api-v1.${REGION}.agiliumtrade.ai/users/current/accounts/${META_ACCOUNT}${path}`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: {
       "auth-token": META_TOKEN,
@@ -271,7 +275,7 @@ async function mtPost(path: string, body: any) {
 
 async function mtGet(path: string) {
   const url = `https://mt-client-api-v1.${REGION}.agiliumtrade.ai/users/current/accounts/${META_ACCOUNT}${path}`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     headers: {
       "auth-token": META_TOKEN,
       "Accept": "application/json",
@@ -310,7 +314,7 @@ function calcLots(symbol: string, entryPx: number, slPx: number): number {
 async function verifyWithTavily(query: string): Promise<string | null> {
   if (!TAVILY_API_KEY) return null;
   try {
-    const res = await fetch("https://api.tavily.com/search", {
+    const res = await fetchWithTimeout("https://api.tavily.com/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -320,7 +324,7 @@ async function verifyWithTavily(query: string): Promise<string | null> {
         include_answer: true,
         days: 3
       })
-    });
+    }, 20_000);
     if (!res.ok) return null;
     const data = await res.json();
     let context = data.answer || "";
@@ -335,17 +339,9 @@ async function verifyWithTavily(query: string): Promise<string | null> {
 }
 
 // ── MAIN HANDLER ──────────────────────────────────────────────────────────────
-serve(async (req) => {
-  const secret = req.headers.get("x-webhook-secret");
-  const authHeader = req.headers.get("Authorization") || req.headers.get("authorization");
-  const cronSecretHeader = req.headers.get("x-cron-secret");
-  const cronSecretEnv = Deno.env.get("CRON_SECRET");
-
-  const isCronAuthorized = cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv;
-  const isBearerAuthorized = authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
-  const isWebhookAuthorized = WEBHOOK_SECRET && secret === WEBHOOK_SECRET;
-
-  if (!isCronAuthorized && !isBearerAuthorized && !isWebhookAuthorized) {
+Deno.serve(async (req) => {
+  // Internal callers only: service-role bearer, cron secret or webhook secret.
+  if (!isInternalRequest(req)) {
     return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), { status: 401 });
   }
 
@@ -362,7 +358,7 @@ serve(async (req) => {
     });
 
     // 1. Fetch Forex Factory JSON
-    const ffResponse = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json");
+    const ffResponse = await fetchWithTimeout("https://nfs.faireconomy.media/ff_calendar_thisweek.json");
     if (!ffResponse.ok) throw new Error("Failed to fetch Forex Factory calendar");
     const events = await ffResponse.json();
 
@@ -462,23 +458,34 @@ serve(async (req) => {
           if (action) {
             console.log(`[Macro Scout] [Trace: ${traceId}] TRIGGERED ${rule.id}: ${event.title} (${summaryText})`);
             
+            // MACRO_RULES speak BUY/SELL; trade_opportunities.side only accepts LONG/SHORT.
+            const tradeSide = normalizeSide(action.side);
+            const isLongAction = tradeSide === "LONG";
+
             // Get live price to execute
             const priceData = await mtGet(`/symbols/${action.symbol}/current-price`);
-            const entryPx = action.side === "BUY" ? priceData.ask : priceData.bid;
-            const slPx = action.side === "BUY" ? entryPx - action.slDistance : entryPx + action.slDistance;
-            
+            const entryPx = Number(isLongAction ? priceData?.ask : priceData?.bid);
+            const slPx = isLongAction ? entryPx - action.slDistance : entryPx + action.slDistance;
+
+            // Never publish a news trade without a valid live price and stop.
+            const slCheck = validateStopLoss(tradeSide, entryPx, slPx);
+            if (!slCheck.valid) {
+              console.error(`[Macro Scout] [Trace: ${traceId}] Skipping ${rule.id} ${action.symbol}: ${slCheck.reason}`);
+              continue;
+            }
+
             const volume = calcLots(action.symbol, entryPx, slPx);
 
             const opportunityData = {
               symbol: action.symbol,
-              side: action.side,
+              side: tradeSide,
               status: "APPROVED", // Route to agent-trade execution engine
               source_agent: "agent-news",
               timeframe: "M1",
-              entry_plan_json: { price: entryPx, order_type: action.side === "BUY" ? "Market" : "Market" },
+              entry_plan_json: { price: entryPx, order_type: "Market" },
               stop_plan_json: { stop: slPx, stop_price: slPx, initial: slPx },
               // Dummy take profit; agent-trade Quick Exit logic will override this to 1.0R
-              take_profit_json: { tp: action.side === "BUY" ? entryPx + action.slDistance : entryPx - action.slDistance },
+              take_profit_json: { tp: isLongAction ? entryPx + action.slDistance : entryPx - action.slDistance },
               ai_summary: `[S-Tier] [MACRO] Fast-Execution: ${event.title}. Actual: ${event.actual}, Forecast: ${event.forecast}. ${summaryText}.`,
               risk_summary: `${eventIdentifier} Automated news trade execution.`,
               created_at: new Date().toISOString(),
@@ -497,7 +504,7 @@ serve(async (req) => {
             }
 
             // Hive Mind: Instantly align the HFT Director with the news catalyst
-            const hftBias = action.side === "BUY" ? "LONG" : "SHORT";
+            const hftBias = tradeSide;
             await pingHFTDirector(supabase, action.symbol, hftBias);
 
             // Write Volatility Lockout flag to prevent other agents from trading in chaos
@@ -562,7 +569,7 @@ serve(async (req) => {
           for (const query of allTavilyQueries) {
             try {
               console.log(`[Macro Scout] [Trace: ${traceId}] Querying Tavily: "${query}"...`);
-              const tavilyRes = await fetch("https://api.tavily.com/search", {
+              const tavilyRes = await fetchWithTimeout("https://api.tavily.com/search", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -571,7 +578,7 @@ serve(async (req) => {
                   search_depth: "basic",
                   days: 1
                 })
-              });
+              }, 20_000);
               if (tavilyRes.ok) {
                 const tavilyData = await tavilyRes.json();
                 if (tavilyData.results && tavilyData.results.length > 0) {
@@ -597,7 +604,7 @@ serve(async (req) => {
 
         for (const feedUrl of rssFeeds) {
           try {
-            const rssRes = await fetch(feedUrl);
+            const rssRes = await fetchWithTimeout(feedUrl);
             if (rssRes.ok) {
               const xml = await rssRes.text();
               const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
@@ -655,8 +662,8 @@ CRITICAL RULES:
 - If the headline is a generic homepage index title (e.g. "Bitcoin News Today", "Latest Updates", "Live News"), you MUST set sentiment to NEUTRAL, confidence to 0, and symbol to NONE. Only process specific, actionable macroeconomic catalysts.
 Headline: "${title}"`;
 
-          const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-          const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
+          const currentModel = getModelName();
+          const isReasoning = isReasoningModel(currentModel);
           const payload: any = {
             model: currentModel,
             messages: [{ role: "user", content: prompt }]
@@ -668,14 +675,14 @@ Headline: "${title}"`;
             payload.max_tokens = 500;
           }
 
-          const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+          const aiRes = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               "Authorization": `Bearer ${OPENAI_API_KEY}`
             },
             body: JSON.stringify(payload)
-          });
+          }, OPENAI_TIMEOUT_MS);
 
           const aiData = await aiRes.json();
           debugInfo.ai_errors = debugInfo.ai_errors || [];
@@ -689,7 +696,7 @@ Headline: "${title}"`;
               entity_type: "macro_scout",
               payload_json: { error: aiData.error.message || errStr, code: aiData.error.code, param: aiData.error.param, headline: title },
               created_at: new Date().toISOString()
-            }).catch(() => {});
+            }); // PostgREST builders resolve with { error } and have no .catch()
             debugInfo.ai_errors.push(aiData);
             continue;
           }
@@ -773,14 +780,14 @@ CRITICAL RULES:
                  verifyPayload.max_tokens = 150;
                }
 
-               const verifyRes = await fetch("https://api.openai.com/v1/chat/completions", {
+               const verifyRes = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
                   method: "POST",
                   headers: {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${OPENAI_API_KEY}`
                   },
                    body: JSON.stringify(verifyPayload)
-                });
+                }, OPENAI_TIMEOUT_MS);
                const verifyData = await verifyRes.json();
                if (verifyData.choices && verifyData.choices[0]) {
                   let vt = verifyData.choices[0].message.content.trim();
@@ -877,7 +884,7 @@ CRITICAL RULES:
           entity_type: "macro_scout",
           payload_json: { agent: "agent-news", error: err.message, stack: err.stack, trace_id: traceId },
           created_at: new Date().toISOString()
-        }).catch(() => {});
+        }); // PostgREST builders resolve with { error } and have no .catch()
         debugInfo.error = err.message;
       }
     }

@@ -1,5 +1,11 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isInternalRequest } from "../_shared/auth.ts";
+import { fetchWithTimeout } from "../_shared/http.ts";
+import { createOpenAIClient, getModelName, isReasoningModel, OPENAI_TIMEOUT_MS } from "../../../packages/core/ai.ts";
+import { internalAgentHeaders } from "../../../packages/core/internal.ts";
+import { resolveAiDirection, tryNormalizeSide } from "../../../packages/core/side.ts";
+import { pointValueUsdPerLot } from "../../../packages/core/instruments.ts";
+import { validateStopLoss } from "../../../packages/risk/sizing.ts";
 import { fetchPaperBars, Bar } from "../../../packages/execution/index.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { fetchAllMacroEvents, generateMacroContext, fetchRealtimeNews, detectCentralBankEvent, detectUpcomingFedEvent, computeMacroConfidenceBoost, fetchETFFlowSentiment } from "../../../packages/core/news.ts";
@@ -10,8 +16,7 @@ import { revalidateOpportunity } from "../../../packages/strategy/revalidation.t
 
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
-import OpenAI from "npm:openai";
-import { z } from "npm:zod";
+import { z } from "npm:zod@4.4.3";
 
 const MIN_DISTANCES: Record<string, number> = {
   XAGUSD: 0.30, XAUUSD: 2.00, UKOIL: 0.30, USOIL: 0.30, BTCUSD: 150, ETHUSD: 15.0,
@@ -200,7 +205,52 @@ const SwingTradeSchema = z.object({
   }),
 });
 
-type SwingTrade = z.infer<typeof SwingTradeSchema>;
+type SwingTrade = z.infer<typeof SwingTradeSchema> & {
+  /** LONG/SHORT the AI proposed, kept when the R:R guard downgrades the verdict to REQUIRE_LTF_DRILLDOWN. */
+  intended_direction?: "LONG" | "SHORT";
+};
+
+// Shape of the `approve_trade` tool arguments actually returned by the Responses API.
+// Prices must be finite positive numbers; anything else is treated as a no-trade.
+const PositivePrice = z.number().positive();
+const SwingApproveArgsSchema = z.looseObject({
+  thought_process: z.string().nullish(),
+  rationale: z.string().nullish(),
+  confidence_score: z.number().min(0).max(100),
+  recommended_direction: z.string(),
+  direction: z.string().nullish(),
+  fib_entry_level: z.string().nullish(),
+  structural_confirmation: z.string().nullish(),
+  market_structure: z.string().nullish(),
+  strategy_applied: z.string().nullish(),
+  suggested_entry_price: PositivePrice,
+  suggested_stop_loss: PositivePrice,
+  take_profit_1: PositivePrice.nullish(),
+  take_profit_2: PositivePrice,
+  take_profit_3: PositivePrice.nullish(),
+  order_type: z.string().nullish(),
+  entry_price: PositivePrice.nullish(),
+  stop_loss: PositivePrice.nullish(),
+  atr_multiplier_sl: z.number().positive().nullish(),
+  probability_estimate: z.number().min(0).max(100).nullish(),
+});
+
+const SwingRejectArgsSchema = z.looseObject({
+  thought_process: z.string().nullish(),
+  rejection_math_proof: z.string().nullish(),
+  reason: z.string().nullish(),
+});
+
+
+function swingNoTrade(reason: string): SwingTrade {
+  return {
+    recommended_direction: "NONE",
+    thought_process: reason,
+    fibonacci_rationale: reason,
+    institutional_rationale: { directional_bias: reason },
+    confidence_score: 0
+  } as any;
+}
 
 // ============================================================
 // AI EVALUATOR
@@ -388,7 +438,7 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
   console.log(`[Responses API] Submitting ${symbol} analysis...`);
   
   const body = {
-    model: Deno.env.get("OPENAI_MODEL") || "gpt-6-astra",
+    model: getModelName(),
     input: userContent,
     tools: [
       {
@@ -447,15 +497,15 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
 
   let responseData: any = null;
   let lastError: any = null;
-  const maxRetries = 2;
+  const maxRetries = 1;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const responseRes = await fetch("https://api.openai.com/v1/responses", {
+      const responseRes = await fetchWithTimeout("https://api.openai.com/v1/responses", {
         method: "POST",
         headers,
         body: JSON.stringify(body)
-      });
+      }, OPENAI_TIMEOUT_MS);
       responseData = await responseRes.json();
       if (responseData.error) {
         throw new Error(`Responses API Error: ${responseData.error.message}`);
@@ -488,39 +538,39 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
   }
 
   console.log(`[Responses API] Tool called: ${toolCall.name}`);
-  let args: any;
+  let rawArgs: unknown;
   try {
-    args = JSON.parse(toolCall.arguments);
+    rawArgs = JSON.parse(toolCall.arguments);
   } catch (parseErr: any) {
-    console.warn(`[Responses API] Direct JSON.parse failed for ${symbol}: ${parseErr.message}. Attempting resilient repair...`);
-    try {
-      let rawArgs = (toolCall.arguments || "").trim();
-      const quoteCount = (rawArgs.match(/(?<!\\)"/g) || []).length;
-      if (quoteCount % 2 !== 0) {
-        rawArgs += '"';
-      }
-      const openBraces = (rawArgs.match(/{/g) || []).length;
-      const closeBraces = (rawArgs.match(/}/g) || []).length;
-      for (let b = 0; b < openBraces - closeBraces; b++) {
-        rawArgs += "}";
-      }
-      args = JSON.parse(rawArgs);
-    } catch (_) {
-      throw new Error(`AI evaluation response JSON parse failed: ${parseErr.message}`);
-    }
+    // Truncated/invalid tool output is never "repaired": no trade.
+    console.warn(`[Responses API] Tool arguments for ${symbol} are not valid JSON (${parseErr.message}). Treating as no-trade.`);
+    return swingNoTrade(`AI output rejected: tool arguments were not valid JSON (${parseErr.message}).`);
   }
 
   if (toolCall.name === "reject_trade") {
+    const rejectParsed = SwingRejectArgsSchema.safeParse(rawArgs);
+    const args: any = rejectParsed.success ? rejectParsed.data : {};
     const mathProof = args.rejection_math_proof ? `\n[Math Proof]: ${args.rejection_math_proof}` : "";
     return {
       recommended_direction: "NONE",
       thought_process: args.thought_process || args.reason || args.rationale || JSON.stringify(args),
-      institutional_rationale: { directional_bias: args.reason + mathProof },
+      institutional_rationale: { directional_bias: (args.reason || "AI rejected the setup") + mathProof },
       confidence_score: 0
     } as any;
   }
 
   if (toolCall.name === "approve_trade") {
+      const parsed = SwingApproveArgsSchema.safeParse(rawArgs);
+      if (!parsed.success) {
+        const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+        console.warn(`[Responses API] approve_trade output for ${symbol} failed schema validation: ${issues}`);
+        return swingNoTrade(`AI output rejected: approve_trade arguments failed validation (${issues}).`);
+      }
+      const args: any = parsed.data;
+      const direction = resolveAiDirection(args.direction, args.recommended_direction);
+      if (!direction) {
+        return swingNoTrade(`AI output rejected: invalid or contradictory direction (direction=${JSON.stringify(args.direction)}, recommended_direction=${JSON.stringify(args.recommended_direction)}).`);
+      }
       const data: SwingTrade = {
         thought_process: args.thought_process || args.rationale || args.reasoning || "Technical setup evaluated",
         calculated_rr_to_tp1: null,
@@ -528,7 +578,8 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
         calculated_rr_to_tp3: null,
         fibonacci_rationale: args.fib_entry_level || "",
         market_structure: args.market_structure,
-        recommended_direction: args.direction || args.recommended_direction,
+        recommended_direction: direction,
+        intended_direction: direction === "REQUIRE_LTF_DRILLDOWN" ? undefined : direction,
         strategy_applied: args.strategy_applied,
         execution_parameters: {
           entry_type: args.order_type,
@@ -632,7 +683,7 @@ function getTier(confidence: number): string {
 // ============================================================
 // MAIN HANDLER
 // ============================================================
-serve(async (req) => {
+Deno.serve(async (req) => {
   const { searchParams } = new URL(req.url);
   const isCron = req.method === "POST";
 
@@ -666,18 +717,8 @@ serve(async (req) => {
     });
   }
 
-  const authHeader = req.headers.get("Authorization");
-  const cronSecretHeader = req.headers.get("x-cron-secret");
-  const webhookSecretHeader = req.headers.get("x-webhook-secret");
-  const cronSecretEnv = Deno.env.get("CRON_SECRET");
-  const webhookSecretEnv = Deno.env.get("WEBHOOK_SECRET");
-
-  const isAuthorized =
-    authHeader === `Bearer ${key}` ||
-    (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv) ||
-    (webhookSecretHeader && webhookSecretEnv && webhookSecretHeader === webhookSecretEnv);
-
-  if (!isAuthorized) {
+  // Internal callers only: service-role bearer, cron secret or webhook secret.
+  if (!isInternalRequest(req)) {
     return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), {
       status: 401,
       headers: { "content-type": "application/json" },
@@ -802,7 +843,7 @@ serve(async (req) => {
           const botToken = Deno.env.get("TELEGRAM_BOT_TOKEN");
           const chatId = Deno.env.get("TELEGRAM_CHAT_ID");
           if (botToken && chatId) {
-            await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            await fetchWithTimeout(`https://api.telegram.org/bot${botToken}/sendMessage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ chat_id: chatId, text: `🚨 *CRITICAL DATA FAILURE*\n\nMetaAPI broker feed failed to authenticate or connect.\n\nSignal generation for Forex/Crypto has been aborted to prevent execution misalignment. Please check your broker token.` })
@@ -926,21 +967,27 @@ serve(async (req) => {
                 if (!isManual) {
                   try {
                     const functionsUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "") + "/functions/v1";
-                    await fetch(`${functionsUrl}/agent-trade`, {
-                      method: "POST",
-                      headers: {
-                        "Content-Type": "application/json",
-                        "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || Deno.env.get("CRON_SECRET") || ""
-                      },
-                      body: JSON.stringify({ action: "AUTO_EJECT", opportunity_id: signal.id })
-                    });
+                    const ejectHeaders = internalAgentHeaders({ caller: "agent-swing AUTO_EJECT" });
+                    if (ejectHeaders) {
+                      const ejectRes = await fetchWithTimeout(`${functionsUrl}/agent-trade`, {
+                        method: "POST",
+                        headers: ejectHeaders,
+                        body: JSON.stringify({ action: "AUTO_EJECT", opportunity_id: signal.id })
+                      }, 60_000);
+                      if (!ejectRes.ok) console.error(`[Validation] AUTO_EJECT for ${signal.symbol} returned HTTP ${ejectRes.status}`);
+                    }
                   } catch (fallbackErr) {
                     console.error(`[Fallback Webhook Error] ${fallbackErr}`);
                   }
                 }
               } else if (evalResult.action === "TIGHTEN_STOP" || evalResult.action === "REDUCE_RISK") {
                 console.log(`[Validation] ${evalResult.action} ${signal.symbol} by AI: ${evalResult.reason}`);
-                const isLong = signal.side === "LONG";
+                const signalSide = tryNormalizeSide(signal.side);
+                if (!signalSide) {
+                  console.error(`[Validation] Skipping ${evalResult.action} for ${signal.symbol}: invalid side ${JSON.stringify(signal.side)}`);
+                  return;
+                }
+                const isLong = signalSide === "LONG";
                 const currentAtr = snapshot.atr_14 || Math.abs(snapshot.current_price * 0.01);
                 const newSl = evalResult.action === "TIGHTEN_STOP" 
                    ? (isLong ? snapshot.current_price - currentAtr : snapshot.current_price + currentAtr) // Tighten to current price - 1 ATR
@@ -948,19 +995,19 @@ serve(async (req) => {
                    
                 try {
                    const functionsUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "") + "/functions/v1";
-                   await fetch(`${functionsUrl}/agent-trade`, { 
-                       method: "POST", 
-                       headers: { 
-                           "Content-Type": "application/json",
-                           "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || Deno.env.get("CRON_SECRET") || ""
-                       },
-                       body: JSON.stringify({ 
-                           action: "MODIFY_ORDER", 
-                           opportunity_id: signal.id,
-                           modification_type: evalResult.action,
-                           new_sl: newSl ? Number(newSl.toFixed(5)) : undefined
-                       }) 
-                   });
+                   const modifyHeaders = internalAgentHeaders({ caller: "agent-swing MODIFY_ORDER" });
+                   if (modifyHeaders) {
+                     await fetchWithTimeout(`${functionsUrl}/agent-trade`, {
+                         method: "POST",
+                         headers: modifyHeaders,
+                         body: JSON.stringify({
+                             action: "MODIFY_ORDER",
+                             opportunity_id: signal.id,
+                             modification_type: evalResult.action,
+                             new_sl: newSl ? Number(newSl.toFixed(5)) : undefined
+                         })
+                     }, 60_000);
+                   }
                 } catch (fallbackErr) {
                    console.error(`[Webhook Error] Failed to modify order: ${fallbackErr}`);
                 }
@@ -1367,24 +1414,10 @@ serve(async (req) => {
 
           if (!sentimentFromCache && headlines && headlines.length > 0) {
             try {
-              const openaiKey = Deno.env.get("OPENAI_API_KEY");
-              const azureKey = Deno.env.get("AZURE_OPENAI_API_KEY");
-              let sentimentOpenAI: OpenAI;
-              if (openaiKey) {
-                sentimentOpenAI = new OpenAI({ apiKey: openaiKey });
-              } else if (azureKey) {
-                sentimentOpenAI = new OpenAI({
-                  apiKey: azureKey,
-                  baseURL: `${Deno.env.get("AZURE_OPENAI_ENDPOINT")}/openai/deployments/${Deno.env.get("AZURE_OPENAI_DEPLOYMENT")}`,
-                  defaultQuery: { "api-version": Deno.env.get("AZURE_OPENAI_API_VERSION") || "2023-07-01-preview" },
-                  defaultHeaders: { "api-key": azureKey },
-                });
-              } else {
-                throw new Error("No OpenAI or Azure OpenAI keys found");
-              }
+              const sentimentOpenAI = createOpenAIClient();
 
-              const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-              const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
+              const currentModel = getModelName();
+              const isReasoning = isReasoningModel(currentModel);
               const sentimentOptions: any = {
                 model: currentModel,
                 messages: [
@@ -1402,8 +1435,9 @@ serve(async (req) => {
               const sentimentResponse = await sentimentOpenAI.chat.completions.create(sentimentOptions);
 
               const parsedScore = parseInt(sentimentResponse.choices[0].message?.content?.trim() || "0", 10);
-              if (!isNaN(parsedScore)) {
-                sentimentScore = parsedScore;
+              {
+                // Clamp to the requested [-10, 10] scale; unparseable output counts as neutral.
+                sentimentScore = Number.isFinite(parsedScore) ? Math.max(-10, Math.min(10, parsedScore)) : 0;
                 // NLP Override for Momentum Breakouts
                 if (sentimentScore >= 7) snapshot.momentum_spike = 'BULLISH';
                 else if (sentimentScore <= -7) snapshot.momentum_spike = 'BEARISH';
@@ -1915,8 +1949,16 @@ serve(async (req) => {
           }
 
           // === DYNAMIC SMC / LTF PRECISION ENTRY & STOP LOSS ANCHORING ===
-          const recDirEval = String(evaluation.recommended_direction || "").toUpperCase();
-          const dbSide: "LONG" | "SHORT" = (recDirEval.includes("LONG") || recDirEval.includes("BUY") || recDirEval.includes("BULLISH")) ? "LONG" : "SHORT";
+          // Direction must be an explicit LONG/SHORT (REQUIRE_LTF_DRILLDOWN keeps the AI's intended side);
+          // unknown values used to default to SHORT.
+          const resolvedSide = tryNormalizeSide(evaluation.recommended_direction) ?? tryNormalizeSide(evaluation.intended_direction);
+          if (!resolvedSide) {
+            const reason = `Invalid AI direction ${JSON.stringify(evaluation.recommended_direction)}; no trade.`;
+            console.log(`[Swing AI] [Trace: ${traceId}] ${symbol as string}: ${reason}`);
+            rejections.push({ symbol: symbol as string, reason, layer: "Swing AI" });
+            return;
+          }
+          const dbSide: "LONG" | "SHORT" = resolvedSide;
           const isLong = dbSide === "LONG";
 
           // === CENTRAL BANK INTERVENTION & SOVEREIGN YIELD VETO ===
@@ -1958,7 +2000,19 @@ serve(async (req) => {
               aiSl = isLong ? entry - slDistance : entry + slDistance;
             }
           }
-          aiSl = Number(aiSl.toFixed(5));
+          aiSl = Number(Number(aiSl).toFixed(5));
+          entry = Number(entry);
+
+          // Hard stop-loss gate (before any ATR widening could silently "fix" a wrong-side stop).
+          {
+            const slCheck = validateStopLoss(dbSide, entry, aiSl);
+            if (!slCheck.valid) {
+              const reason = `Invalid stop-loss plan (${slCheck.reason}); no trade.`;
+              console.log(`[Swing AI] [Trace: ${traceId}] ${symbol as string}: ${reason}`);
+              rejections.push({ symbol: symbol as string, reason, layer: "Execution Desk" });
+              return;
+            }
+          }
           
           if (aiSl) {
             const isHighConfidencePrime = evaluation.confidence_score >= 80;
@@ -2149,36 +2203,17 @@ serve(async (req) => {
           }
 
           // === ORIGINATION RISK GOVERNOR ===
-          const assetContractSizes: Record<string, number> = {
-            UKOIL: 1000,
-            USOIL: 1000,
-            XAUUSD: 100,
-            XAGUSD: 5000,
-            US30: 1,
-            NAS100: 1,
-            SPX500: 1,
-            GER30: 1,
-            BTCUSD: 1,
-            EURUSD: 100000,
-            GBPUSD: 100000,
-            USDJPY: 100000,
-            AUDUSD: 100000,
-            NZDUSD: 100000,
-            USDCAD: 100000,
-            USDCHF: 100000,
-            EURJPY: 100000,
-            GBPJPY: 100000,
-          };
-          const contractSize = assetContractSizes[symbol as string] || 1;
+          // Unknown instruments are rejected rather than sized on a guessed contract size.
+          const pvResult = pointValueUsdPerLot(symbol as string, currentPrice);
+          if (!pvResult) {
+            const msg = `Unknown instrument ${symbol as string}: no contract size / USD point value available. Setup rejected.`;
+            console.log(`[${symbol as string}] [Origination Risk Governor] REJECTED: ${msg}`);
+            rejections.push({ symbol: symbol as string, reason: msg, layer: "Risk Governor" });
+            return;
+          }
           const minLot = 0.01;
           const maxPermissibleCapitalRisk = Math.max(livePortfolioCapital * liveRiskPerTradePct, 20.52); // Dynamic capital cap based on master account NAV
-          
-          let pointValueUsd = contractSize;
-          if ((symbol as string).endsWith("JPY") && currentPrice > 0) {
-            pointValueUsd = contractSize / currentPrice;
-          } else if (symbol === "GER30") {
-            pointValueUsd = contractSize * 1.1;
-          }
+          const pointValueUsd = pvResult.pointValueUsd;
 
           const maxAllowableStopDistance = maxPermissibleCapitalRisk / (minLot * pointValueUsd);
           const isHighBeta = ["XAUUSD", "XAGUSD", "UKOIL", "USOIL", "BTCUSD", "ETHUSD", "US30", "NAS100", "GER30"].includes(symbol as string);
@@ -2453,6 +2488,17 @@ serve(async (req) => {
             tp3 ? `TP3 @ $${tp3.toLocaleString()}: ${r.tp3_rationale}` : null,
             `R:R to TP2: 1:${finalRrToTp2.toFixed(1)} | Fib Swing: $${fib.swing_low.toLocaleString()} → $${fib.swing_high.toLocaleString()}`,
           ].filter(Boolean).join(" | ");
+
+          // Final stop-loss gate after all entry/stop adjustments.
+          {
+            const slCheck = validateStopLoss(dbSide, entry, sl);
+            if (!slCheck.valid) {
+              const reason = `Invalid stop-loss after adjustments (${slCheck.reason}); no trade.`;
+              console.log(`[Swing AI] [Trace: ${traceId}] ${symbol as string}: ${reason}`);
+              rejections.push({ symbol: symbol as string, reason, layer: "Execution Desk" });
+              return;
+            }
+          }
 
           const approvedObj = {
               symbol: symbol as string,

@@ -1,13 +1,19 @@
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../core/audit.ts";
+import { fetchWithTimeout } from "../core/http.ts";
+
+/** Order placement may legitimately take longer than a read; still bounded. */
+const ORDER_TIMEOUT_MS = 30_000;
+const READ_TIMEOUT_MS = 15_000;
 
 function getEnv(name: string): string | undefined {
   const _Deno = (globalThis as any).Deno;
   if (typeof _Deno !== "undefined" && typeof _Deno.env?.get === "function") {
     return _Deno.env.get(name) ?? undefined;
   }
-  if (typeof process !== "undefined") {
-    return process.env[name];
+  const _process = (globalThis as any).process;
+  if (typeof _process !== "undefined") {
+    return _process.env?.[name];
   }
   return undefined;
 }
@@ -44,7 +50,8 @@ async function metaApiFetch(path: string, opts: RequestInit, token: string, acco
     ? `${base}${path}` 
     : `${base}/users/current/accounts/${accountId}${path}`;
     
-  const res = await fetch(fullPath, { ...opts, headers });
+  const timeoutMs = (opts.method || 'GET').toUpperCase() === 'GET' ? READ_TIMEOUT_MS : ORDER_TIMEOUT_MS;
+  const res = await fetchWithTimeout(fullPath, { ...opts, headers }, timeoutMs);
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`MetaAPI error ${res.status}: ${text}`);
@@ -60,7 +67,7 @@ async function metaApiMarketDataFetch(path: string, token: string, accountId: st
   const region = getEnv('METAAPI_REGION') || 'new-york';
   const base = `https://mt-market-data-client-api-v1.${region}.agiliumtrade.ai`;
   const fullPath = `${base}/users/current/accounts/${accountId}${path}`;
-  const res = await fetch(fullPath, { headers: { 'auth-token': token } });
+  const res = await fetchWithTimeout(fullPath, { headers: { 'auth-token': token } }, READ_TIMEOUT_MS);
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`MetaAPI Market Data error ${res.status}: ${text}`);
@@ -75,7 +82,8 @@ async function alpacaFetch(path: string, opts: RequestInit, key: string, secret:
     'APCA-API-SECRET-KEY': secret,
     ...(opts.headers || {}),
   } as Record<string, string>;
-  const res = await fetch(`${base}${path}`, { ...opts, headers });
+  const timeoutMs = (opts.method || 'GET').toUpperCase() === 'GET' ? READ_TIMEOUT_MS : ORDER_TIMEOUT_MS;
+  const res = await fetchWithTimeout(`${base}${path}`, { ...opts, headers }, timeoutMs);
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`Alpaca error ${res.status}: ${text}`);

@@ -1,5 +1,8 @@
 import { SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { LogicContext } from "./indicators.ts";
+import { getModelName, OPENAI_TIMEOUT_MS } from "../core/ai.ts";
+import { fetchWithTimeout } from "../core/http.ts";
+import { CONTRACT_SIZES, pointValueUsdPerLot } from "../core/instruments.ts";
 
 export type RiskValidationResult = {
   valid: boolean;
@@ -54,27 +57,8 @@ const CURRENCY_DECOMPOSITION: Record<string, { base: string, quote: string }> = 
   ETHUSD: { base: 'ETH', quote: 'USD' },
 };
 
-export const ASSET_CONTRACT_SIZES: Record<string, number> = {
-  XAGUSD: 5000,
-  UKOIL: 1000,
-  USOIL: 1000,
-  XAUUSD: 100,
-  US30: 1,
-  NAS100: 1,
-  SPX500: 1,
-  GER30: 1,
-  BTCUSD: 1,
-  ETHUSD: 1,
-  EURUSD: 100000,
-  GBPUSD: 100000,
-  USDJPY: 100000,
-  AUDUSD: 100000,
-  NZDUSD: 100000,
-  USDCAD: 100000,
-  USDCHF: 100000,
-  EURJPY: 100000,
-  GBPJPY: 100000,
-};
+// Single source of truth lives in packages/core/instruments.ts (kept exported here for existing importers).
+export const ASSET_CONTRACT_SIZES: Readonly<Record<string, number>> = CONTRACT_SIZES;
 
 // Validates that stop loss distance on candidate trades does not exceed the account blowout cap at 0.01 lot
 export function validateAccountStopBounds(
@@ -84,16 +68,18 @@ export function validateAccountStopBounds(
   portfolioCapital: number = 1026.31,
   maxRiskPct: number = 0.02
 ): RiskValidationResult {
-  const contractSize = ASSET_CONTRACT_SIZES[symbol] || 1;
   const minLot = 0.01;
   const maxDollarLoss = portfolioCapital * maxRiskPct;
 
-  let pointValueUsd = contractSize;
-  if (symbol.endsWith("JPY") && entryPrice > 0) {
-    pointValueUsd = contractSize / entryPrice;
-  } else if (symbol === "GER30") {
-    pointValueUsd = contractSize * 1.1;
+  // Unknown instruments (no contract size / USD conversion) are rejected rather than guessed.
+  const pv = pointValueUsdPerLot(symbol, entryPrice);
+  if (!pv) {
+    return {
+      valid: false,
+      reason: `REJECTED: Unknown instrument ${symbol}: no contract size / USD point value available. Refusing to size risk on a guess.`
+    };
   }
+  const pointValueUsd = pv.pointValueUsd;
 
   const stopDistance = Math.abs(entryPrice - stopLoss);
   const minLotDollarRisk = stopDistance * minLot * pointValueUsd;
@@ -132,16 +118,23 @@ export function solveAccountCompliantEntry(
   maxRiskPct: number = 0.02,
   maxAtrMultipleOffset: number = 1.25
 ): CompliantEntryResult {
-  const contractSize = ASSET_CONTRACT_SIZES[symbol] || 1;
   const minLot = 0.01;
   const maxDollarLoss = portfolioCapital * maxRiskPct;
 
-  let pointValueUsd = contractSize;
-  if (symbol.endsWith("JPY") && currentPrice > 0) {
-    pointValueUsd = contractSize / currentPrice;
-  } else if (symbol === "GER30") {
-    pointValueUsd = contractSize * 1.1;
+  const pv = pointValueUsdPerLot(symbol, currentPrice);
+  if (!pv) {
+    return {
+      achievable: false,
+      maxAllowableStopDistance: 0,
+      compliantEntry: 0,
+      offsetDistance: 0,
+      offsetAtrMultiple: Infinity,
+      maxDollarLoss,
+      pointValueUsd: 0,
+      reason: `Unknown instrument ${symbol}: no contract size / USD point value available`
+    };
   }
+  const pointValueUsd = pv.pointValueUsd;
 
   // Use 0.999 safe buffer factor to ensure rounded entry strictly stays within risk budget
   const maxAllowableStopDistance = (maxDollarLoss * 0.999) / (minLot * pointValueUsd);
@@ -216,8 +209,9 @@ export async function validateSymbolGenerationDebounce(
     .limit(1);
 
   if (error) {
+    // Fail closed: if we cannot prove there is no recent signal, do not originate a new one.
     console.warn(`[Debounce Guard] Error querying recent signals for ${symbol}: ${error.message}`);
-    return { valid: true };
+    return { valid: false, reason: `REJECTED: Debounce guard unavailable for ${symbol} (DB error: ${error.message}).` };
   }
 
   if (recentSignals && recentSignals.length > 0) {
@@ -787,8 +781,8 @@ export async function validateSignalWithAI(
   }
 
   if (!openaiKey) {
-    console.warn(`[Risk Manager] [Trace: ${traceId}] No AI keys found. Bypassing AI check.`);
-    return { approved: true, reason: "Bypassed: No AI configuration" };
+    console.warn(`[Risk Manager] [Trace: ${traceId}] No AI keys found. Rejecting (AI risk check is mandatory).`);
+    return { approved: false, reason: "Rejected: AI risk check unavailable (no AI configuration)" };
   }
 
   const headers = {
@@ -814,11 +808,7 @@ Analyze this trade and return your verdict.
   try {
     console.log(`[Responses API] [Risk Manager] Submitting ${context.symbol} AI analysis...`);
     
-    let modelName = "gpt-6-astra";
-    try {
-      // @ts-ignore
-      modelName = (typeof Deno !== "undefined" ? Deno.env.get("OPENAI_MODEL") : process?.env?.OPENAI_MODEL) || "gpt-6-astra";
-    } catch {}
+    const modelName = getModelName();
 
     const body = {
       model: modelName,
@@ -851,11 +841,11 @@ Analyze this trade and return your verdict.
       ]
     };
 
-    const responseRes = await fetch("https://api.openai.com/v1/responses", {
+    const responseRes = await fetchWithTimeout("https://api.openai.com/v1/responses", {
       method: "POST",
       headers,
       body: JSON.stringify(body)
-    });
+    }, OPENAI_TIMEOUT_MS);
 
     const responseData = await responseRes.json();
     
@@ -898,8 +888,8 @@ Analyze this trade and return your verdict.
     return result;
   } catch (error: any) {
     console.error(`[Risk Manager] [Trace: ${traceId}] Error during AI analysis:`, error.message);
-    // Fail-open strategy to not block trades if AI fails
-    return { approved: true, reason: `Bypassed: AI Error - ${error.message}` };
+    // Fail closed: an AI outage must never approve a trade.
+    return { approved: false, reason: `Rejected: AI risk check failed - ${error.message}` };
   }
 }
 

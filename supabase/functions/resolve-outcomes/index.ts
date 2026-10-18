@@ -1,8 +1,15 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { isMarketOpen } from "../../../packages/core/market.ts";
-serve(async (req) => {
+import { getModelName, isReasoningModel, OPENAI_TIMEOUT_MS } from "../../../packages/core/ai.ts";
+import { isInternalRequest } from "../_shared/auth.ts";
+import { fetchWithTimeout } from "../_shared/http.ts";
+
+Deno.serve(async (req) => {
+  // Internal callers only: service-role bearer, cron secret or webhook secret.
+  if (!isInternalRequest(req)) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
+  }
 
   const url = Deno.env.get("SUPABASE_URL");
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -12,18 +19,6 @@ serve(async (req) => {
     return new Response(JSON.stringify({ ok: false, error: "Missing env vars" }), { status: 500 });
   }
 
-  const authHeader = req.headers.get("Authorization");
-  const cronSecretHeader = req.headers.get("x-cron-secret");
-  const cronSecretEnv = Deno.env.get("CRON_SECRET");
-  
-  const isAuthorized = 
-    authHeader === `Bearer ${key}` || 
-    (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv);
-
-  if (!isAuthorized) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
-  }
-  
   const supabase = createClient(url, key);
 
   // 1. Fetch active signals
@@ -180,8 +175,8 @@ ${JSON.stringify(recentCandles)}
 Analyze the failure. Was the original reasoning flawed? Did we buy into resistance? Was it just market noise?
 Provide a concise, 1-2 sentence post-mortem explanation. Do not use markdown.`;
 
-        const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-        const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
+        const currentModel = getModelName();
+        const isReasoning = isReasoningModel(currentModel);
         const outcomePayload: any = {
           model: currentModel,
           messages: [{ role: "user", content: prompt }]
@@ -193,11 +188,11 @@ Provide a concise, 1-2 sentence post-mortem explanation. Do not use markdown.`;
           outcomePayload.max_tokens = 120;
         }
 
-        const res = await fetch("https://api.openai.com/v1/chat/completions", {
+        const res = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
           method: "POST",
           headers: { "Content-Type": "application/json", "Authorization": `Bearer ${openaiKey}` },
           body: JSON.stringify(outcomePayload)
-        });
+        }, OPENAI_TIMEOUT_MS);
 
         if (res.ok) {
           const json = await res.json();
