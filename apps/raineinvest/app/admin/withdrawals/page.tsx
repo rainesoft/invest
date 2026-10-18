@@ -23,8 +23,8 @@ export default function AdminWithdrawalsPage() {
       const { data, error } = await supabase
         .from('withdrawal_requests')
         .select('*')
-        .eq('status', 'PENDING')
-        .order('created_at', { ascending: true });
+        .eq('status', 'SCHEDULED')
+        .order('scheduled_for', { ascending: true });
 
       if (error) throw error;
       
@@ -68,7 +68,10 @@ export default function AdminWithdrawalsPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to process batch');
 
-      toast.success(`Processed ${data.processedCount} withdrawals successfully!`);
+      toast.success(`Processed ${data.processedCount} of ${data.total ?? data.processedCount} due withdrawals.`);
+      if (data.failedCount > 0) {
+        toast.error(`${data.failedCount} withdrawal(s) could not be processed. Check server logs.`);
+      }
       fetchWithdrawals();
     } catch (err: any) {
       toast.error(err.message || 'An error occurred');

@@ -1,53 +1,78 @@
-import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdmin } from '@lib/auth';
+import { supabaseAdmin } from '@lib/supabase-admin';
+import { errorResponse } from '@lib/api';
+import { uuidSchema } from '@lib/validation';
 
+export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!;
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-  const client = createClient(supabaseUrl, supabaseKey);
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
+
+  const opportunityId = uuidSchema.safeParse(params.id);
+  if (!opportunityId.success) {
+    return NextResponse.json({ ok: false, error: 'Invalid opportunity id' }, { status: 400 });
+  }
+
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !serviceKey) {
+    return errorResponse('opportunities/execute', 'missing Supabase env', 'Server misconfiguration');
+  }
 
   try {
-    // 1. Fetch the user (Mock Auth for Dashboard)
-    // In production, this would use supabase.auth.getUser() from the session token
-    const userId = "912d249b-9be8-4691-a11b-5b00f386a804";
+    // Manual executions are allocated to the PAMM master account (this used to
+    // be a hard-coded "mock auth" user id).
+    const { data: master, error: masterError } = await supabaseAdmin()
+      .from('user_risk_settings')
+      .select('user_id')
+      .eq('is_master_account', true)
+      .limit(1)
+      .maybeSingle();
 
-    // 2. Delegate execution to the Exness Executor Edge Function
-    // This allows us to reuse all the complex MetaApi routing, tier validation, 
-    // drawdown breakers, and position sizing logic without duplicating it here.
-    const edgeFunctionUrl = `${supabaseUrl}/functions/v1/agent-trade`;
-    
-    const response = await fetch(edgeFunctionUrl, {
+    if (masterError) return errorResponse('opportunities/execute', masterError);
+    if (!master?.user_id) {
+      return NextResponse.json({ ok: false, error: 'No master account configured' }, { status: 409 });
+    }
+
+    // Delegate to the agent-trade edge function (risk manager, sizing, routing).
+    // agent-trade only accepts the service-role bearer for MANUAL_EXECUTION
+    // requests carrying `requested_by`.
+    const response = await fetch(`${supabaseUrl}/functions/v1/agent-trade`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${supabaseKey}`
+        Authorization: `Bearer ${serviceKey}`,
       },
       body: JSON.stringify({
         action: 'MANUAL_EXECUTION',
-        user_id: userId,
-        opportunity_id: params.id
-      })
+        user_id: master.user_id,
+        opportunity_id: opportunityId.data,
+        requested_by: auth.user.id,
+      }),
+      cache: 'no-store',
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      console.error('[Execution Edge Function Error]', errorText);
-      throw new Error(errorText);
+      const detail = await response.text().catch(() => '');
+      return errorResponse('opportunities/execute', `agent-trade ${response.status}: ${detail}`, 'Execution failed', 502);
     }
 
     const result = await response.json();
     const execution = result.executions?.[0];
 
     if (execution && (execution.status === 'REJECTED' || execution.status === 'FAILED')) {
-       throw new Error(`Execution ${execution.status} by Risk Manager: ${execution.error_message || 'Unknown reason'}`);
+      console.warn('[opportunities/execute] execution not filled:', execution);
+      return NextResponse.json(
+        { ok: false, error: `Execution ${execution.status} by risk manager` },
+        { status: 422 },
+      );
     }
 
     return NextResponse.json({ ok: true, result });
-    
-  } catch (error: any) {
-    console.error('[Execution Error]', error.message);
-    return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
+  } catch (err) {
+    return errorResponse('opportunities/execute', err, 'Execution failed');
   }
 }

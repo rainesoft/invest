@@ -2,13 +2,13 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { supabaseServer } from '@lib/supabase-server';
-import { createClient } from '@supabase/supabase-js';
+import { supabaseAdmin } from '@lib/supabase-admin';
 
 export async function GET(request: Request) {
   const supabase = supabaseServer();
   const { searchParams } = new URL(request.url);
-  const page = parseInt(searchParams.get('page') || '1');
-  const limit = parseInt(searchParams.get('limit') || '10');
+  const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '10', 10) || 10));
   const hideRejected = searchParams.get('hideRejected') === 'true';
   
   const from = (page - 1) * limit;
@@ -21,11 +21,8 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  // We use the service role key to securely bypass RLS/table permissions when fetching
-  const adminClient = createClient(
-    process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
+  // Service role bypasses RLS, so the user_id filter below is the ownership check.
+  const adminClient = supabaseAdmin();
 
   let query = adminClient
     .from('user_trades')
@@ -42,7 +39,8 @@ export async function GET(request: Request) {
     .range(from, to);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[vault/signals]', error);
+    return NextResponse.json({ error: 'Failed to load signals' }, { status: 500 });
   }
 
   // Map to VaultSignal expected by frontend

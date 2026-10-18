@@ -1,14 +1,11 @@
 'use server';
 
-import { createClient } from '@supabase/supabase-js';
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-
-const supabase = createClient(supabaseUrl, supabaseKey);
+import { assertAdmin } from '@lib/auth';
+import { supabaseAdmin } from '@lib/supabase-admin';
 
 export async function fetchLiveTrades() {
-  const { data, error } = await supabase
+  await assertAdmin();
+  const { data, error } = await supabaseAdmin()
     .from('user_trades')
     .select(`
       id, symbol, side, volume, risk_amount, status, created_at, trade_type, meta_api_order_id,
@@ -27,7 +24,8 @@ export async function fetchLiveTrades() {
 }
 
 export async function fetchMacroSentiment() {
-  const { data, error } = await supabase
+  await assertAdmin();
+  const { data, error } = await supabaseAdmin()
     .from('market_context')
     .select('symbol, macro_bias, narrative, created_at')
     .order('created_at', { ascending: false })
@@ -41,7 +39,8 @@ export async function fetchMacroSentiment() {
 }
 
 export async function fetchSystemHealth() {
-  const { data, error } = await supabase
+  await assertAdmin();
+  const { data, error } = await supabaseAdmin()
     .from('user_risk_settings')
     .select('portfolio_capital, high_water_mark_equity, daily_starting_equity')
     .eq('is_master_account', true)

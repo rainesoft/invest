@@ -1,67 +1,42 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { requireAdmin } from '@lib/auth';
+import { supabaseAdmin } from '@lib/supabase-admin';
+import { errorResponse, readJson } from '@lib/api';
+import { depositApprovalSchema, describeZodError } from '@lib/validation';
 
-const NEXT_PUBLIC_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const NEXT_PUBLIC_SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-
-// We use the anon key so that RLS and the RPC's internal auth.uid() checks work properly
-const supabase = createClient(NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY);
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
+
+  const parsed = depositApprovalSchema.safeParse(await readJson(req));
+  if (!parsed.success) {
+    return NextResponse.json({ error: describeZodError(parsed.error) }, { status: 400 });
+  }
+
   try {
-    const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Missing Authorization header' }, { status: 401 });
-    }
+    // clear_deposit atomically moves PENDING_CLEARANCE -> CLEARED and credits
+    // the wallet + ledger. It raises if the row is missing or not clearable.
+    const { data, error } = await supabaseAdmin().rpc('clear_deposit', {
+      p_request_id: parsed.data.requestId,
+      p_actor_id: auth.user.id,
+    });
 
-    const token = authHeader.replace('Bearer ', '');
-    
-    // Set the session for the supabase client to act as the requesting user
-    const { error: authError } = await supabase.auth.getUser(token);
-    
-    if (authError) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    
-    // We must pass the token to the RPC call
-    const authClient = createClient(NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, {
-      global: {
-        headers: {
-          Authorization: `Bearer ${token}`
-        }
+    if (error) {
+      // P0001 = RAISE EXCEPTION from the function (not found / wrong status).
+      if (error.code === 'P0001') {
+        console.warn('[admin/deposits/approve] clear_deposit refused:', error.message);
+        return NextResponse.json(
+          { error: 'Deposit not found or not pending clearance' },
+          { status: 409 },
+        );
       }
-    });
-
-    const { requestId } = await req.json();
-    
-    if (!requestId) {
-      return NextResponse.json({ error: 'Missing request ID' }, { status: 400 });
+      return errorResponse('admin/deposits/approve', error, 'Failed to clear deposit');
     }
 
-    const adminSecret = process.env.ADMIN_SECRET_KEY || "SUPER_SECRET_ADMIN_KEY";
-    
-    const edgeFunctionUrl = `${NEXT_PUBLIC_SUPABASE_URL}/functions/v1/agent-treasury`;
-    
-    const res = await fetch(edgeFunctionUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-secret': adminSecret
-      },
-      body: JSON.stringify({ action: 'CLEAR_DEPOSIT', deposit_id: requestId })
-    });
-
-    const data = await res.json().catch(() => ({}));
-
-    if (!res.ok) {
-      console.error('Failed to clear deposit via Edge Function:', data);
-      return NextResponse.json({ error: data.error || 'Failed to clear deposit' }, { status: res.status });
-    }
-
-    return NextResponse.json({ success: true, broker_sync: data.broker_sync });
-    
-  } catch (error: any) {
-    console.error('Admin Deposit Approve Error:', error);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+    return NextResponse.json({ success: true, deposit: data });
+  } catch (err) {
+    return errorResponse('admin/deposits/approve', err);
   }
 }

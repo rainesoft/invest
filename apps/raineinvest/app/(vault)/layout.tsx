@@ -1,6 +1,7 @@
 import { ThemeProvider } from '@components/ThemeProvider';
 import VaultNavbar from '@components/VaultNavbar';
 import { supabaseServer } from '@lib/supabase-server';
+import { isAdmin as checkIsAdmin } from '@lib/auth';
 import { redirect } from 'next/navigation';
 
 export default async function VaultLayout({ children }: { children: React.ReactNode }) {
@@ -22,7 +23,7 @@ export default async function VaultLayout({ children }: { children: React.ReactN
     redirect('/onboarding');
   }
 
-  const isAdmin = user?.email === 'david@rainesoft.com';
+  const isAdmin = await checkIsAdmin(user.id);
 
   return (
     <ThemeProvider>

@@ -1,17 +1,12 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { supabaseAdmin } from '@lib/supabase-admin';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!url || !key) {
-    return NextResponse.json({ error: 'Missing DB connection' }, { status: 500 });
-  }
-
-  const supabase = createClient(url, key);
-
   try {
+    // Aggregate, non-sensitive performance stats only.
+    const supabase = supabaseAdmin();
     const { data: closedTrades, error } = await supabase
       .from('trade_opportunities')
       .select('status, r_multiple, closed_at, created_at')

@@ -1,15 +1,18 @@
 'use server';
 
-import { createClient } from '@supabase/supabase-js';
+import { z } from 'zod';
+import { assertAdmin } from '@lib/auth';
+import { supabaseAdmin } from '@lib/supabase-admin';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+const symbolsSchema = z
+  .array(z.string().trim().toUpperCase().regex(/^[A-Z0-9._-]{1,20}$/))
+  .min(1)
+  .max(100);
 
 export async function getTradingSymbolsAction(): Promise<string[]> {
+  await assertAdmin();
   try {
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin()
       .from('system_settings')
       .select('value')
       .eq('key', 'trading_symbols')
@@ -26,19 +29,24 @@ export async function getTradingSymbolsAction(): Promise<string[]> {
 }
 
 export async function updateTradingSymbolsAction(symbols: string[]): Promise<{ success: boolean; error?: string }> {
+  await assertAdmin();
+  const parsed = symbolsSchema.safeParse(symbols);
+  if (!parsed.success) {
+    return { success: false, error: 'Invalid symbol list' };
+  }
   try {
-    const { error } = await supabase
+    const { error } = await supabaseAdmin()
       .from('system_settings')
       .upsert({
         key: 'trading_symbols',
-        value: symbols,
+        value: [...new Set(parsed.data)],
         updated_at: new Date().toISOString()
       }, { onConflict: 'key' });
 
     if (error) throw error;
     return { success: true };
-  } catch (error: any) {
+  } catch (error) {
     console.error('[Admin Settings] Error updating trading symbols:', error);
-    return { success: false, error: error.message || 'Failed to update symbols' };
+    return { success: false, error: 'Failed to update symbols' };
   }
 }
