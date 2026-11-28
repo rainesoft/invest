@@ -48,6 +48,12 @@ its performance to scale a retail and institutional subscriber base.
 - **Treasury Management (`agent-treasury`):** Continuously calculates and monitors the aggregate Solvency Ratio (Assets / Liability), syncs Exness master balances, clears deposits, and executes PAMM internal transfers.
 - **Site Reliability Engineering (`agent-sre`):** Autonomous hourly watchdog auditing 7 core diagnostic probes, auto-reconciling desynced trades, garbage-collecting stale orders, and managing emergency global circuit breakers.
 
+### 5. Validation & Statistical Risk (Pre-Live)
+
+- **Backtest harness (`packages/backtest`):** Replays history from `market_data_pti` through a rule with no look-ahead, using the same fill/exit model as `resolve-outcomes` (with conservative same-bar handling and costs). It can also replay the agents' recorded `trade_opportunities`. A rule only goes live once it passes the out-of-sample **go-live gate**. See [Backtesting](docs/Backtesting.md).
+- **VaR, CVaR & Monte Carlo (`packages/risk/var.ts`):** Historical, Gaussian and Cornish-Fisher VaR/CVaR, and a block-bootstrap Monte Carlo that estimates how likely each PAMM preset is to trip its drawdown breakers. See [PAMM Risk Management §11](docs/PAMM%20Risk%20Management.md).
+- **Operating model:** Layers, client-money rule and licensing path in [PAMM Operating Model](docs/PAMM%20Operating%20Model.md).
+
 ---
 
 ## 💰 Monetization Pipeline
