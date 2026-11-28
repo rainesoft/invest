@@ -306,3 +306,88 @@ graph TD
 ### 10.5 Pillar 5: Order Queue Serialization & Staggered Dispatch
 * In `RaineInvestEA.mq5` (`ProcessTrades`), inserts a `Sleep(250)` delay between consecutive `ExecuteTrade()` calls and `Sleep(100)` between modifications/closes.
 * Serializes broker execution to prevent MT5 Error 10018 (`TRADE_RETCODE_BUSY`) and ensures orderly transaction attribution on the Supabase ledger.
+
+---
+
+## 11. Statistical Risk Basis: VaR, CVaR & Monte Carlo
+
+The presets in §5.2 and the breakers in §6 are fixed numbers. This section gives them a statistical
+basis: given a strategy's actual trade history, how likely is each preset to trip its own breakers?
+The functions live in `packages/risk/var.ts`; the go-live gate in `packages/backtest/gate.ts` uses
+them (see [Backtesting](Backtesting.md)).
+
+### 11.1 Definitions
+
+All figures are positive loss fractions of equity.
+
+* **Value at Risk (VaR) at confidence $c$**: the loss that is exceeded on only $(1-c)$ of periods.
+  A 99% daily VaR of 3% means one day in a hundred loses more than 3%.
+* **Conditional VaR (CVaR, Expected Shortfall)**: the *average* loss on those worst $(1-c)$ periods.
+  CVaR ≥ VaR, and it is the better number for sizing because it describes how bad the bad days are.
+
+$$\text{VaR}_c = -Q_{1-c}(r) \qquad \text{CVaR}_c = -\mathbb{E}\left[r \mid r \le Q_{1-c}(r)\right]$$
+
+Three estimators are provided because each fails differently:
+
+| Estimator | Function | Assumption | Use when |
+| :--- | :--- | :--- | :--- |
+| Historical | `historicalVaR`, `historicalCVaR` | none; uses the observed returns | default; ≥ 250 observations |
+| Gaussian | `parametricVaR`, `parametricCVaR` | returns are normal | sanity check only; understates fat tails |
+| Cornish-Fisher | `cornishFisherVaR` | normal adjusted for skew and kurtosis | short history that is clearly non-normal |
+
+Trading returns are fat-tailed (gaps, news spikes, catastrophic stops), so when historical VaR is well
+above Gaussian VaR, believe the historical number.
+
+### 11.2 Which returns to measure
+
+* **Per trade**: `rMultiplesToReturns(r, risk_per_trade_pct)`. A −1R trade at 2% risk is −2%, but a
+  bar-close stop or a catastrophic stop can lose −1.2R to −3R, which is exactly what VaR picks up.
+* **Per day**: `dailyReturns(...)` groups trades into UTC days. Compare 99% daily CVaR with
+  `max_daily_drawdown_pct`.
+* **Over a horizon**: Monte Carlo (below). The square-root-of-time rule (`scaleVaR`) assumes independent
+  periods and understates risk when losses cluster.
+
+### 11.3 Monte Carlo of the drawdown breakers
+
+`monteCarloTrades(rMultiples, options)` resamples the strategy's own trades into thousands of possible
+futures and compounds each at `risk_per_trade_pct` of current equity. For every path it records the
+max drawdown, whether a day lost more than the daily limit, the longest losing streak and the final
+return. It reports:
+
+* `probDrawdownBreach`: P(the all-time breaker at `max_drawdown_pct` trips within the horizon)
+* `probDailyBreach`: P(the daily breaker trips at least once)
+* drawdown median / p95 / p99, horizon return percentiles, horizon VaR and CVaR, losing streaks
+
+Options that matter:
+
+* `horizonTrades`: trades until the next review (e.g. a quarter of live trading).
+* `blockLength` > 1: block bootstrap. Keeps runs of consecutive trades together so losing streaks and
+  regime clustering are preserved. The gate uses 5. Plain resampling (1) assumes trades are independent
+  and makes long streaks look rarer than they are.
+* `seed`: results are reproducible.
+
+### 11.4 Calibrating presets from evidence
+
+* `assessPammTiers(r, { horizonTrades })` runs the Monte Carlo for each §5.2 preset with that preset's
+  own risk per trade and breakers.
+* `maxSafeRiskPerTrade(r, { drawdownLimit, maxBreachProbability, horizonTrades })` returns the largest
+  risk per trade (from a grid) whose breach probability stays under a target, e.g. "at most a 5% chance
+  of a 10% drawdown in the next 200 trades". This is how `risk_per_trade_pct` should be set, instead of
+  a fixed 1% / 1.5% / 2%.
+
+Policy for using the numbers:
+
+1. Only out-of-sample or live trades feed the model, with at least 100 trades; fewer gives a false sense
+   of precision.
+2. A preset whose `probDrawdownBreach` is above 5% over the review horizon is mis-calibrated: lower its
+   risk per trade to the `maxSafeRiskPerTrade` value or widen the breaker with investors' consent.
+3. Recompute after every review period and after any strategy change. A strategy change resets the
+   evidence: the new rule must pass the go-live gate first.
+4. Sizing modifiers in §4.2 (confluence 1.25×, FOMC 1.5×) raise effective risk above
+   `risk_per_trade_pct`. Run the Monte Carlo at the highest effective risk a trade can reach, not the base.
+
+### 11.5 Limits of the model
+
+The model learns only from the history it is given. It cannot foresee a regime the strategy has never
+traded, a broker failure, or liquidity gaps larger than any in the sample. It complements the hard
+breakers in §6 and §8; it does not replace them.
