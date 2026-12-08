@@ -89,6 +89,27 @@ The system is engineered to run completely hands-off, managing its own execution
 
 ---
 
+## 🗄️ Supabase: shared Rainesoft project, `invest` schema
+
+RaineInvest runs in the shared **Rainesoft** Supabase project (`gllwpzoiiqajxqznwago`), next to the
+Rainesoft Technology Institute, which owns the `public` schema. Every RaineInvest object lives in the
+**`invest`** schema, and anything that has to live in a shared place is prefixed:
+
+| Shared object | RaineInvest name |
+|---|---|
+| Tables, functions, policies | `invest.*` |
+| Trigger on `auth.users` | `invest_on_auth_user_created` (only acts on signups tagged `app: raineinvest`) |
+| Vault secrets | `invest_cron_secret`, `invest_webhook_secret`, `invest_service_role_key` |
+| pg_cron jobs | `invest-*` (see `supabase/invest/cron.sql`) |
+
+- **Clients:** every Supabase client is created with `{ db: { schema: 'invest' } }`. Raw REST calls send `Accept-Profile: invest`.
+- **API:** `invest` must be listed under Dashboard → Settings → API → **Exposed schemas**.
+- **Accounts:** auth users are shared. Signing up on RaineInvest passes `options.data.app = 'raineinvest'`, which creates the `invest.users` row. Existing accounts (for example Institute users) join on their first RaineInvest login via `rpc('ensure_user')`.
+- **Migrations:** `supabase/migrations/` holds only the `invest` schema. The old `public`-schema history is in `supabase/migrations_legacy_public/`. **Never push it to the shared project**: it would replace the Institute's `on_auth_user_created` trigger.
+- **Admins:** promote yourself with `update invest.users set is_admin = true where email = '...';` (some policies also check `invest.user_risk_settings.is_admin`).
+
+---
+
 ## 🚀 Local Development Quick Start
 
 1. **Install Dependencies**
@@ -119,7 +140,7 @@ The system is engineered to run completely hands-off, managing its own execution
 
 5. **Deploy Edge Functions**
    ```bash
-   npx supabase functions deploy
+   npx supabase functions deploy --project-ref gllwpzoiiqajxqznwago
    ```
 
 ---

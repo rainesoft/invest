@@ -86,7 +86,7 @@ export default async function LandingPage() {
   const supabaseAdmin = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
+  , { db: { schema: 'invest' } });
 
   // 1. Try to fetch a WON S or A tier signal first
   let { data: wonSignals } = await supabaseAdmin

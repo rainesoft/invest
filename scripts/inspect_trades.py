@@ -17,7 +17,7 @@ if ENV_PATH.exists():
                 key, val = line.split("=", 1)
                 env_vars[key.strip()] = val.strip().strip('"').strip("'")
 
-supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL") or "https://ktezlusdkqlfdwqrldtn.supabase.co"
+supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL") or "https://gllwpzoiiqajxqznwago.supabase.co"
 service_role_key = (
     os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
     or env_vars.get("SUPABASE_SERVICE_ROLE_KEY")
@@ -27,7 +27,8 @@ service_role_key = (
 headers = {
     "apikey": service_role_key,
     "Authorization": f"Bearer {service_role_key}",
-    "Content-Type": "application/json"
+    "Content-Type": "application/json",
+    "Accept-Profile": "invest",
 }
 
 def query(endpoint):

@@ -2,9 +2,9 @@
 import urllib.request
 import json
 
-url = 'https://ktezlusdkqlfdwqrldtn.supabase.co/rest/v1'
+url = 'https://gllwpzoiiqajxqznwago.supabase.co/rest/v1'
 key = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imt0ZXpsdXNka3FsZmR3cXJsZHRuIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc0NDYyNDQ2MiwiZXhwIjoyMDYwMjAwNDYyfQ.t1U0KpSeGL8SrsMDuLWVfpXI-SsV5UnJIdRIRNAi9ZM'
-headers = {'apikey': key, 'Authorization': f'Bearer {key}'}
+headers = {'apikey': key, 'Authorization': f'Bearer {key}', 'Accept-Profile': 'invest'}
 
 def q(ep):
     req = urllib.request.Request(f'{url}/{ep}', headers=headers)

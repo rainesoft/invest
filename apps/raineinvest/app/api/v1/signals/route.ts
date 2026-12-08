@@ -12,7 +12,7 @@ export async function GET(request: Request) {
   const supabase = createClient(
     process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '',
     process.env.SUPABASE_SERVICE_ROLE_KEY || ''
-  );
+  , { db: { schema: 'invest' } });
   try {
     // 1. Extract Bearer Token
     const authHeader = request.headers.get('Authorization');

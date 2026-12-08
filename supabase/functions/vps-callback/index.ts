@@ -20,7 +20,7 @@ serve(async (req) => {
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL") ?? "",
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
-    );
+    , { db: { schema: 'invest' } });
 
     const updatePayload: any = { status };
     if (ticket && ticket !== "0") updatePayload.meta_api_order_id = ticket;

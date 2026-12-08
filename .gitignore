@@ -65,3 +65,4 @@ supabase/functions/temp-sql/
 
 # Confidential Documentation
 docs/confidential/
+__pycache__/

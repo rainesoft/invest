@@ -640,7 +640,7 @@ serve(async (req) => {
   }
   try {
     const payload: WebhookPayload = await req.json().catch(() => ({}));
-    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { db: { schema: 'invest' } });
 
     const isDefensiveAction =
       payload.action === "MANAGE_POSITIONS" ||

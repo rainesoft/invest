@@ -56,7 +56,7 @@ serve(async (req) => {
     console.log(`Received Paystack Event: ${event.event}`);
 
     // Create Supabase client with admin privileges to bypass RLS
-    const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
+    const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, { db: { schema: 'invest' } });
 
     if (event.event === 'charge.success' && event.data.reference?.startsWith('DEP-')) {
       const reference = event.data.reference;
