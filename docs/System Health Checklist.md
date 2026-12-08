@@ -186,7 +186,7 @@ SELECT cron.alter_job(
   job_id := (SELECT jobid FROM cron.job WHERE jobname = 'agent-swing-poll'),
   command := $$
     SELECT net.http_post(
-      url := 'https://ktezlusdkqlfdwqrldtn.supabase.co/functions/v1/agent-swing',
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
         'Content-Type', 'application/json',
         'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'new_cron_secret' LIMIT 1)
@@ -234,7 +234,7 @@ Do not rely on `app.supabase_url`. Rewrite the cron job to use the hardcoded bas
 url := current_setting('app.supabase_url', true) || '/functions/v1/agent-trade'
 
 -- ✅ CORRECT:
-url := 'https://ktezlusdkqlfdwqrldtn.supabase.co/functions/v1/agent-trade'
+url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-trade'
 ```
 
 Use `cron.alter_job()` to update the command.
@@ -271,7 +271,7 @@ SELECT cron.alter_job(
   job_id := (SELECT jobid FROM cron.job WHERE jobname = 'agent-swing-poll'),
   command := $$
     SELECT net.http_post(
-      url := 'https://ktezlusdkqlfdwqrldtn.supabase.co/functions/v1/agent-swing',
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
         'Authorization', 'Bearer ' || current_setting('app.settings.service_role_key', true),
         'Content-Type', 'application/json'

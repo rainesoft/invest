@@ -24,7 +24,7 @@ serve(async (req) => {
     return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
   }
   
-  const supabase = createClient(url, key);
+  const supabase = createClient(url, key, { db: { schema: 'invest' } });
 
   // 1. Fetch active signals
   const { data: openSignals, error: fetchError } = await supabase

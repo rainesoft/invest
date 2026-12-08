@@ -51,7 +51,7 @@ serve(async (req) => {
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL") ?? "",
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
-    );
+    , { db: { schema: 'invest' } });
 
     // 1. Update heartbeat for all users (since it's a single-bot central architecture)
     const nowIso = new Date().toISOString();

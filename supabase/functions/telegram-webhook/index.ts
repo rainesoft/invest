@@ -39,7 +39,7 @@ serve(async (req) => {
         if (token) {
           const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
           const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-          const supabase = createClient(supabaseUrl, supabaseKey);
+          const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
 
           // Find the user with this link token
           const { data: userSettings, error } = await supabase

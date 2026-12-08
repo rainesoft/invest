@@ -27,7 +27,7 @@ if ENV_PATH.exists():
                 env_vars[key.strip()] = val.strip().strip('"').strip("'")
 
 # Extract configuration
-supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL") or "https://ktezlusdkqlfdwqrldtn.supabase.co"
+supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL") or "https://gllwpzoiiqajxqznwago.supabase.co"
 if not supabase_url.endswith("/rest/v1"):
     rest_url = f"{supabase_url.rstrip('/')}/rest/v1"
 else:
@@ -49,6 +49,8 @@ def query_table(table: str, params: str = "") -> list:
     req.add_header("apikey", service_role_key)
     req.add_header("Authorization", f"Bearer {service_role_key}")
     req.add_header("Content-Type", "application/json")
+    req.add_header("Accept-Profile", "invest")
+    req.add_header("Content-Profile", "invest")
     try:
         with urllib.request.urlopen(req) as response:
             return json.loads(response.read().decode())
@@ -67,6 +69,8 @@ def call_rpc(rpc_name: str, body: dict = None):
     req.add_header("apikey", service_role_key)
     req.add_header("Authorization", f"Bearer {service_role_key}")
     req.add_header("Content-Type", "application/json")
+    req.add_header("Accept-Profile", "invest")
+    req.add_header("Content-Profile", "invest")
     try:
         with urllib.request.urlopen(req) as response:
             return json.loads(response.read().decode())

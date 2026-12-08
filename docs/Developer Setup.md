@@ -36,7 +36,7 @@ Once the tools above are installed, you can set up the project:
    supabase login
    ```
    *(This will prompt you to generate and provide a Personal Access Token from your dashboard).*
-3. Link your local project to the production Supabase instance (replace `<project-id>` with your actual ID, e.g., `ktezlusdkqlfdwqrldtn`):
+3. Link your local project to the production Supabase instance (replace `<project-id>` with your actual ID, e.g., `gllwpzoiiqajxqznwago`):
    ```bash
    supabase link --project-ref <project-id>
    ```

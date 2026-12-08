@@ -7,7 +7,7 @@ const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const g = globalThis as any;
 export const supabase =
   g.__supabase ??
-  createBrowserClient(url, anon, {
+  createBrowserClient(url, anon, { db: { schema: 'invest' },
     cookieOptions: {
       name: 'sb-ai-trading-auth'
     }

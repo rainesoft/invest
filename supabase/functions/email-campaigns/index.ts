@@ -50,7 +50,7 @@ async function sendEmail(to: string, subject: string, html: string) {
 
 serve(async (req) => {
   try {
-    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { db: { schema: 'invest' } });
 
     let payload: any = {};
     if (req.method === "POST") {
