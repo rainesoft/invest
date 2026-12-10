@@ -10,7 +10,7 @@ import { revalidateOpportunity } from "../../../packages/strategy/revalidation.t
 
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
-import OpenAI from "npm:openai";
+import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 
 const MIN_DISTANCES: Record<string, number> = {
@@ -229,13 +229,7 @@ async function evaluateSwingOpportunity(
   fomcModeActive: boolean,
   inflectionThresholdPct: number,
 ): Promise<SwingTrade> {
-  const openaiKey = Deno.env.get("OPENAI_API_KEY");
-  if (!openaiKey) throw new Error("No OpenAI key found");
-
-  const headers = {
-    "Authorization": `Bearer ${openaiKey}`,
-    "Content-Type": "application/json"
-  };
+  if (!hasLlmKey()) throw new Error("No API key configured for the selected AI_PROVIDER");
 
   // Format Fib levels for AI consumption
   const fibSummary = fib.levels
@@ -385,17 +379,15 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
     - If snapshot.sr_flip is present with type === 'BULLISH_SR_FLIP' and holding_confirmed === true: A prior resistance level has broken out and is now holding as institutional support. Anchor Buy Limit / Pullback entries to snapshot.sr_flip.flip_level (+10 confidence bonus).
     - If snapshot.sr_flip is present with type === 'BEARISH_SR_FLIP' and holding_confirmed === true: A prior support level has broken down and is now acting as institutional resistance. Anchor Sell Limit / Pullback entries to snapshot.sr_flip.flip_level (+10 confidence bonus).`;
 
-  console.log(`[Responses API] Submitting ${symbol} analysis...`);
+  console.log(`[LLM] Submitting ${symbol} analysis...`);
   
-  const body = {
-    model: Deno.env.get("OPENAI_MODEL") || "gpt-6-astra",
-    input: userContent,
-    tools: [
+  const evaluationPrompt = userContent;
+
+  const tools: LlmTool[] = [
       {
-        type: "function",
         name: "approve_trade",
         description: "Submit this action when the trade meets all criteria and confluence.",
-        parameters: {
+        input_schema: {
           type: "object",
           properties: {
             thought_process: { type: "string", description: "Step-by-step reasoning for the approval. You MUST calculate the exact R:R for TP1, TP2, and TP3 here before filling in the execution parameters. You MUST verify that the suggested_entry_price exactly matches the chosen Fib level or SMC zone." },
@@ -425,10 +417,9 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
         }
       },
       {
-        type: "function",
         name: "reject_trade",
         description: "Submit this action ONLY when the trade contradicts macro bias or is technically broken. Do NOT reject if price is in consolidation or range chop; instead use approve_trade with a Buy/Sell Limit order anchored at the 50.0% / 61.8% Golden Pocket or nearest FVG.",
-        parameters: {
+        input_schema: {
           type: "object",
           properties: {
             thought_process: { type: "string", description: "Step-by-step reasoning for the rejection. You MUST explicitly state why the MOMENTUM BREAKOUT (Rule 3) and SNIPER (Rule 4) overrides did not apply before rejecting." },
@@ -439,76 +430,21 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
           required: ["thought_process", "rejection_math_proof", "distance_to_level_percent", "reason"]
         }
       }
-    ],
-    tool_choice: "required",
-    parallel_tool_calls: false,
-    max_output_tokens: 2500
-  };
+  ];
 
-  let responseData: any = null;
-  let lastError: any = null;
-  const maxRetries = 2;
-
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      const responseRes = await fetch("https://api.openai.com/v1/responses", {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body)
-      });
-      responseData = await responseRes.json();
-      if (responseData.error) {
-        throw new Error(`Responses API Error: ${responseData.error.message}`);
-      }
-      lastError = null;
-      break;
-    } catch (err: any) {
-      lastError = err;
-      console.warn(`[Responses API] Attempt ${attempt + 1}/${maxRetries + 1} failed for ${symbol}: ${err.message}`);
-      if (attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-      }
-    }
-  }
-
-  if (lastError || !responseData) {
-    throw lastError || new Error("Failed to obtain response from Responses API after retries");
-  }
-
-  const output = responseData.output;
-  if (!output || output.length === 0) {
-    throw new Error("No output returned from Responses API");
-  }
-
-  // Look for a function_call in the output array
-  const toolCall = output.find((item: any) => item.type === "function_call");
+  const toolCall = await llmToolDecision({
+    prompt: evaluationPrompt,
+    tools,
+    effort: "medium",
+    maxTokens: 16000,
+  });
 
   if (!toolCall) {
-    throw new Error(`No tool call returned from AI. Full output: ${JSON.stringify(output)}`);
+    throw new Error(`The model answered without calling approve_trade or reject_trade for ${symbol}`);
   }
 
-  console.log(`[Responses API] Tool called: ${toolCall.name}`);
-  let args: any;
-  try {
-    args = JSON.parse(toolCall.arguments);
-  } catch (parseErr: any) {
-    console.warn(`[Responses API] Direct JSON.parse failed for ${symbol}: ${parseErr.message}. Attempting resilient repair...`);
-    try {
-      let rawArgs = (toolCall.arguments || "").trim();
-      const quoteCount = (rawArgs.match(/(?<!\\)"/g) || []).length;
-      if (quoteCount % 2 !== 0) {
-        rawArgs += '"';
-      }
-      const openBraces = (rawArgs.match(/{/g) || []).length;
-      const closeBraces = (rawArgs.match(/}/g) || []).length;
-      for (let b = 0; b < openBraces - closeBraces; b++) {
-        rawArgs += "}";
-      }
-      args = JSON.parse(rawArgs);
-    } catch (_) {
-      throw new Error(`AI evaluation response JSON parse failed: ${parseErr.message}`);
-    }
-  }
+  console.log(`[LLM] Tool called: ${toolCall.name}`);
+  const args: any = toolCall.input;
 
   if (toolCall.name === "reject_trade") {
     const mathProof = args.rejection_math_proof ? `\n[Math Proof]: ${args.rejection_math_proof}` : "";
@@ -1367,41 +1303,14 @@ serve(async (req) => {
 
           if (!sentimentFromCache && headlines && headlines.length > 0) {
             try {
-              const openaiKey = Deno.env.get("OPENAI_API_KEY");
-              const azureKey = Deno.env.get("AZURE_OPENAI_API_KEY");
-              let sentimentOpenAI: OpenAI;
-              if (openaiKey) {
-                sentimentOpenAI = new OpenAI({ apiKey: openaiKey });
-              } else if (azureKey) {
-                sentimentOpenAI = new OpenAI({
-                  apiKey: azureKey,
-                  baseURL: `${Deno.env.get("AZURE_OPENAI_ENDPOINT")}/openai/deployments/${Deno.env.get("AZURE_OPENAI_DEPLOYMENT")}`,
-                  defaultQuery: { "api-version": Deno.env.get("AZURE_OPENAI_API_VERSION") || "2023-07-01-preview" },
-                  defaultHeaders: { "api-key": azureKey },
-                });
-              } else {
-                throw new Error("No OpenAI or Azure OpenAI keys found");
-              }
+              const scoreText = await llmText({
+                system: "You are a quantitative news analyst. Score the following headlines for the given financial asset strictly from -10 (extremely bearish) to +10 (extremely bullish). Output ONLY the integer score.",
+                prompt: `Asset: ${symbol}\nHeadlines:\n${headlines.join('\n')}`,
+                effort: "low",
+                maxTokens: 2048,
+              });
 
-              const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-              const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
-              const sentimentOptions: any = {
-                model: currentModel,
-                messages: [
-                  { role: "system", content: "You are a quantitative news analyst. Score the following headlines for the given financial asset strictly from -10 (extremely bearish) to +10 (extremely bullish). Output ONLY the integer score." },
-                  { role: "user", content: `Asset: ${symbol}\nHeadlines:\n${headlines.join('\n')}` }
-                ]
-              };
-              if (isReasoning) {
-                sentimentOptions.max_completion_tokens = 500;
-              } else {
-                sentimentOptions.temperature = 0;
-                sentimentOptions.max_tokens = 10;
-              }
-
-              const sentimentResponse = await sentimentOpenAI.chat.completions.create(sentimentOptions);
-
-              const parsedScore = parseInt(sentimentResponse.choices[0].message?.content?.trim() || "0", 10);
+              const parsedScore = parseInt(scoreText.match(/-?\d+/)?.[0] || "0", 10);
               if (!isNaN(parsedScore)) {
                 sentimentScore = parsedScore;
                 // NLP Override for Momentum Breakouts
@@ -1731,12 +1640,12 @@ serve(async (req) => {
             }
           } catch (err: any) {
             console.error(`[AI Error] [Trace: ${traceId}] ${symbol as string}: ${err.message}`);
-            const isQuotaError = err.message?.includes("no credits remaining") || err.message?.includes("credit_balance_exhausted") || err.message?.includes("insufficient_quota");
+            const isQuotaError = isLlmCreditError(err);
             await insertAuditLog(supabase, {
               actor_type: "SYSTEM",
               action: isQuotaError ? "AI_QUOTA_EXHAUSTED" : "API_TIMEOUT",
               entity_type: "research",
-              payload_json: { symbol: symbol as string, reason: isQuotaError ? "OpenAI credit balance exhausted" : "AI evaluation failed", error: err.message },
+              payload_json: { symbol: symbol as string, reason: isQuotaError ? "AI provider credit balance exhausted" : "AI evaluation failed", error: err.message },
             });
             rejections.push({ symbol: symbol as string, reason: `AI evaluation failed: ${err.message}`, layer: "AI" });
             sendEvent({ type: "progress", message: `[${symbol as string}] AI evaluation failed: ${err.message}` });
