@@ -25,3 +25,13 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
           NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
           SUPABASE_SERVICE_ROLE_KEY: placeholder
+
+  risk-and-backtest-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node (type stripping needs >= 22.18)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test packages/risk/*.test.ts packages/backtest/*.test.ts
