@@ -2,9 +2,9 @@
 import urllib.request
 import json
 
-url = 'https://ktezlusdkqlfdwqrldtn.supabase.co/rest/v1'
+url = 'https://gllwpzoiiqajxqznwago.supabase.co/rest/v1'
 key = 'REDACTED_JWT'
-headers = {'apikey': key, 'Authorization': f'Bearer {key}'}
+headers = {'apikey': key, 'Authorization': f'Bearer {key}', 'Accept-Profile': 'invest'}
 
 def q(ep):
     req = urllib.request.Request(f'{url}/{ep}', headers=headers)

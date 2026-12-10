@@ -19,14 +19,14 @@ function parseEnv(filePath) {
 
 const prodEnv = parseEnv('.env');
 const serviceKey = prodEnv['SUPABASE_SERVICE_ROLE_KEY'];
-const PROJECT_URL = prodEnv['SUPABASE_URL'] || 'https://ktezlusdkqlfdwqrldtn.supabase.co';
+const PROJECT_URL = prodEnv['SUPABASE_URL'] || 'https://gllwpzoiiqajxqznwago.supabase.co';
 
 if (!serviceKey || serviceKey === '[SENSITIVE]' || serviceKey === '') {
   console.error("Service key missing or redacted in .env. Please check credentials.");
   process.exit(1);
 }
 
-const supabase = createClient(PROJECT_URL, serviceKey);
+const supabase = createClient(PROJECT_URL, serviceKey, { db: { schema: 'invest' } });
 
 async function callAgent(agentName, body = null) {
   console.log(`\nCalling ${agentName}...`);

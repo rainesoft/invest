@@ -13,7 +13,7 @@ serve(async (req) => {
     return new Response('Unauthorized', { status: 401 });
   }
 
-  const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
+  const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, { db: { schema: 'invest' } });
 
   try {
     // 1. Fetch live USD -> GHS rate

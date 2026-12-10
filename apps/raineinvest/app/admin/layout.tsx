@@ -16,7 +16,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const adminSupabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
+  , { db: { schema: 'invest' } });
 
   // Check if the user is an admin bypassing RLS
   const { data: userData, error } = await adminSupabase

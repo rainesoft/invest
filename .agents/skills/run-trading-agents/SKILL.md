@@ -49,7 +49,7 @@ You will need the production `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_URL` in y
 
 Ensure your root `.env` contains:
 ```env
-SUPABASE_URL="https://ktezlusdkqlfdwqrldtn.supabase.co"
+SUPABASE_URL="https://gllwpzoiiqajxqznwago.supabase.co"
 SUPABASE_SERVICE_ROLE_KEY="eyJh..."
 ```
 

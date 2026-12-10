@@ -39,6 +39,9 @@ export default function LoginPage() {
           password,
         });
         if (signInError) throw signInError;
+        // Accounts created on another Rainesoft app (shared Supabase auth) join RaineInvest on first login.
+        const { error: ensureError } = await supabase.rpc('ensure_user');
+        if (ensureError) console.error('ensure_user failed:', ensureError.message);
         router.refresh();
         router.push('/dashboard');
       } else {
@@ -47,6 +50,8 @@ export default function LoginPage() {
           password,
           options: {
             emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+            // Tags the signup so the database creates a RaineInvest account (invest.users) for it.
+            data: { app: 'raineinvest' },
           },
         });
         if (signUpError) throw signUpError;

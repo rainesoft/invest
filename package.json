@@ -20,7 +20,7 @@
     "dev:backend": "supabase start && supabase functions serve --no-verify-jwt --env-file .env",
     "dev:all": "docker-compose down && supabase start && (supabase functions serve --no-verify-jwt --env-file .env & pnpm --filter @raine/invest dev)",
     "start:docker": "supabase start && (supabase functions serve --no-verify-jwt --env-file .env & docker compose up --build)",
-    "deploy:prod": "supabase db push && supabase functions deploy",
+    "deploy:prod": "supabase functions deploy",
     "lint": "pnpm -r lint",
     "test": "pnpm -r test"
   },

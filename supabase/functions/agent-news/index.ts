@@ -349,7 +349,7 @@ serve(async (req) => {
     return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), { status: 401 });
   }
 
-  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { db: { schema: 'invest' } });
   const traceId = crypto.randomUUID();
   console.log(`[Macro Scout] [Trace: ${traceId}] Poll started — ${new Date().toISOString()}`);
 

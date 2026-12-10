@@ -6,7 +6,7 @@ import { insertAuditLog } from '@core/audit';
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-  const client = createClient(supabaseUrl, supabaseKey);
+  const client = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
   const body = await req.json().catch(() => ({}));
   const reason: string | undefined = body.reason;
 

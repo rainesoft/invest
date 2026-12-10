@@ -64,7 +64,7 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
     }
 
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
 
     // PAMM Architecture: Fetch history from the Master Account
     const masterToken = Deno.env.get("META_API_TOKEN");
