@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { Unkey } from '@unkey/api';
-import { createClient } from '@supabase/supabase-js';
+import { supabaseAdmin } from '@lib/supabase-admin';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,11 +8,6 @@ export async function GET(request: Request) {
   // Initialize Unkey
   const unkey = new Unkey({ rootKey: process.env.UNKEY_ROOT_KEY || '' });
 
-  // Initialize Supabase with Service Role to bypass RLS since this is a server-to-server authenticated route
-  const supabase = createClient(
-    process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '',
-    process.env.SUPABASE_SERVICE_ROLE_KEY || ''
-  );
   try {
     // 1. Extract Bearer Token
     const authHeader = request.headers.get('Authorization');
@@ -42,7 +37,8 @@ export async function GET(request: Request) {
     // Enforce reasonable bounds
     const limit = limitParam ? Math.min(parseInt(limitParam, 10) || 20, 100) : 20;
 
-    // 4. Fetch the Alpha feed from Supabase
+    // 4. Fetch the Alpha feed (service role; server-to-server authenticated route)
+    const supabase = supabaseAdmin();
     let query = supabase
       .from('trade_opportunities')
       .select('id, symbol, side, timeframe, status, created_at, entry_plan_json, stop_plan_json, take_profit_json, ai_summary')

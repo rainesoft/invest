@@ -1,53 +1,49 @@
-import { NextResponse } from 'next/dist/server/web/spec-extension/response';
-import { supabaseServer } from '@lib/supabase-server';
+import { NextResponse } from 'next/server';
+import { requireAdmin } from '@lib/auth';
+import { supabaseAdmin } from '@lib/supabase-admin';
+import { errorResponse, readJson } from '@lib/api';
 
-export async function GET(request: Request) {
+export const dynamic = 'force-dynamic';
+
+export async function GET(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
+
   try {
-    const supabase = supabaseServer();
-    
-    // Auth Check
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const { data: userData } = await supabase.from('users').select('is_admin').eq('id', user.id).single();
-    if (!userData?.is_admin) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
-    const { data } = await supabase
+    const { data, error } = await supabaseAdmin()
       .from('system_settings')
       .select('value')
       .eq('key', 'auto_trading_enabled')
-      .single();
+      .maybeSingle();
 
-    const isEnabled = data ? (data.value === true || data.value === 'true') : true;
+    if (error) return errorResponse('admin/settings GET', error);
 
+    const isEnabled = data ? data.value === true || data.value === 'true' : true;
     return NextResponse.json({ auto_trading_enabled: isEnabled });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (err) {
+    return errorResponse('admin/settings GET', err);
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
+
+  const body = (await readJson(req)) as { auto_trading_enabled?: unknown } | undefined;
+  if (!body || typeof body.auto_trading_enabled !== 'boolean') {
+    return NextResponse.json({ error: 'auto_trading_enabled must be a boolean' }, { status: 400 });
+  }
+  const isEnabled = body.auto_trading_enabled;
+
   try {
-    const supabase = supabaseServer();
-    
-    // Auth Check
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const { data: userData } = await supabase.from('users').select('is_admin').eq('id', user.id).single();
-    if (!userData?.is_admin) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
-    const body = await request.json();
-    const isEnabled = Boolean(body.auto_trading_enabled);
-
-    const { error } = await supabase
+    const { error } = await supabaseAdmin()
       .from('system_settings')
       .upsert({ key: 'auto_trading_enabled', value: isEnabled }, { onConflict: 'key' });
 
-    if (error) throw error;
+    if (error) return errorResponse('admin/settings POST', error, 'Failed to update setting');
 
     return NextResponse.json({ success: true, auto_trading_enabled: isEnabled });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (err) {
+    return errorResponse('admin/settings POST', err);
   }
 }

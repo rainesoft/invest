@@ -59,7 +59,7 @@ export async function POST(req: Request) {
 
     if (!data.status) {
       console.error('Paystack Error:', data);
-      return NextResponse.json({ error: data.message || 'Payment initialization failed' }, { status: 500 });
+      return NextResponse.json({ error: 'Payment initialization failed' }, { status: 502 });
     }
 
     // Return the checkout URL

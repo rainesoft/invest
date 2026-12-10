@@ -1,30 +1,16 @@
-import OpenAI from "npm:openai";
 import { LogicContext } from "./indicators.ts";
+import { createOpenAIClient, getModelName } from "../core/ai.ts";
+import { tryNormalizeSide } from "../core/side.ts";
 
 export async function revalidateOpportunity(signal: any, snapshot: LogicContext, newsContext: string | null) {
-  const openaiKey = Deno.env.get("OPENAI_API_KEY");
-  const azureKey = Deno.env.get("AZURE_OPENAI_API_KEY");
-  
-  let openai: OpenAI;
-  if (openaiKey) {
-    openai = new OpenAI({ apiKey: openaiKey });
-  } else if (azureKey) {
-    openai = new OpenAI({
-      apiKey: azureKey,
-      baseURL: `${Deno.env.get("AZURE_OPENAI_ENDPOINT")}/openai/deployments/${Deno.env.get("AZURE_OPENAI_DEPLOYMENT")}`,
-      defaultQuery: { "api-version": Deno.env.get("AZURE_OPENAI_API_VERSION") || "2023-07-01-preview" },
-      defaultHeaders: { "api-key": azureKey }
-    });
-  } else {
-    throw new Error("No OpenAI or Azure OpenAI keys found");
-  }
+  const openai = createOpenAIClient();
 
   const isLimit = (signal.entry_plan_json?.order_type || "").toUpperCase().includes("LIMIT");
   const entryPrice = Number(signal.entry_plan_json?.price || signal.entry_plan_json?.suggested_entry_price || signal.entry_plan_json?.limit_price || 0);
   const currentPrice = Number(snapshot.current_price || 0);
   const isUnfilledLimit = isLimit && entryPrice > 0 && currentPrice > 0 && (
-    (signal.side === "LONG" && currentPrice > entryPrice) ||
-    (signal.side === "SHORT" && currentPrice < entryPrice)
+    (tryNormalizeSide(signal.side) === "LONG" && currentPrice > entryPrice) ||
+    (tryNormalizeSide(signal.side) === "SHORT" && currentPrice < entryPrice)
   );
 
   const systemPrompt = `You are agent-risk, re-evaluating a previously published trading signal.
@@ -62,11 +48,7 @@ You MUST respond strictly with a raw JSON object:
 
   const userPrompt = `Re-evaluate the ${signal.symbol} signal.`;
 
-  let modelName = "gpt-6-astra";
-  try {
-    // @ts-ignore
-    modelName = (typeof Deno !== "undefined" ? Deno.env.get("OPENAI_MODEL") : process?.env?.OPENAI_MODEL) || "gpt-6-astra";
-  } catch {}
+  const modelName = getModelName();
 
   const response = await openai.chat.completions.create({
     model: modelName,

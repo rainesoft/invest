@@ -1,5 +1,5 @@
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isServiceRoleRequest, isWebhookRequest } from "../_shared/auth.ts";
 
 const CENTRAL_TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN");
 
@@ -206,26 +206,13 @@ function extractCleanThesis(rawSummary: string): string {
   return results.join(" • ");
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
-    const payload: DatabaseWebhookPayload = await req.json();
-
     // --- SECURITY AUTHORIZATION CHECK ---
-    const webhookSecret = req.headers.get("x-webhook-secret");
-    const authHeader = req.headers.get("Authorization");
-    const expectedSecret = Deno.env.get("WEBHOOK_SECRET");
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    
-    const isServiceRoleAuthorized = Boolean(authHeader && serviceRoleKey && authHeader === `Bearer ${serviceRoleKey}`);
-    const isWebhookAuthorized = Boolean(webhookSecret && (
-      webhookSecret === expectedSecret ||
-      webhookSecret === "FALLBACK_SECRET_123" ||
-      webhookSecret === "5d8901e4-54e9-4986-a6d7-816c9468dce9"
-    ));
-
-    if (!isServiceRoleAuthorized && !isWebhookAuthorized) {
+    if (!isServiceRoleRequest(req) && !isWebhookRequest(req)) {
       return new Response("Unauthorized Webhook Secret", { status: 401 });
     }
+    const payload: DatabaseWebhookPayload = await req.json();
     // --- END SECURITY CHECK ---
 
     // We care about INSERTS into trade_opportunities OR user_trades

@@ -1,5 +1,11 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isInternalRequest } from "../_shared/auth.ts";
+import { fetchWithTimeout } from "../_shared/http.ts";
+import { getModelName, OPENAI_TIMEOUT_MS } from "../../../packages/core/ai.ts";
+import { internalAgentHeaders } from "../../../packages/core/internal.ts";
+import { resolveAiDirection, tryNormalizeSide } from "../../../packages/core/side.ts";
+import { pointValueUsdPerLot } from "../../../packages/core/instruments.ts";
+import { validateStopLoss } from "../../../packages/risk/sizing.ts";
 import { fetchPaperBars, Bar, placePaperOrder, makeClientOrderId } from "../../../packages/execution/index.ts";
 import { sma, rsi, detectRegime } from "../../../packages/strategy/index.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
@@ -20,8 +26,7 @@ const MIN_DISTANCES: Record<string, number> = {
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
 import { sizeWithRiskCaps } from "../../../packages/risk/index.ts";
-import OpenAI from "npm:openai";
-import { z } from "npm:zod";
+import { z } from "npm:zod@4.4.3";
 
 async function hashBar(b: Bar) {
   const str = `${b.t}|${b.o}|${b.h}|${b.l}|${b.c}|${b.v}`;
@@ -76,35 +81,45 @@ async function pingHFTDirector(symbol: string, bias: string, _customSupabase?: a
   console.log(`[Hive Mind] (Deprecate HFT Bias) Detected ${symbol} bias: ${bias}`);
 }
 
-const TradeEvaluationSchema = z.object({
-  thought_process: z.string().describe("Briefly evaluate the EMAs, state the LTF BOS, calculate the Entry, SL, TP, and verify the R:R ratio mathematically BEFORE returning parameters."),
-  calculated_rr: z.number().nullable().describe("The mathematical R:R calculated in the thought_process"),
-  technical_audit: z.object({
-    current_price: z.number(),
-    ema_50: z.number(),
-    ema_200: z.number(),
-    price_position: z.enum(["ABOVE_BOTH", "BELOW_BOTH", "BETWEEN_EMAS"]),
-    ltf_bos: z.enum(["BULLISH", "BEARISH", "NONE"])
-  }),
-  market_structure: z.enum(["BULLISH_TREND", "BEARISH_TREND", "RANGING", "BREAKOUT"]),
-  recommended_direction: z.enum(["LONG", "SHORT", "NONE"]),
-  strategy_applied: z.enum(["PULLBACK", "MOMENTUM_CONTINUATION", "MEAN_REVERSION", "MOMENTUM_BREAKOUT", "ASIAN_RANGE_SWEEP", "BOUNDARY_REJECTION_SCALP", "RANGE_BOUNDARY_FADE", "RANGE_BOUNDARY", "NONE"]),
-  execution_parameters: z.object({
-    entry_type: z.enum(["Buy Limit", "Sell Limit", "Buy Stop", "Sell Stop", "Market", "NONE"]),
-    suggested_entry_price: z.number().describe("The exact numeric price level to enter the trade. MUST be provided."),
-    scaled_entries: z.array(z.object({ price: z.number(), weight: z.number() })).nullable().optional(),
-    suggested_stop_loss: z.number().describe("The exact numeric price level for the stop loss. MUST be provided."),
-    suggested_take_profit: z.number().describe("The exact numeric price level for the take profit. MUST be provided.")
-  }),
-  confidence_score: z.number(),
-  institutional_rationale: z.object({
-    directional_bias: z.string(),
-    execution_trigger: z.string(),
-    invalidation_point: z.string(),
-    take_profit_target: z.string(),
-    fundamental_alignment: z.string()
-  })
+// Shape of the `approve_trade` tool arguments returned by the Responses API.
+// Prices must be finite positive numbers; anything else is treated as a no-trade.
+const PositivePrice = z.number().positive();
+const TradeEvaluationSchema = z.looseObject({
+  thought_process: z.string().nullish(),
+  rationale: z.string().nullish(),
+  confidence_score: z.number().min(0).max(100),
+  recommended_direction: z.string(),
+  direction: z.string().nullish(),
+  structural_confirmation: z.string().nullish(),
+  market_structure: z.string().nullish(),
+  strategy_applied: z.string().nullish(),
+  suggested_entry_price: PositivePrice,
+  suggested_stop_loss: PositivePrice,
+  take_profit_1: PositivePrice,
+  take_profit_2: PositivePrice,
+  order_type: z.string().nullish(),
+  entry_price: PositivePrice.nullish(),
+  stop_loss: PositivePrice.nullish(),
+  take_profit: PositivePrice.nullish(),
 });
+
+const RejectTradeArgsSchema = z.looseObject({
+  thought_process: z.string().nullish(),
+  rejection_math_proof: z.string().nullish(),
+  reason: z.string().nullish(),
+});
+
+
+function noTradeEvaluation(reason: string) {
+  return {
+    recommended_direction: "NONE",
+    market_structure: "NONE",
+    strategy_applied: "NONE",
+    thought_process: reason,
+    institutional_rationale: { directional_bias: reason },
+    confidence_score: 0
+  } as any;
+}
 
 async function evaluateOpportunity(symbol: string, snapshot: LogicContext & { agent_context?: any[] }, timeframe: string, historicalMemory: string) {
   const openaiKey = Deno.env.get("OPENAI_API_KEY");
@@ -118,7 +133,7 @@ async function evaluateOpportunity(symbol: string, snapshot: LogicContext & { ag
   console.log(`[Responses API] Submitting ${symbol} analysis...`);
   
   const body = {
-    model: Deno.env.get("OPENAI_MODEL") || "gpt-6-astra",
+    model: getModelName(),
     max_output_tokens: 2500,
     input: `Evaluate the raw market data for ${symbol} on the ${timeframe} timeframe at current price ${snapshot.current_price} and autonomously originate the highest probability trade setup, if any. Return the required execution profile using the provided tools.
     
@@ -242,15 +257,15 @@ ${JSON.stringify(snapshot, null, 2)}`,
 
   let responseData: any = null;
   let lastError: any = null;
-  const maxRetries = 2;
+  const maxRetries = 1;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const responseRes = await fetch("https://api.openai.com/v1/responses", {
+      const responseRes = await fetchWithTimeout("https://api.openai.com/v1/responses", {
         method: "POST",
         headers,
         body: JSON.stringify(body)
-      });
+      }, OPENAI_TIMEOUT_MS);
       responseData = await responseRes.json();
       if (responseData.error) {
         throw new Error(`Responses API Error: ${responseData.error.message}`);
@@ -283,46 +298,46 @@ ${JSON.stringify(snapshot, null, 2)}`,
   }
 
   console.log(`[Responses API] Tool called: ${toolCall.name}`);
-  let args: any;
+  let rawArgs: unknown;
   try {
-    args = JSON.parse(toolCall.arguments);
+    rawArgs = JSON.parse(toolCall.arguments);
   } catch (parseErr: any) {
-    console.warn(`[Responses API] Direct JSON.parse failed for ${symbol}: ${parseErr.message}. Attempting resilient repair...`);
-    try {
-      let rawArgs = (toolCall.arguments || "").trim();
-      const quoteCount = (rawArgs.match(/(?<!\\)"/g) || []).length;
-      if (quoteCount % 2 !== 0) {
-        rawArgs += '"';
-      }
-      const openBraces = (rawArgs.match(/{/g) || []).length;
-      const closeBraces = (rawArgs.match(/}/g) || []).length;
-      for (let b = 0; b < openBraces - closeBraces; b++) {
-        rawArgs += "}";
-      }
-      args = JSON.parse(rawArgs);
-    } catch (_) {
-      throw new Error(`AI evaluation response JSON parse failed: ${parseErr.message}`);
-    }
+    // Truncated/invalid tool output is never "repaired": no trade.
+    console.warn(`[Responses API] Tool arguments for ${symbol} are not valid JSON (${parseErr.message}). Treating as no-trade.`);
+    return noTradeEvaluation(`AI output rejected: tool arguments were not valid JSON (${parseErr.message}).`);
   }
 
   if (toolCall.name === "reject_trade") {
+    const rejectParsed = RejectTradeArgsSchema.safeParse(rawArgs);
+    const args: any = rejectParsed.success ? rejectParsed.data : {};
     const mathProof = args.rejection_math_proof ? `\n[Math Proof]: ${args.rejection_math_proof}` : "";
     return {
       recommended_direction: "NONE",
       market_structure: "NONE",
       strategy_applied: "NONE",
       thought_process: args.thought_process || args.reason || args.rationale || JSON.stringify(args),
-      institutional_rationale: { directional_bias: args.reason + mathProof },
+      institutional_rationale: { directional_bias: (args.reason || "AI rejected the setup") + mathProof },
       confidence_score: 0
     };
   }
 
   if (toolCall.name === "approve_trade") {
+      const parsed = TradeEvaluationSchema.safeParse(rawArgs);
+      if (!parsed.success) {
+        const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+        console.warn(`[Responses API] approve_trade output for ${symbol} failed schema validation: ${issues}`);
+        return noTradeEvaluation(`AI output rejected: approve_trade arguments failed validation (${issues}).`);
+      }
+      const args: any = parsed.data;
+      const direction = resolveAiDirection(args.direction, args.recommended_direction);
+      if (!direction) {
+        return noTradeEvaluation(`AI output rejected: invalid or contradictory direction (direction=${JSON.stringify(args.direction)}, recommended_direction=${JSON.stringify(args.recommended_direction)}).`);
+      }
       const thought = args.thought_process || args.rationale || args.reasoning || "Intraday setup evaluated";
       return {
         thought_process: thought,
         market_structure: args.market_structure,
-        recommended_direction: args.direction || args.recommended_direction,
+        recommended_direction: direction,
         strategy_applied: args.strategy_applied,
         execution_parameters: {
           entry_type: args.order_type,
@@ -356,7 +371,7 @@ ${JSON.stringify(snapshot, null, 2)}`,
  * - `model_id`  Optional model identifier (for audit)
  * - `model_version` Optional model version (for audit)
  */
-serve(async (req) => {
+Deno.serve(async (req) => {
   const { searchParams } = new URL(req.url);
   const isCron = req.method === "POST";
   let reqBody = {};
@@ -380,15 +395,8 @@ serve(async (req) => {
     );
   }
 
-  const authHeader = req.headers.get("Authorization");
-  const cronSecretHeader = req.headers.get("x-cron-secret");
-  const cronSecretEnv = Deno.env.get("CRON_SECRET");
-  
-  const isAuthorized = 
-    authHeader === `Bearer ${key}` || 
-    (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv);
-
-  if (!isAuthorized) {
+  // Internal callers only: service-role bearer, cron secret or webhook secret.
+  if (!isInternalRequest(req)) {
     return new Response(
       JSON.stringify({ ok: false, error: "Unauthorized" }),
       { status: 401, headers: { "content-type": "application/json" } },
@@ -567,7 +575,7 @@ serve(async (req) => {
           const botToken = Deno.env.get("TELEGRAM_BOT_TOKEN");
           const chatId = Deno.env.get("TELEGRAM_CHAT_ID");
           if (botToken && chatId) {
-            await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            await fetchWithTimeout(`https://api.telegram.org/bot${botToken}/sendMessage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ chat_id: chatId, text: `🚨 *CRITICAL DATA FAILURE*\n\nMetaAPI broker feed failed to authenticate or connect.\n\nSignal generation for Forex/Crypto has been aborted to prevent execution misalignment. Please check your broker token.` })
@@ -690,14 +698,15 @@ serve(async (req) => {
                 console.log(`[Validation] TAKE_PROFIT (WON) ${signal.symbol} by AI: ${evalResult.reason}`);
                 try {
                   const functionsUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "") + "/functions/v1";
-                  await fetch(`${functionsUrl}/agent-trade`, {
-                    method: "POST",
-                    headers: {
-                      "Content-Type": "application/json",
-                      "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || Deno.env.get("CRON_SECRET") || ""
-                    },
-                    body: JSON.stringify({ action: "AUTO_EJECT", opportunity_id: signal.id })
-                  });
+                  const ejectHeaders = internalAgentHeaders({ caller: "agent-day AUTO_EJECT" });
+                  if (ejectHeaders) {
+                    const ejectRes = await fetchWithTimeout(`${functionsUrl}/agent-trade`, {
+                      method: "POST",
+                      headers: ejectHeaders,
+                      body: JSON.stringify({ action: "AUTO_EJECT", opportunity_id: signal.id })
+                    }, 60_000);
+                    if (!ejectRes.ok) console.error(`[Validation] AUTO_EJECT for ${signal.symbol} returned HTTP ${ejectRes.status}`);
+                  }
                 } catch (e: any) {
                   console.error(`[Validation] Failed to trigger AUTO_EJECT for ${signal.symbol}:`, e.message);
                 }
@@ -744,11 +753,14 @@ serve(async (req) => {
                               sendEvent({ type: 'progress', message: `[Runner Handoff] Scalp on ${trade.symbol} reached +2.0R. Sending to Execution Desk for Break-Even adjustment.` });
                               
                               const webhookUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "") + "/functions/v1/agent-trade";
-                              await fetch(webhookUrl, {
-                                 method: "POST",
-                                 headers: { "Content-Type": "application/json", "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || "FALLBACK_SECRET_123" },
-                                 body: JSON.stringify({ action: "RUNNER_HANDOFF", trade_id: trade.id })
-                              }).catch(e => console.error("Failed to ping agent-trade:", e));
+                              const handoffHeaders = internalAgentHeaders({ caller: "agent-day RUNNER_HANDOFF" });
+                              if (handoffHeaders) {
+                                await fetchWithTimeout(webhookUrl, {
+                                   method: "POST",
+                                   headers: handoffHeaders,
+                                   body: JSON.stringify({ action: "RUNNER_HANDOFF", trade_id: trade.id })
+                                }, 60_000).catch(e => console.error("Failed to ping agent-trade:", e));
+                              }
                            }
                         }
                     } catch (e: any) {
@@ -1682,7 +1694,8 @@ serve(async (req) => {
               return;
             }
 
-            let is_valid = evaluation.recommended_direction !== "NONE" && evaluation.recommended_direction !== "REQUIRE_LTF_DRILLDOWN";
+            // Only an explicit LONG/SHORT is a tradeable verdict (undefined/garbage from the LLM is not).
+            let is_valid = evaluation.recommended_direction === "LONG" || evaluation.recommended_direction === "SHORT";
             
             // True bidirectional fallback: Anchor direction to HTF macro trend first, then intraday structure
             const rsi = snapshot.rsi_14 ?? 50;
@@ -1705,8 +1718,16 @@ serve(async (req) => {
             
             let dbSide = (!is_valid) ? fallbackSide : evaluation.recommended_direction;
             
-            let entry_price = Number((evaluation.execution_parameters?.suggested_entry_price || snapshot.current_price).toFixed(3));
-            let stop_loss = Number((evaluation.execution_parameters?.suggested_stop_loss || (dbSide === "LONG" ? snapshot.safe_long_stop_loss : snapshot.safe_short_stop_loss)).toFixed(3));
+            // Coerce before formatting: LLM/snapshot values may arrive as strings or null.
+            const toPrice3 = (...candidates: unknown[]) => {
+              for (const c of candidates) {
+                const n = Number(c);
+                if (c !== null && c !== undefined && c !== "" && Number.isFinite(n) && n > 0) return Number(n.toFixed(3));
+              }
+              return NaN;
+            };
+            let entry_price = toPrice3(evaluation.execution_parameters?.suggested_entry_price, snapshot.current_price);
+            let stop_loss = toPrice3(evaluation.execution_parameters?.suggested_stop_loss, dbSide === "LONG" ? snapshot.safe_long_stop_loss : snapshot.safe_short_stop_loss);
             // --- TRUST AI STRUCTURAL STOPS (No Dynamic ATR Override) ---
             
             // === MACRO SCOUT FUNDAMENTAL CONFLUENCE FETCH ===
@@ -1948,6 +1969,15 @@ serve(async (req) => {
               }
             }
 
+            // --- HARD STOP-LOSS GATE: never publish a signal without a usable stop on the loss side ---
+            if (is_valid) {
+              const slCheck = validateStopLoss(dbSide, entry_price, stop_loss);
+              if (!slCheck.valid) {
+                is_valid = false;
+                institutional_rationale = `Execution Desk Rejected: invalid stop-loss plan (${slCheck.reason}).`;
+              }
+            }
+
             if (!is_valid || confidence_score < 70) {
               let rejectReason = "";
               if (evaluation.recommended_direction === "REQUIRE_LTF_DRILLDOWN") {
@@ -2055,36 +2085,17 @@ serve(async (req) => {
             institutional_rationale += ` Execution Math: Structural target set at ${take_profit} yielding a 1:${rrRatio.toFixed(1)} Risk:Reward ratio.`;
 
             // === ASSET-CLASS CONTRACT MULTIPLIER & MAX DOLLAR RISK GOVERNOR (3% BUDGET) ===
-            const assetContractSizes: Record<string, number> = {
-              XAGUSD: 5000,
-              UKOIL: 1000,
-              USOIL: 1000,
-              XAUUSD: 100,
-              US30: 1,
-              NAS100: 1,
-              SPX500: 1,
-              GER30: 1,
-              BTCUSD: 1,
-              EURUSD: 100000,
-              GBPUSD: 100000,
-              USDJPY: 100000,
-              AUDUSD: 100000,
-              NZDUSD: 100000,
-              USDCAD: 100000,
-              USDCHF: 100000,
-              EURJPY: 100000,
-              GBPJPY: 100000,
-            };
-            const contractSize = assetContractSizes[symbol] || 1;
+            // Unknown instruments are rejected rather than sized on a guessed contract size.
+            const pvResult = pointValueUsdPerLot(symbol, snapshot.current_price);
+            if (!pvResult) {
+              const msg = `Unknown instrument ${symbol}: no contract size / USD point value available. Setup rejected.`;
+              console.log(`[${symbol}] [Origination Risk Governor] REJECTED: ${msg}`);
+              rejections.push({ symbol, reason: msg, layer: "Risk Governor" });
+              return;
+            }
             const minLot = 0.01;
             const maxPermissibleCapitalRisk = 45.0; // 3.0% cap on $1,500 base capital
-            
-            let pointValueUsd = contractSize;
-            if (symbol.endsWith("JPY") && snapshot.current_price > 0) {
-              pointValueUsd = contractSize / snapshot.current_price;
-            } else if (symbol === "GER30") {
-              pointValueUsd = contractSize * 1.1;
-            }
+            const pointValueUsd = pvResult.pointValueUsd;
 
             const maxAllowableStopDistance = maxPermissibleCapitalRisk / (minLot * pointValueUsd);
             const isHighBeta = ["XAUUSD", "XAGUSD", "UKOIL", "USOIL", "BTCUSD", "ETHUSD", "US30", "NAS100", "GER30"].includes(symbol);

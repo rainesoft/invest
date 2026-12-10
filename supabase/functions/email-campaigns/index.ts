@@ -1,6 +1,6 @@
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
+import { isInternalRequest, unauthorized } from "../_shared/auth.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -13,7 +13,6 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY") || "";
-const CRON_SECRET = Deno.env.get("CRON_SECRET") || "";
 
 async function sendEmail(to: string, subject: string, html: string) {
   if (!RESEND_API_KEY) {
@@ -48,7 +47,12 @@ async function sendEmail(to: string, subject: string, html: string) {
   }
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
+  // Callers: the auth.users INSERT trigger (x-webhook-secret) and the drip cron (x-cron-secret).
+  if (!isInternalRequest(req)) {
+    return unauthorized();
+  }
+
   try {
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 

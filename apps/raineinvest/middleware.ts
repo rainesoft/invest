@@ -1,6 +1,23 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
+// Pages that require a signed-in user. Pages/layouts still do their own
+// checks (e.g. admin layout verifies is_admin); this is the first gate.
+const PROTECTED_PREFIXES = [
+  '/dashboard',
+  '/wallet',
+  '/settings',
+  '/fund-history',
+  '/audit-log',
+  '/help',
+  '/admin',
+  '/onboarding',
+];
+
+function isProtectedPath(pathname: string): boolean {
+  return PROTECTED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
 export async function middleware(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request: {
@@ -58,11 +75,9 @@ export async function middleware(request: NextRequest) {
   );
 
   const { data, error } = await supabase.auth.getUser();
-  console.log('[Middleware] Auth Check:', { user: data?.user?.id, error: error?.message });
 
   // If there's an invalid JWT (like a deleted user), forcefully clear the cookie
   if (error && error.message.includes('User from sub claim in JWT does not exist')) {
-    console.log('[Middleware] Found invalid JWT, clearing these cookies:', request.cookies.getAll().map(c => c.name));
     request.cookies.getAll().forEach(cookie => {
       if (cookie.name.startsWith('sb-')) {
         // Nuke all supabase cookies
@@ -74,13 +89,7 @@ export async function middleware(request: NextRequest) {
     await supabase.auth.signOut();
   }
 
-  const isProtectedRoute = request.nextUrl.pathname.startsWith('/dashboard') || 
-                           request.nextUrl.pathname.startsWith('/wallet') || 
-                           request.nextUrl.pathname.startsWith('/settings');
-  console.log('[Middleware] Path:', request.nextUrl.pathname, 'Protected:', isProtectedRoute);
-
-  if (isProtectedRoute && !data.user) {
-    console.log('[Middleware] Redirecting to /login because no user was found.');
+  if (isProtectedPath(request.nextUrl.pathname) && !data.user) {
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     return NextResponse.redirect(url);

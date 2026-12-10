@@ -1,74 +1,58 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerClient, type CookieOptions } from '@supabase/ssr';
-import { cookies } from 'next/headers';
-import { createClient as createSupabaseClient } from '@supabase/supabase-js';
+import { supabaseServer } from '@lib/supabase-server';
+import { supabaseAdmin } from '@lib/supabase-admin';
+import { errorResponse, readJson } from '@lib/api';
+import { couponRequestSchema } from '@lib/validation';
+
+export const dynamic = 'force-dynamic';
+
+const COUPON_ERRORS: Array<[prefix: string, message: string]> = [
+  ['INVALID_COUPON', 'Invalid coupon code'],
+  ['COUPON_EXHAUSTED', 'This coupon is no longer available'],
+  ['ALREADY_REDEEMED', 'You have already redeemed this coupon'],
+];
 
 export async function POST(req: NextRequest) {
   try {
-    const cookieStore = cookies();
-    const supabaseAuth = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get(name: string) {
-            return cookieStore.get(name)?.value;
-          },
-          set(name: string, value: string, options: CookieOptions) {
-            cookieStore.set({ name, value, ...options });
-          },
-          remove(name: string, options: CookieOptions) {
-            cookieStore.set({ name, value: '', ...options });
-          },
-        },
-      }
-    );
-
-    // 1. Authenticate user
-    const { data: { user }, error: authError } = await supabaseAuth.auth.getUser();
+    // 1. Authenticate (cookie session).
+    const { data: { user }, error: authError } = await supabaseServer().auth.getUser();
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // 2. Parse request body
-    const body = await req.json();
-    const { couponCode } = body;
-
-    // 3. Validate coupon code
-    if (!couponCode || typeof couponCode !== 'string' || couponCode.toUpperCase().trim() !== 'MYTRADEBUDDY') {
+    // 2. Validate input shape only; the DB decides whether the code is valid.
+    const parsed = couponRequestSchema.safeParse(await readJson(req));
+    if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid coupon code' }, { status: 400 });
     }
 
-    // 4. Admin Client to bypass RLS for subscription UPSERT
-    const supabaseAdmin = createSupabaseClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    // 3. redeem_coupon validates against `coupons`, enforces one redemption
+    //    per user per code and extends/activates the subscription atomically.
+    const { data, error } = await supabaseAdmin().rpc('redeem_coupon', {
+      p_code: parsed.data.couponCode,
+      p_user_id: user.id,
+    });
 
-    // 5. Calculate +90 days
-    const nextBillingDate = new Date();
-    nextBillingDate.setDate(nextBillingDate.getDate() + 90);
-
-    const { error: upsertError } = await supabaseAdmin
-      .from('user_subscriptions')
-      .upsert({
-        user_id: user.id,
-        status: 'active',
-        plan_tier: 'pro',
-        billing_amount_usd: 100, // Standard fee, billed AFTER the 90 days
-        next_billing_date: nextBillingDate.toISOString(),
-        cancel_at_period_end: false,
-      });
-
-    if (upsertError) {
-      console.error("Coupon upsert error:", upsertError);
-      return NextResponse.json({ error: 'Failed to activate subscription' }, { status: 500 });
+    if (error) {
+      const msg = (error.message || '').trim();
+      const known = COUPON_ERRORS.find(([prefix]) => msg.startsWith(prefix));
+      if (known) {
+        return NextResponse.json({ error: known[1] }, { status: 400 });
+      }
+      return errorResponse('coupon', error, 'Failed to apply coupon');
     }
 
-    return NextResponse.json({ success: true, message: '3 months free applied!' }, { status: 200 });
-
-  } catch (error: any) {
-    console.error("Coupon route exception:", error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    const result = (data ?? {}) as { free_days?: number; next_billing_date?: string };
+    return NextResponse.json(
+      {
+        success: true,
+        free_days: result.free_days ?? null,
+        next_billing_date: result.next_billing_date ?? null,
+        message: result.free_days ? `${result.free_days} free days applied!` : 'Coupon applied!',
+      },
+      { status: 200 },
+    );
+  } catch (err) {
+    return errorResponse('coupon', err);
   }
 }

@@ -1,5 +1,5 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isVpsRequest } from "../_shared/auth.ts";
 
 async function hashBar(b: any) {
   const str = `${b.t}|${b.o}|${b.h}|${b.l}|${b.c}|${b.v}`;
@@ -12,10 +12,10 @@ async function hashBar(b: any) {
     .join("");
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
     if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
-    if (req.headers.get("x-vps-secret") !== Deno.env.get("VPS_SECRET_KEY")) {
+    if (!isVpsRequest(req)) {
       return new Response("Unauthorized", { status: 401 });
     }
 
@@ -101,6 +101,6 @@ serve(async (req) => {
 
   } catch (error: any) {
     console.error("Error in vps-market-feed:", error);
-    return new Response(`ERROR: ${error.message}`, { status: 500 });
+    return new Response("ERROR: INTERNAL", { status: 500 });
   }
 });

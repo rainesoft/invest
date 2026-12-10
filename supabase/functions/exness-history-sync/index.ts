@@ -1,5 +1,5 @@
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isCronRequest, isServiceRoleRequest } from "../_shared/auth.ts";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
@@ -43,7 +43,7 @@ async function insertAudit(supabase: any, entry: { action: string; entity_type?:
   }
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -52,15 +52,7 @@ serve(async (req) => {
       return new Response("Server Configuration Error", { status: 500 });
     }
 
-    const authHeader = req.headers.get("Authorization");
-    const cronSecretHeader = req.headers.get("x-cron-secret");
-    const cronSecretEnv = Deno.env.get("CRON_SECRET");
-    
-    const isAuthorized = 
-      authHeader === `Bearer ${supabaseKey}` || 
-      (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv);
-
-    if (!isAuthorized) {
+    if (!isServiceRoleRequest(req) && !isCronRequest(req)) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
     }
 
@@ -147,23 +139,28 @@ serve(async (req) => {
             .eq("key", "treasury_status")
             .maybeSingle();
 
-          let currentSolvencyRatio = 2.98;
+          // Merge live margin into the snapshot written by agent-treasury. Solvency is owned by
+          // agent-treasury: never reset is_solvent here, and store an object (agent-trade reads
+          // value.is_solvent; a JSON string would read as undefined and bypass the lockout).
+          let previous: Record<string, unknown> = {};
           if (currentTreasury?.value) {
-            const parsed = typeof currentTreasury.value === "string" ? JSON.parse(currentTreasury.value) : currentTreasury.value;
-            currentSolvencyRatio = Number(parsed.solvency_ratio || 2.98);
+            try {
+              previous = typeof currentTreasury.value === "string" ? JSON.parse(currentTreasury.value) : currentTreasury.value;
+            } catch (_) {
+              previous = {};
+            }
           }
 
           await supabase
             .from("system_settings")
             .upsert({
               key: "treasury_status",
-              value: JSON.stringify({
-                is_solvent: true,
-                updated_at: nowIso,
+              value: {
+                ...previous,
                 free_margin: reportedFreeMargin,
-                solvency_ratio: currentSolvencyRatio,
-              }),
-            });
+                margin_updated_at: nowIso,
+              },
+            }, { onConflict: "key" });
         }
       }
     } catch (accErr: any) {
