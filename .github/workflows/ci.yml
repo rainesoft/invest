@@ -10,14 +10,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # pnpm version comes from package.json "packageManager"
       - uses: pnpm/action-setup@v4
-        with:
-          version: 9
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'pnpm'
       - run: pnpm install
       - run: pnpm -r lint || true
       - run: pnpm -r build
+        env:
+          # Placeholders: route modules create Supabase clients at import time.
+          # Real values live in Vercel; nothing calls Supabase during the build.
+          NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
+          SUPABASE_SERVICE_ROLE_KEY: placeholder
+
+  risk-and-backtest-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node (type stripping needs >= 22.18)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test packages/risk/*.test.ts packages/backtest/*.test.ts
