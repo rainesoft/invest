@@ -20,7 +20,7 @@ const MIN_DISTANCES: Record<string, number> = {
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
 import { sizeWithRiskCaps } from "../../../packages/risk/index.ts";
-import OpenAI from "npm:openai";
+import { llmToolDecision, hasLlmKey, isLlmCreditError, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 
 async function hashBar(b: Bar) {
@@ -107,20 +107,11 @@ const TradeEvaluationSchema = z.object({
 });
 
 async function evaluateOpportunity(symbol: string, snapshot: LogicContext & { agent_context?: any[] }, timeframe: string, historicalMemory: string) {
-  const openaiKey = Deno.env.get("OPENAI_API_KEY");
-  if (!openaiKey) throw new Error("No OpenAI key found");
+  if (!hasLlmKey()) throw new Error("No API key configured for the selected AI_PROVIDER");
 
-  const headers = {
-    "Authorization": `Bearer ${openaiKey}`,
-    "Content-Type": "application/json"
-  };
-
-  console.log(`[Responses API] Submitting ${symbol} analysis...`);
+  console.log(`[LLM] Submitting ${symbol} analysis...`);
   
-  const body = {
-    model: Deno.env.get("OPENAI_MODEL") || "gpt-6-astra",
-    max_output_tokens: 2500,
-    input: `Evaluate the raw market data for ${symbol} on the ${timeframe} timeframe at current price ${snapshot.current_price} and autonomously originate the highest probability trade setup, if any. Return the required execution profile using the provided tools.
+  const evaluationPrompt = `Evaluate the raw market data for ${symbol} on the ${timeframe} timeframe at current price ${snapshot.current_price} and autonomously originate the highest probability trade setup, if any. Return the required execution profile using the provided tools.
     
 CRITICAL RULES:
 
@@ -187,13 +178,13 @@ Historical Memory:
 ${historicalMemory || "None"}
 
 Current Market Context:
-${JSON.stringify(snapshot, null, 2)}`,
-    tools: [
+${JSON.stringify(snapshot, null, 2)}`;
+
+  const tools: LlmTool[] = [
       {
-        type: "function",
         name: "approve_trade",
         description: "Submit this action when the trade meets all criteria and confluence.",
-        parameters: {
+        input_schema: {
           type: "object",
           properties: {
             thought_process: { type: "string", description: "Step-by-step reasoning for the approval. You MUST calculate your R:R before filling in the execution parameters. You MUST verify that the suggested_entry_price exactly matches the chosen structural or SMC zone." },
@@ -221,10 +212,9 @@ ${JSON.stringify(snapshot, null, 2)}`,
         }
       },
       {
-        type: "function",
         name: "reject_trade",
         description: "Submit this action when the trade contradicts macro bias or is technically weak.",
-        parameters: {
+        input_schema: {
           type: "object",
           properties: {
             thought_process: { type: "string", description: "Step-by-step reasoning for the rejection. You MUST explicitly state why the MACRO SENSITIVITY (Rule 4) override did not apply before rejecting." },
@@ -235,75 +225,21 @@ ${JSON.stringify(snapshot, null, 2)}`,
           required: ["thought_process", "rejection_math_proof", "distance_to_level_percent", "reason"]
         }
       }
-    ],
-    tool_choice: "required",
-    parallel_tool_calls: false
-  };
+  ];
 
-  let responseData: any = null;
-  let lastError: any = null;
-  const maxRetries = 2;
-
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      const responseRes = await fetch("https://api.openai.com/v1/responses", {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body)
-      });
-      responseData = await responseRes.json();
-      if (responseData.error) {
-        throw new Error(`Responses API Error: ${responseData.error.message}`);
-      }
-      lastError = null;
-      break;
-    } catch (err: any) {
-      lastError = err;
-      console.warn(`[Responses API] Attempt ${attempt + 1}/${maxRetries + 1} failed for ${symbol}: ${err.message}`);
-      if (attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-      }
-    }
-  }
-
-  if (lastError || !responseData) {
-    throw lastError || new Error("Failed to obtain response from Responses API after retries");
-  }
-
-  const output = responseData.output;
-  if (!output || output.length === 0) {
-    throw new Error("No output returned from Responses API");
-  }
-
-  // Look for a function_call in the output array
-  const toolCall = output.find((item: any) => item.type === "function_call");
+  const toolCall = await llmToolDecision({
+    prompt: evaluationPrompt,
+    tools,
+    effort: "medium",
+    maxTokens: 16000,
+  });
 
   if (!toolCall) {
-    throw new Error(`No tool call returned from AI. Full output: ${JSON.stringify(output)}`);
+    throw new Error(`The model answered without calling approve_trade or reject_trade for ${symbol}`);
   }
 
-  console.log(`[Responses API] Tool called: ${toolCall.name}`);
-  let args: any;
-  try {
-    args = JSON.parse(toolCall.arguments);
-  } catch (parseErr: any) {
-    console.warn(`[Responses API] Direct JSON.parse failed for ${symbol}: ${parseErr.message}. Attempting resilient repair...`);
-    try {
-      let rawArgs = (toolCall.arguments || "").trim();
-      const quoteCount = (rawArgs.match(/(?<!\\)"/g) || []).length;
-      if (quoteCount % 2 !== 0) {
-        rawArgs += '"';
-      }
-      const openBraces = (rawArgs.match(/{/g) || []).length;
-      const closeBraces = (rawArgs.match(/}/g) || []).length;
-      for (let b = 0; b < openBraces - closeBraces; b++) {
-        rawArgs += "}";
-      }
-      args = JSON.parse(rawArgs);
-    } catch (_) {
-      throw new Error(`AI evaluation response JSON parse failed: ${parseErr.message}`);
-    }
-  }
+  console.log(`[LLM] Tool called: ${toolCall.name}`);
+  const args: any = toolCall.input;
 
   if (toolCall.name === "reject_trade") {
     const mathProof = args.rejection_math_proof ? `\n[Math Proof]: ${args.rejection_math_proof}` : "";
@@ -1667,12 +1603,12 @@ serve(async (req) => {
             } catch (err: any) {
               console.error(`[Layer B Error] AI evaluation failed for ${symbol}: ${err.message}`);
               sendEvent({ type: 'progress', message: `[Layer B: AI Risk Officer] Evaluation failed: ${err.message}` });
-              const isQuotaError = err.message?.includes("no credits remaining") || err.message?.includes("credit_balance_exhausted") || err.message?.includes("insufficient_quota");
+              const isQuotaError = isLlmCreditError(err);
               await insertAuditLog(supabase, {
                 actor_type: "SYSTEM",
                 action: isQuotaError ? "AI_QUOTA_EXHAUSTED" : "API_TIMEOUT",
                 entity_type: "research",
-                payload_json: { symbol, reason: isQuotaError ? "OpenAI credit balance exhausted" : "OpenAI evaluation failed or timed out", error: err.message },
+                payload_json: { symbol, reason: isQuotaError ? "AI provider credit balance exhausted" : "AI evaluation failed or timed out", error: err.message },
               });
               rejections.push({
                 symbol,

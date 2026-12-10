@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { getLlmProvider } from "../../../packages/core/llm/index.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -774,51 +775,24 @@ serve(async (req) => {
     // PROBE 8: AI Evaluation Model Quota & Credit Balance Probe
     // ─────────────────────────────────────────────────────────────
     let apiTimeoutCount = 0;
-    let isOpenAiExhausted = false;
-    let openAiErrorMessage = "";
+    let isLlmExhausted = false;
+    let llmErrorMessage = "";
+    const llm = getLlmProvider();
 
-    // 8A. Proactive Live OpenAI Balance & Quota Ping
-    const openaiKey = Deno.env.get("OPENAI_API_KEY");
-    if (openaiKey) {
+    // 8A. Proactive live credit/quota ping against the active AI_PROVIDER
+    if (llm.hasKey()) {
       try {
-        const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-        const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
-        const probePayload: any = {
-          model: currentModel,
-          messages: [{ role: "user", content: "ping" }]
-        };
-        if (isReasoning) {
-          probePayload.max_completion_tokens = 50;
-        } else {
-          probePayload.max_tokens = 1;
-        }
-
-        const probeRes = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${openaiKey}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify(probePayload)
-        });
-
-        if (probeRes.status === 429) {
-          const errJson = await probeRes.json().catch(() => ({}));
-          const errCode = errJson?.error?.code;
-          const errMsg = errJson?.error?.message || "Rate limit or quota exceeded";
-          if (
-            errCode === "credit_balance_exhausted" ||
-            errCode === "insufficient_quota" ||
-            errMsg.includes("credits remaining") ||
-            errMsg.includes("billing")
-          ) {
-            isOpenAiExhausted = true;
-            openAiErrorMessage = errMsg;
-          }
-        }
+        await llm.text({ prompt: "ping", effort: "low", maxTokens: 1024 });
       } catch (probeErr: any) {
-        console.warn("[Agent SRE] OpenAI probe ping error:", probeErr.message);
+        if (llm.isCreditError(probeErr)) {
+          isLlmExhausted = true;
+          llmErrorMessage = probeErr.message;
+        } else {
+          console.warn(`[Agent SRE] ${llm.displayName} probe ping error:`, probeErr.message);
+        }
       }
+    } else {
+      issues.push(`🚨 <b>AI provider not configured:</b> AI_PROVIDER=<code>${llm.id}</code> but its API key secret is missing. AI agents cannot evaluate signals.`);
     }
 
     // 8B. Retrospective Quota Exhaustion Audit Log Check
@@ -829,15 +803,15 @@ serve(async (req) => {
       .gte("created_at", oneHourAgoIso)
       .limit(5);
 
-    if (isOpenAiExhausted || (quotaLogs && quotaLogs.length > 0)) {
-      const displayMsg = openAiErrorMessage || quotaLogs?.[0]?.payload_json?.message || "You have no credits remaining.";
+    if (isLlmExhausted || (quotaLogs && quotaLogs.length > 0)) {
+      const displayMsg = llmErrorMessage || quotaLogs?.[0]?.payload_json?.message || "You have no credits remaining.";
       issues.push(
-        `🚨 <b>CRITICAL: OpenAI Credit Balance Exhausted:</b> Your OpenAI API account has run out of credits (<code>credit_balance_exhausted</code>). Automated AI trading agents (agent-news, agent-day, agent-swing) cannot originate signals until topped up.\n👉 <b>Action:</b> <a href="https://platform.openai.com/settings/organization/billing">Add Credits on OpenAI Billing Dashboard</a>\n<i>Details:</i> <code>${displayMsg.slice(0, 180)}</code>`
+        `🚨 <b>CRITICAL: ${llm.displayName} Credit Balance Exhausted:</b> The ${llm.displayName} API account has run out of credits. Automated AI trading agents (agent-news, agent-day, agent-swing) cannot originate signals until topped up.\n👉 <b>Action:</b> <a href="${llm.billingUrl}">Add credits on the ${llm.displayName} billing page</a>\n<i>Details:</i> <code>${displayMsg.slice(0, 180)}</code>`
       );
 
       await insertAudit(supabase, {
-        action: "OPENAI_QUOTA_EXHAUSTED",
-        payload_json: { error: "credit_balance_exhausted", message: displayMsg }
+        action: "AI_QUOTA_ALERT",
+        payload_json: { provider: llm.id, error: "credit_balance_exhausted", message: displayMsg }
       });
     }
 
@@ -860,7 +834,7 @@ serve(async (req) => {
 
       if (paramErrors.length > 0) {
         const sampleErr = paramErrors[0]?.payload_json?.error || paramErrors[0]?.payload_json?.code || "AI API Error";
-        issues.push(`🚨 <b>OpenAI API / Parameter Error (${paramErrors.length} in last hour):</b> <code>${String(sampleErr).slice(0, 180)}</code>`);
+        issues.push(`🚨 <b>${llm.displayName} API / Parameter Error (${paramErrors.length} in last hour):</b> <code>${String(sampleErr).slice(0, 180)}</code>`);
       }
     }
 

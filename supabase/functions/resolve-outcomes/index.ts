@@ -2,13 +2,12 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { isMarketOpen } from "../../../packages/core/market.ts";
+import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 serve(async (req) => {
 
   const url = Deno.env.get("SUPABASE_URL");
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const openaiKey = Deno.env.get("OPENAI_API_KEY");
-  
-  if (!url || !key || !openaiKey) {
+  if (!url || !key) {
     return new Response(JSON.stringify({ ok: false, error: "Missing env vars" }), { status: 500 });
   }
 
@@ -159,7 +158,7 @@ serve(async (req) => {
 
     // 3. Real-Time AI Post-Mortem (Feedback Loop)
     let finalAiSummary = signal.ai_summary;
-    if (outcome === 'LOST') {
+    if (outcome === 'LOST' && hasLlmKey()) {
       try {
         console.log(`[Post-Mortem] Triggering real-time reflection for ${symbol}...`);
         const recentCandles = candles.slice(-10); // Last 10 candles leading to the stop loss
@@ -180,32 +179,10 @@ ${JSON.stringify(recentCandles)}
 Analyze the failure. Was the original reasoning flawed? Did we buy into resistance? Was it just market noise?
 Provide a concise, 1-2 sentence post-mortem explanation. Do not use markdown.`;
 
-        const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-        const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
-        const outcomePayload: any = {
-          model: currentModel,
-          messages: [{ role: "user", content: prompt }]
-        };
-        if (isReasoning) {
-          outcomePayload.max_completion_tokens = 800;
-        } else {
-          outcomePayload.temperature = 0.2;
-          outcomePayload.max_tokens = 120;
-        }
-
-        const res = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${openaiKey}` },
-          body: JSON.stringify(outcomePayload)
-        });
-
-        if (res.ok) {
-          const json = await res.json();
-          const reflection = json.choices?.[0]?.message?.content?.trim();
-          if (reflection) {
-            finalAiSummary = `${signal.ai_summary}\n\n[POST-MORTEM]: ${reflection}`;
-            console.log(`[Post-Mortem] Generated reflection: ${reflection}`);
-          }
+        const reflection = await llmText({ prompt, effort: "low", maxTokens: 2048 });
+        if (reflection) {
+          finalAiSummary = `${signal.ai_summary}\n\n[POST-MORTEM]: ${reflection}`;
+          console.log(`[Post-Mortem] Generated reflection: ${reflection}`);
         }
       } catch (err: any) {
         console.error(`[Post-Mortem] Error generating reflection for ${symbol}: ${err.message}`);

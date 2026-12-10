@@ -1,5 +1,6 @@
 import { SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { LogicContext } from "./indicators.ts";
+import { llmToolDecision, hasLlmKey } from "../core/llm/index.ts";
 
 export type RiskValidationResult = {
   valid: boolean;
@@ -767,7 +768,7 @@ export interface AIRiskValidationResult {
 }
 
 /**
- * Validates a signal qualitatively using an LLM (Responses API) to check for 
+ * Validates a signal qualitatively using the configured LLM to check for 
  * fundamental or structural contradictions before execution.
  */
 export async function validateSignalWithAI(
@@ -777,24 +778,10 @@ export async function validateSignalWithAI(
 ): Promise<AIRiskValidationResult> {
   console.log(`[Risk Manager] [Trace: ${traceId}] AI Risk Check for ${context.side} on ${context.symbol}...`);
   
-  // Try to use Deno.env (for Edge Functions) or process.env (for local tests)
-  let openaiKey = "";
-  try {
-    openaiKey = Deno.env.get("OPENAI_API_KEY") || "";
-  } catch {
-    // @ts-ignore
-    openaiKey = process?.env?.OPENAI_API_KEY || "";
-  }
-
-  if (!openaiKey) {
-    console.warn(`[Risk Manager] [Trace: ${traceId}] No AI keys found. Bypassing AI check.`);
+  if (!hasLlmKey()) {
+    console.warn(`[Risk Manager] [Trace: ${traceId}] No AI provider key found. Bypassing AI check.`);
     return { approved: true, reason: "Bypassed: No AI configuration" };
   }
-
-  const headers = {
-    "Authorization": `Bearer ${openaiKey}`,
-    "Content-Type": "application/json"
-  };
 
   const userContent = `
 PROPOSED TRADE:
@@ -812,72 +799,41 @@ Analyze this trade and return your verdict.
   `;
 
   try {
-    console.log(`[Responses API] [Risk Manager] Submitting ${context.symbol} AI analysis...`);
-    
-    let modelName = "gpt-6-astra";
-    try {
-      // @ts-ignore
-      modelName = (typeof Deno !== "undefined" ? Deno.env.get("OPENAI_MODEL") : process?.env?.OPENAI_MODEL) || "gpt-6-astra";
-    } catch {}
+    console.log(`[LLM] [Risk Manager] Submitting ${context.symbol} AI analysis...`);
 
-    const body = {
-      model: modelName,
-      input: userContent,
+    const toolCall = await llmToolDecision({
+      prompt: userContent,
+      effort: "low",
+      maxTokens: 8000,
       tools: [
         {
-          type: "function",
           name: "approve_trade",
           description: "Submit this action when the trade seems reasonable and doesn't contradict macro bias.",
-          parameters: {
+          input_schema: {
             type: "object",
-            properties: {
-              reason: { type: "string" }
-            },
+            properties: { reason: { type: "string" } },
             required: ["reason"]
           }
         },
         {
-          type: "function",
           name: "reject_trade",
           description: "Submit this action when the trade contradicts macro bias or is technically weak.",
-          parameters: {
+          input_schema: {
             type: "object",
-            properties: {
-              reason: { type: "string" }
-            },
+            properties: { reason: { type: "string" } },
             required: ["reason"]
           }
         }
       ]
-    };
-
-    const responseRes = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body)
     });
 
-    const responseData = await responseRes.json();
-    
-    if (responseData.error) {
-      throw new Error(`Responses API Error: ${responseData.error.message}`);
-    }
-
-    const output = responseData.output;
-    if (!output || output.length === 0) {
-      throw new Error("No output returned from Responses API");
-    }
-
-    // Look for a function_call in the output array
-    const toolCall = output.find((item: any) => item.type === "function_call");
-
     if (!toolCall) {
-      throw new Error(`No tool call returned from AI. Full output: ${JSON.stringify(output)}`);
+      throw new Error("The model answered without calling approve_trade or reject_trade");
     }
 
-    console.log(`[Responses API] [Risk Manager] Tool called: ${toolCall.name}`);
-    const args = JSON.parse(toolCall.arguments);
-    
+    console.log(`[LLM] [Risk Manager] Tool called: ${toolCall.name}`);
+    const args = toolCall.input;
+
     const result = {
       approved: toolCall.name === "approve_trade",
       reason: args.reason || "No reason provided."

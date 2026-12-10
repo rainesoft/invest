@@ -85,7 +85,7 @@ The system is engineered to run completely hands-off, managing its own execution
   - **Day 3:** "Cost of the Delay" showcase email featuring recent winning setups.
   - **Day 7:** Direct Paystack checkout upsell to Autopilot Pro.
 - **Autonomous Watchdog (`agent-sre`):** Runs every hour at `:15` to audit 7 diagnostic subsystems, auto-remedy trade desyncs, and trigger Telegram alerts if anomalies occur.
-- **Weekly Intelligence & Social Reporting (`agent-post-mortem`):** Audits 7-day net R-multiple, win rate, and realized PnL, feeds structured metrics to GPT-6 Astra for institutional review, and pushes formatted social summaries to Telegram.
+- **Weekly Intelligence & Social Reporting (`agent-post-mortem`):** Audits 7-day net R-multiple, win rate, and realized PnL, feeds structured metrics to the configured LLM (Claude by default) for institutional review, and pushes formatted social summaries to Telegram.
 
 ---
 
@@ -125,7 +125,12 @@ Rainesoft Technology Institute, which owns the `public` schema. Every RaineInves
    - `NEXT_PUBLIC_SUPABASE_URL` & `NEXT_PUBLIC_SUPABASE_ANON_KEY`
    - Edge Secrets (Set via `supabase secrets set`): `TELEGRAM_BOT_TOKEN`,
      `META_API_TOKEN`, `RESEND_API_KEY`, `PAYSTACK_SECRET_KEY`,
-     `OPENAI_API_KEY`, `TAVILY_API_KEY`.
+     `TAVILY_API_KEY`, plus the AI provider (see below).
+   - **AI provider:** every agent calls the LLM through `packages/core/llm/`.
+     Set `AI_PROVIDER=claude` (default) with `ANTHROPIC_API_KEY`, or
+     `AI_PROVIDER=openai` with `OPENAI_API_KEY` (or the Azure OpenAI vars).
+     Optional model overrides: `CLAUDE_MODEL` (default `claude-opus-5-5`),
+     `OPENAI_MODEL` (default `gpt-6-astra`).
 
 3. **Database Initialization** Run the local Supabase stack and apply
    migrations:

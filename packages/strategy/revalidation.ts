@@ -1,24 +1,7 @@
-import OpenAI from "npm:openai";
+import { llmJson } from "../core/llm/index.ts";
 import { LogicContext } from "./indicators.ts";
 
 export async function revalidateOpportunity(signal: any, snapshot: LogicContext, newsContext: string | null) {
-  const openaiKey = Deno.env.get("OPENAI_API_KEY");
-  const azureKey = Deno.env.get("AZURE_OPENAI_API_KEY");
-  
-  let openai: OpenAI;
-  if (openaiKey) {
-    openai = new OpenAI({ apiKey: openaiKey });
-  } else if (azureKey) {
-    openai = new OpenAI({
-      apiKey: azureKey,
-      baseURL: `${Deno.env.get("AZURE_OPENAI_ENDPOINT")}/openai/deployments/${Deno.env.get("AZURE_OPENAI_DEPLOYMENT")}`,
-      defaultQuery: { "api-version": Deno.env.get("AZURE_OPENAI_API_VERSION") || "2023-07-01-preview" },
-      defaultHeaders: { "api-key": azureKey }
-    });
-  } else {
-    throw new Error("No OpenAI or Azure OpenAI keys found");
-  }
-
   const isLimit = (signal.entry_plan_json?.order_type || "").toUpperCase().includes("LIMIT");
   const entryPrice = Number(signal.entry_plan_json?.price || signal.entry_plan_json?.suggested_entry_price || signal.entry_plan_json?.limit_price || 0);
   const currentPrice = Number(snapshot.current_price || 0);
@@ -54,48 +37,25 @@ Breaking News & Macro: ${newsContext || "No major macro events."}
 7. CRITICAL UNFILLED PENDING LIMIT RULE: If the trade is a PENDING LIMIT ORDER (Execution Status: PENDING LIMIT ORDER), you MUST NEVER issue TAKE_PROFIT. The position has NOT been filled by the broker yet. Do not confuse current price approaching the take profit level with a trade being in profit. Issue MAINTAIN to allow the resting limit order to be filled on a pullback.
 8. If the thesis remains strongly valid and supported by the new context, issue MAINTAIN.
 
-You MUST respond strictly with a raw JSON object:
-{
-  "action": "MAINTAIN" | "REJECT" | "TAKE_PROFIT" | "REDUCE_RISK" | "TIGHTEN_STOP",
-  "reason": "Explain why you chose this action."
-}`;
+Respond with the chosen action and a reason explaining why you chose it.`;
 
   const userPrompt = `Re-evaluate the ${signal.symbol} signal.`;
 
-  let modelName = "gpt-6-astra";
-  try {
-    // @ts-ignore
-    modelName = (typeof Deno !== "undefined" ? Deno.env.get("OPENAI_MODEL") : process?.env?.OPENAI_MODEL) || "gpt-6-astra";
-  } catch {}
-
-  const response = await openai.chat.completions.create({
-    model: modelName,
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt }
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "revalidation",
-        schema: {
-          type: "object",
-          properties: {
-            action: { type: "string", enum: ["MAINTAIN", "REJECT", "TAKE_PROFIT", "REDUCE_RISK", "TIGHTEN_STOP"] },
-            reason: { type: "string" }
-          },
-          required: ["action", "reason"],
-          additionalProperties: false
-        },
-        strict: true
-      }
-    },
-    temperature: 0.1
+  const parsed = await llmJson<{ action: string; reason: string }>({
+    system: systemPrompt,
+    prompt: userPrompt,
+    effort: "medium",
+    maxTokens: 8000,
+    schema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["MAINTAIN", "REJECT", "TAKE_PROFIT", "REDUCE_RISK", "TIGHTEN_STOP"] },
+        reason: { type: "string" }
+      },
+      required: ["action", "reason"],
+      additionalProperties: false
+    }
   });
-
-  const content = response.choices[0].message.content;
-  if (!content) throw new Error("No content returned from AI");
-  const parsed = JSON.parse(content);
   if (isUnfilledLimit && (parsed.action === "TAKE_PROFIT" || parsed.action === "TIGHTEN_STOP")) {
     parsed.action = "MAINTAIN";
     parsed.reason = `Pending limit order resting for pullback fill @ ${entryPrice} (live price: ${currentPrice}). Position is unfilled; maintaining order.`;

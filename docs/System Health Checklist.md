@@ -1953,8 +1953,9 @@ In any Telegram broadcast formatting:
 ## 5. API Quotas & External Dependency Balances
 Sudden failures across agents or broker executions are almost always tied to hard limits on third-party API accounts running out of prepaid credits. Do not wait for `429 Too Many Requests` errors; proactively check these balances daily.
 
-- [ ] **OpenAI Balance (`agent-swing`, `agent-news`):** 
-  - Log into the [OpenAI Billing Dashboard](https://platform.openai.com/account/billing).
+- [ ] **AI Provider Balance (`agent-day`, `agent-swing`, `agent-news`, `agent-post-mortem`):** 
+  - Check which provider is active (`AI_PROVIDER` function secret: `claude` by default, or `openai`).
+  - Claude: log into the [Claude Console billing page](https://platform.claude.com/settings/billing). OpenAI: the [OpenAI Billing Dashboard](https://platform.openai.com/account/billing).
   - Verify that the prepaid credit balance is > $50.
   - Verify that auto-recharge is active and the attached credit card has not expired.
 - [ ] **MetaAPI Quota & Billing (`agent-trade`, `position-manager`):** 
@@ -1985,6 +1986,9 @@ Sudden failures across agents or broker executions are almost always tied to har
 ---
 
 ## ⚠️ 5C. OpenAI Reasoning Model Parameter Compliance (`max_completion_tokens`) & `AI_API_ERROR` Telemetry
+
+> [!NOTE]
+> **Since 2026-12:** agents no longer call a provider directly. All LLM calls go through `packages/core/llm/` (`llmText`, `llmJson`, `llmToolDecision`), selected by the `AI_PROVIDER` secret (`claude` default, `openai` optional). The OpenAI provider (`packages/core/llm/openai.ts`) applies the `max_completion_tokens` rule below centrally; the Claude provider uses `max_tokens` with adaptive thinking and server-side fallbacks. Credit exhaustion on either provider is logged as `AI_QUOTA_EXHAUSTED`, and `agent-sre` alerts with the active provider's billing link (audit action `AI_QUOTA_ALERT`).
 
 > [!CAUTION]
 > **Incident (2026-09-14):** When migrating `agent-news` and sibling agents to OpenAI reasoning models (e.g., `gpt-6-astra`, `o1`, `o3`), requests passing `max_tokens` failed with HTTP 400 `invalid_request_error: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."`. Furthermore, non-quota OpenAI errors were previously logged only to console without inserting `AI_API_ERROR` into `audit_log`, making parameter failures invisible to database telemetry.
