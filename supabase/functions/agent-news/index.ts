@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { llmJson, hasLlmKey, isLlmCreditError } from "../../../packages/core/llm/index.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -24,8 +25,21 @@ const TG_TOKEN                 = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const TG_CHAT                  = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
 const RISK_USD                 = parseFloat(Deno.env.get("SCOUT_RISK_USD") ?? "500");
 const DRY_RUN                  = Deno.env.get("SCOUT_DRY_RUN") === "true";
-const OPENAI_API_KEY           = Deno.env.get("OPENAI_API_KEY") ?? "";
 const TAVILY_API_KEY           = Deno.env.get("TAVILY_API_KEY") ?? "";
+
+const T1_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "XAGUSD", "UKOIL", "USOIL", "US30", "NONE"];
+const T2_SYMBOLS = ["EURJPY", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "NZDUSD", "AUDJPY", "CADJPY", "EURGBP", "BTCUSD", "XAUUSD", "XAGUSD", "UKOIL", "USOIL", "US30", "NAS100", "NONE"];
+const SENTIMENT_SCHEMA = (symbols: string[], withVerification: boolean) => ({
+  type: "object",
+  properties: {
+    sentiment: { type: "string", enum: ["BULLISH", "BEARISH", "NEUTRAL"] },
+    confidence: { type: "integer", description: "0-100" },
+    symbol: { type: "string", enum: symbols },
+    ...(withVerification ? { requires_verification: { type: "boolean" } } : {}),
+  },
+  required: ["sentiment", "confidence", "symbol", ...(withVerification ? ["requires_verification"] : [])],
+  additionalProperties: false,
+});
 
 async function pingHFTDirector(_supabase: any, symbol: string, bias: string) {
   // Deprecated: Raw HFT bias injection is disabled to prevent unmanaged MT5 EA micro-scalps.
@@ -534,7 +548,7 @@ serve(async (req) => {
 
     let debugInfo: any = {};
     // === SENTIMENT SCOUT ===
-    if (OPENAI_API_KEY) {
+    if (hasLlmKey()) {
       try {
         let headlinesToProcess: string[] = [];
 
@@ -636,7 +650,7 @@ serve(async (req) => {
           console.log(`[Macro Scout] [Trace: ${traceId}] Evaluating Sentiment: ${title}`);
           
           const prompt = `You are a high-frequency quantitative macro and sentiment API. 
-Analyze this news headline and return ONLY a JSON object.
+Analyze this news headline and return a JSON object.
 Format: { 
   "sentiment": "BULLISH" | "BEARISH" | "NEUTRAL", 
   "confidence": 0-100, 
@@ -655,74 +669,26 @@ CRITICAL RULES:
 - If the headline is a generic homepage index title (e.g. "Bitcoin News Today", "Latest Updates", "Live News"), you MUST set sentiment to NEUTRAL, confidence to 0, and symbol to NONE. Only process specific, actionable macroeconomic catalysts.
 Headline: "${title}"`;
 
-          const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-          const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
-          const payload: any = {
-            model: currentModel,
-            messages: [{ role: "user", content: prompt }]
-          };
-          if (isReasoning) {
-            payload.max_completion_tokens = 1500;
-          } else {
-            payload.temperature = 0.0;
-            payload.max_tokens = 500;
-          }
-
-          const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${OPENAI_API_KEY}`
-            },
-            body: JSON.stringify(payload)
-          });
-
-          const aiData = await aiRes.json();
           debugInfo.ai_errors = debugInfo.ai_errors || [];
-          if (aiData.error) {
-            console.error(`[Macro Scout] [Trace: ${traceId}] OpenAI API Error:`, aiData.error);
-            const errStr = JSON.stringify(aiData.error);
-            const isQuotaExhausted = errStr.includes("credit_balance_exhausted") || errStr.includes("insufficient_quota");
-            await supabase.from("audit_log").insert({
-              actor_type: "SYSTEM",
-              action: isQuotaExhausted ? "AI_QUOTA_EXHAUSTED" : "AI_API_ERROR",
-              entity_type: "macro_scout",
-              payload_json: { error: aiData.error.message || errStr, code: aiData.error.code, param: aiData.error.param, headline: title },
-              created_at: new Date().toISOString()
-            }).catch(() => {});
-            debugInfo.ai_errors.push(aiData);
-            continue;
-          }
-          if (!aiData.choices || !aiData.choices[0]) {
-             console.error(`[Macro Scout] [Trace: ${traceId}] Invalid OpenAI response:`, aiData);
-             debugInfo.ai_errors.push(aiData);
-             continue;
-          }
-
-          let resultText = aiData.choices[0].message.content.trim();
-          if (resultText.startsWith("```json")) {
-             resultText = resultText.replace(/^```json\n?/, "").replace(/\n?```$/, "").trim();
-          }
           let parsed: any = null;
           try {
-            parsed = JSON.parse(resultText);
-          } catch (parseErr: any) {
-            console.warn(`[Macro Scout] [Trace: ${traceId}] Failed to parse JSON for "${title}": ${parseErr.message}`);
-            const symMatch = resultText.match(/"symbol":\s*"([^"]+)"/);
-            const sentMatch = resultText.match(/"sentiment":\s*"([^"]+)"/);
-            const confMatch = resultText.match(/"confidence":\s*(\d+)/);
-            if (symMatch && sentMatch) {
-              parsed = {
-                symbol: symMatch[1],
-                sentiment: sentMatch[1],
-                confidence: confMatch ? Number(confMatch[1]) : 0,
-                requires_verification: true,
-                rationale: "Extracted via fallback regex parser"
-              };
-            } else {
-              debugInfo.ai_errors.push({ error: `JSON Parse error: ${parseErr.message}`, raw: resultText });
-              continue;
-            }
+            parsed = await llmJson({
+              prompt,
+              schema: SENTIMENT_SCHEMA(T1_SYMBOLS, true),
+              effort: "low",
+              maxTokens: 4096,
+            });
+          } catch (aiErr: any) {
+            console.error(`[Macro Scout] [Trace: ${traceId}] LLM API Error:`, aiErr.message);
+            await supabase.from("audit_log").insert({
+              actor_type: "SYSTEM",
+              action: isLlmCreditError(aiErr) ? "AI_QUOTA_EXHAUSTED" : "AI_API_ERROR",
+              entity_type: "macro_scout",
+              payload_json: { error: aiErr.message, status: aiErr.status, headline: title },
+              created_at: new Date().toISOString()
+            });
+            debugInfo.ai_errors.push({ error: aiErr.message });
+            continue;
           }
 
           // Mark headline as processed in cache
@@ -748,7 +714,7 @@ Original Headline: "${title}"
 Web Search Context:
 ${tavilyContext}
 
-Based on this additional context, provide a final evaluation. Return ONLY a JSON object.
+Based on this additional context, provide a final evaluation as a JSON object.
 Format: { 
   "sentiment": "BULLISH" | "BEARISH" | "NEUTRAL", 
   "confidence": 0-100, 
@@ -762,34 +728,17 @@ CRITICAL RULES:
 - If news indicates surging crypto/Bitcoin ETF inflows, crypto regulatory approval, or institutional Bitcoin adoption: Map symbol to "BTCUSD" with BULLISH sentiment with Confidence >= 85.
 - If the headline and context refer to a generic homepage index without a specific underlying catalyst, set sentiment to NEUTRAL, confidence to 0, and symbol to NONE.`;
 
-               const verifyPayload: any = {
-                 model: currentModel,
-                 messages: [{ role: "user", content: verifyPrompt }]
-               };
-               if (isReasoning) {
-                 verifyPayload.max_completion_tokens = 800;
-               } else {
-                 verifyPayload.temperature = 0.0;
-                 verifyPayload.max_tokens = 150;
-               }
-
-               const verifyRes = await fetch("https://api.openai.com/v1/chat/completions", {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${OPENAI_API_KEY}`
-                  },
-                   body: JSON.stringify(verifyPayload)
-                });
-               const verifyData = await verifyRes.json();
-               if (verifyData.choices && verifyData.choices[0]) {
-                  let vt = verifyData.choices[0].message.content.trim();
-                  if (vt.startsWith("```json")) {
-                     vt = vt.replace(/^```json\n?/, "").replace(/\n?```$/, "").trim();
-                  }
-                  finalParsed = JSON.parse(vt);
+               try {
+                  finalParsed = await llmJson({
+                    prompt: verifyPrompt,
+                    schema: SENTIMENT_SCHEMA(T2_SYMBOLS, false),
+                    effort: "low",
+                    maxTokens: 4096,
+                  });
                   verifiedContext = `Tavily Verified: ${finalParsed.sentiment} (${finalParsed.confidence}%)`;
                   console.log(`[Macro Scout] [Trace: ${traceId}] Tavily Verification Complete:`, finalParsed);
+               } catch (verifyErr: any) {
+                  console.warn(`[Macro Scout] [Trace: ${traceId}] Tier 2 verification failed, keeping Tier 1 result: ${verifyErr.message}`);
                }
              }
           }
@@ -877,7 +826,7 @@ CRITICAL RULES:
           entity_type: "macro_scout",
           payload_json: { agent: "agent-news", error: err.message, stack: err.stack, trace_id: traceId },
           created_at: new Date().toISOString()
-        }).catch(() => {});
+        });
         debugInfo.error = err.message;
       }
     }

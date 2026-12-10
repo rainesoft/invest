@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
+import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -12,7 +13,6 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const CRON_SECRET = Deno.env.get("CRON_SECRET") || "";
-const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY") || "";
 const TG_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
 
@@ -177,7 +177,7 @@ serve(async (req) => {
     }
 
     // ─────────────────────────────────────────────────────────────
-    // 4. CRO INSTITUTIONAL DEEP-DIVE (Shadow Ledger + GPT-6 Astra Review)
+    // 4. CRO INSTITUTIONAL DEEP-DIVE (Shadow Ledger + LLM Review)
     // ─────────────────────────────────────────────────────────────
     let reflectionReport = "";
     if (mode === "CRO_REPORT" || mode === "ALL") {
@@ -252,8 +252,8 @@ serve(async (req) => {
         }
       }
 
-      // 4C. GPT-6 Astra Reflection Analysis
-      if (OPENAI_API_KEY) {
+      // 4C. LLM Reflection Analysis (provider set by AI_PROVIDER)
+      if (hasLlmKey()) {
         const llmPayload = {
           summary: summaryPayload,
           shadow_ledger_stats: shadowStats,
@@ -278,41 +278,16 @@ Analyze:
 Format in clear, institutional Markdown without wrapping the entire output in code blocks.`;
 
         try {
-          const currentModel = Deno.env.get("OPENAI_MODEL") || "gpt-6-astra";
-          const isReasoning = currentModel.includes("astra") || currentModel.startsWith("o") || currentModel.includes("gpt-5") || currentModel.includes("gpt-6");
-          const postMortemPayload: any = {
-            model: currentModel,
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: `Weekly Performance Data:\n${JSON.stringify(llmPayload, null, 2)}` },
-            ]
-          };
-          if (isReasoning) {
-            postMortemPayload.max_completion_tokens = 2500;
-          } else {
-            postMortemPayload.temperature = 0.3;
-            postMortemPayload.max_tokens = 800;
-          }
-
-          const aiResponse = await fetch("https://api.openai.com/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${OPENAI_API_KEY}`,
-            },
-            body: JSON.stringify(postMortemPayload),
+          reflectionReport = await llmText({
+            system: systemPrompt,
+            prompt: `Weekly Performance Data:\n${JSON.stringify(llmPayload, null, 2)}`,
+            effort: "medium",
+            maxTokens: 16000,
           });
-
-          if (aiResponse.ok) {
-            const aiData = await aiResponse.json();
-            reflectionReport = aiData.choices?.[0]?.message?.content || "";
-            if (reflectionReport) {
-              const header = `🧠 *AI WEEKLY POST-MORTEM & RISK REPORT* 🧠\n\n`;
-              await notifyTelegram(header + reflectionReport, "Markdown");
-              croReportSent = true;
-            }
-          } else {
-            console.error("[Agent Post-Mortem] OpenAI API error:", await aiResponse.text());
+          if (reflectionReport) {
+            const header = `🧠 *AI WEEKLY POST-MORTEM & RISK REPORT* 🧠\n\n`;
+            await notifyTelegram(header + reflectionReport, "Markdown");
+            croReportSent = true;
           }
         } catch (aiErr) {
           console.error("[Agent Post-Mortem] LLM reflection failed:", aiErr);
