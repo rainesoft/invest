@@ -9,7 +9,7 @@ version: 1.0.0
 ## Project Details
 - **Repo:** `rainesoft/bank`
 - **Working Dir:** `/Volumes/QDrive/Workspace/raine/bank`
-- **Supabase Project Ref:** `ktezlusdkqlfdwqrldtn`
+- **Supabase Project Ref:** `gllwpzoiiqajxqznwago`
 - **Production Branch:** `main`
 - **Development Branch:** `dev`
 
@@ -44,7 +44,7 @@ supabase login
 
 2. Deploy only the functions that changed:
 ```bash
-supabase functions deploy <function-name> --project-ref ktezlusdkqlfdwqrldtn --no-verify-jwt
+supabase functions deploy <function-name> --project-ref gllwpzoiiqajxqznwago --no-verify-jwt
 ```
 > **CRITICAL**: The `--no-verify-jwt` flag is **mandatory** for any functions triggered by database webhooks (`pg_net`), such as `exness-executor` and `telegram-broadcast`. Without this flag, the API Gateway will reject internal database triggers with a `401 Unauthorized` error.
 
@@ -58,12 +58,12 @@ supabase functions deploy <function-name> --project-ref ktezlusdkqlfdwqrldtn --n
 
 4. To deploy ALL functions at once (use sparingly, only when many functions changed):
 ```bash
-supabase functions deploy --project-ref ktezlusdkqlfdwqrldtn --no-verify-jwt
+supabase functions deploy --project-ref gllwpzoiiqajxqznwago --no-verify-jwt
 ```
 
 ## Step 4: Confirm Deployment
 - **Vercel:** Check the [Vercel Dashboard](https://vercel.com/team_QQQcKazUlwlp8vgmB5lwysUn/rainebank) or run `gh pr view <NUMBER>` to confirm the merge state.
-- **Supabase:** The CLI prints `Deployed Functions on project ktezlusdkqlfdwqrldtn: <name>` on success. A `401 Unauthorized` error means `supabase login` is required first.
+- **Supabase:** The CLI prints `Deployed Functions on project gllwpzoiiqajxqznwago: <name>` on success. A `401 Unauthorized` error means `supabase login` is required first.
 
 ## Important Notes
 - Supabase functions **must be redeployed every time** their source code changes — git push alone is never enough.

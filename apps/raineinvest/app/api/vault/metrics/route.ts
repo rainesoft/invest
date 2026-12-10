@@ -9,7 +9,7 @@ export async function GET() {
     return NextResponse.json({ error: 'Missing DB connection' }, { status: 500 });
   }
 
-  const supabase = createClient(url, key);
+  const supabase = createClient(url, key, { db: { schema: 'invest' } });
 
   try {
     const { data: closedTrades, error } = await supabase

@@ -7,7 +7,7 @@ const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 export function supabaseServer() {
   const cookieStore = cookies();
 
-  return createServerClient(url, key, {
+  return createServerClient(url, key, { db: { schema: 'invest' },
     cookieOptions: {
       name: 'sb-ai-trading-auth'
     },

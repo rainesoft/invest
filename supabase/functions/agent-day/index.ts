@@ -395,7 +395,7 @@ serve(async (req) => {
     );
   }
   
-  const supabase = createClient(url, key, {
+  const supabase = createClient(url, key, { db: { schema: 'invest' },
     auth: { persistSession: false },
     global: { headers: { Authorization: `Bearer ${key}` } },
   });

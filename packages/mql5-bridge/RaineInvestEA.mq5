@@ -9,7 +9,7 @@
 #property description "RaineInvest Autonomous Institutional VPS Trading Bridge"
 
 // --- HARDCODED MASTER NODE CONFIGURATION ---
-string InpSupabaseURL = "https://ktezlusdkqlfdwqrldtn.supabase.co"; 
+string InpSupabaseURL = "https://gllwpzoiiqajxqznwago.supabase.co"; 
 string InpUserID = "912d249b-9be8-4691-a11b-5b00f386a804"; 
 string InpVPSSecret = "f4751d7f27496451f31eafbd3c937ab8036ce26ef30415b3"; 
 // -----------------------------------------

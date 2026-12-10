@@ -240,7 +240,7 @@ serve(async (req) => {
     if (!supabaseUrl || !supabaseKey) {
       return new Response("Missing Supabase credentials", { status: 500 });
     }
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
 
     // ==========================================
     // CASE A: NEW TRADE OPPORTUNITY (BROADCAST)
