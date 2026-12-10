@@ -158,7 +158,7 @@ if timeouts:
 else:
     print("  Zero recent API_TIMEOUT entries found. Clean!")
 
-ai_errors = query_table("audit_log", "action=in.(AI_API_ERROR,AI_QUOTA_EXHAUSTED,OPENAI_QUOTA_EXHAUSTED)&order=created_at.desc&limit=5")
+ai_errors = query_table("audit_log", "action=in.(AI_API_ERROR,AI_QUOTA_EXHAUSTED,AI_QUOTA_ALERT,OPENAI_QUOTA_EXHAUSTED)&order=created_at.desc&limit=5")
 if ai_errors:
     for aie in ai_errors:
         payload = aie.get('payload_json') or {}

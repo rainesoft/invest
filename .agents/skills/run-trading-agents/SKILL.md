@@ -219,7 +219,7 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 1. **Edge Function Batching (150s Timeout Guard)**:
    - Always run `agent-day` and `agent-swing` in chunked symbol batches (e.g. 5-8 symbols per HTTP POST) when querying the full 24-asset roster to prevent exceeding the Supabase Edge Function 150-second execution limit.
 2. **Multi-Provider LLM Resilience & Token Bounds**:
-   - Ensure the LLM gateway supports seamless fallback across OpenAI, Azure OpenAI, Anthropic, or DeepSeek so automated agent runs are immune to single-provider 429 quota exhaustion.
+   - All agents call the LLM through `packages/core/llm/`, switched by the `AI_PROVIDER` secret (`claude` default with `ANTHROPIC_API_KEY`; `openai` with `OPENAI_API_KEY` or Azure OpenAI). If one provider runs out of credits, set `AI_PROVIDER` to the other. Claude requests also use Anthropic server-side fallbacks.
    - For Responses API and structured tool calls, ensure `max_output_tokens >= 800` to prevent JSON response truncation (`Unterminated string in JSON`) on verbose multi-target mathematical proofs.
 3. **Session Filter Overrides for Manual Audits**:
    - Pass `--is_manual` or `{ "is_manual": true }` to evaluate structural Fibonacci, chartist patterns, and S/R flips during Asian session or weekend rollover without being blocked by execution session filters or portfolio heat caps.
@@ -291,7 +291,7 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
     - **`US30` ($0.01/pt per 0.01 lot on micro-CFD)**: High structural conviction (Double Top + RSI divergence). Risk: 1,155.44 pts ($11.55); Reward to TP2: 2,022.02 pts ($20.22); $EV = +\$12.28$ (R:R 1:1.75).
     - **`XAGUSD` ($50.00/pt per 0.01 lot)**: Extreme dollar leverage per dollar move ($50/pt). Requires tight stops ($\le \$0.66$) to stay under capital caps.
     - **`XAUUSD` ($1.00/pt per 0.01 lot)**: Exceptional geometric clarity. An S-Tier short limit on Gold risking $41.00 ($41.00 risk) to capture TP2 $219.50 ($219.50 reward) yields an outstanding **$EV = +\$154.38** and **1:5.35 R:R**.
-24. **Reasoning Model API Compatibility Protocol (`gpt-6-astra`)**:
+24. **Reasoning Model API Compatibility Protocol (`gpt-6-astra`)** (handled centrally in `packages/core/llm/openai.ts`; applies only with `AI_PROVIDER=openai`):
     - When deploying modern reasoning models (`gpt-6-astra`, `o1`, `o3-mini`) via OpenAI API `/v1/chat/completions`:
       * Always supply `max_completion_tokens: 1500+` instead of `max_tokens` (`Unsupported parameter: 'max_tokens' is not supported with this model`).
       * Internal reasoning tokens are deducted from `max_completion_tokens`. Setting it too low (< 300) causes empty completions or JSON truncation.
