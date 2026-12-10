@@ -150,9 +150,45 @@ Rainesoft Technology Institute, which owns the `public` schema. Every RaineInves
    ```
 
 5. **Deploy Edge Functions**
+   Pushing to `main` deploys them automatically (see below). To deploy by hand:
    ```bash
    npx supabase functions deploy --project-ref gllwpzoiiqajxqznwago
    ```
+
+---
+
+## 🚢 Edge Function Deploys (GitHub Actions)
+
+`.github/workflows/deploy-functions.yml` runs on every push to `main` that touches
+`supabase/functions/`, `packages/`, `deno.json` or `supabase/config.toml`. You can also run it by hand
+from **Actions → deploy-supabase-functions → Run workflow**. It:
+
+1. Copies function secrets from GitHub into Supabase (`supabase secrets set`).
+2. Deploys every function in `supabase/functions/` to `gllwpzoiiqajxqznwago`.
+
+It never runs database migrations.
+
+**Setup** (GitHub → Settings → Secrets and variables → Actions):
+
+- **Required secret:** `SUPABASE_ACCESS_TOKEN`, a personal access token from supabase.com → Account → Access Tokens.
+- **Function secrets:** `ANTHROPIC_API_KEY`, `CRON_SECRET`, `WEBHOOK_SECRET`, `VPS_SECRET_KEY`, `ADMIN_SECRET_KEY`,
+  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `META_API_TOKEN`, `META_API_ACCOUNT_ID`, `PAYSTACK_SECRET_KEY`,
+  `RESEND_API_KEY`, `TAVILY_API_KEY`, and optionally `OPENAI_API_KEY` / `AZURE_OPENAI_API_KEY`.
+- **Settings** (variables or secrets): `AI_PROVIDER`, `CLAUDE_MODEL`, `OPENAI_MODEL`, `AZURE_OPENAI_ENDPOINT`,
+  `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `META_API_BASE_URL`, `METAAPI_REGION`, `RESEARCH_SYMBOLS`,
+  `SWING_SYMBOLS`, `SCOUT_RISK_USD`, `SCOUT_DRY_RUN`, `WEEKEND_DEFENSE_DRY_RUN`.
+
+**Rules:**
+
+- **GitHub is the source of truth.** Each run overwrites the matching Supabase secrets, so change values in GitHub,
+  not in the Supabase dashboard.
+- **Empty means "leave alone".** A secret that isn't set in GitHub is skipped, and the Supabase value is kept.
+- **`CRON_SECRET` and `WEBHOOK_SECRET` must equal the Vault secrets** `invest_cron_secret` and
+  `invest_webhook_secret`, because pg_cron and the database webhooks send those. Read them once in the SQL editor:
+  `select name, decrypted_secret from vault.decrypted_secrets where name in ('invest_cron_secret', 'invest_webhook_secret');`
+- **`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`** are provided to functions by Supabase and can't be set.
+- **New secrets:** when a function starts reading a new secret, add it to the workflow's env block and the
+  script's name list.
 
 ---
 
