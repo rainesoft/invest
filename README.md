@@ -182,6 +182,8 @@ from **Actions → deploy-supabase-functions → Run workflow**. It:
    `invest_cron_secret` from `CRON_SECRET`, `invest_webhook_secret` from `WEBHOOK_SECRET`, and
    `invest_service_role_key` from the Supabase Management API (the legacy service_role key; no GitHub secret needed).
 3. Deploys every function in `supabase/functions/` to `gllwpzoiiqajxqznwago`.
+4. Registers the Telegram bot's webhook (`telegram-webhook`) with `TELEGRAM_WEBHOOK_SECRET` as its secret token,
+   once that secret is set. Use letters, digits, `_` and `-` only.
 
 It never runs database migrations.
 
@@ -189,7 +191,7 @@ It never runs database migrations.
 
 - **Required secret:** `SUPABASE_ACCESS_TOKEN`, a personal access token from supabase.com → Account → Access Tokens.
 - **Function secrets:** `ANTHROPIC_API_KEY`, `CRON_SECRET`, `WEBHOOK_SECRET`, `VPS_SECRET_KEY`, `ADMIN_SECRET_KEY`,
-  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `META_API_TOKEN`, `META_API_ACCOUNT_ID`, `PAYSTACK_SECRET_KEY`,
+  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`, `META_API_TOKEN`, `META_API_ACCOUNT_ID`, `PAYSTACK_SECRET_KEY`,
   `RESEND_API_KEY`, `TAVILY_API_KEY`, and optionally `OPENAI_API_KEY` / `AZURE_OPENAI_API_KEY`.
 - **Settings** (variables or secrets): `AI_PROVIDER`, `EXECUTION_PROVIDER`, `CLAUDE_MODEL`, `OPENAI_MODEL`, `AZURE_OPENAI_ENDPOINT`,
   `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `META_API_BASE_URL`, `METAAPI_REGION`, `RESEARCH_SYMBOLS`,
