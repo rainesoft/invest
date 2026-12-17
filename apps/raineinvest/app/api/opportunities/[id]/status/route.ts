@@ -3,7 +3,8 @@ import { supabase } from '@lib/supabase';
 
 const VALID = ['PENDING_APPROVAL','APPROVED','REJECTED','EXPIRED'];
 
-export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
+export async function POST(req: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const body = await req.json().catch(() => ({}));
   const status: string | undefined = body.status;
   if (!status || !VALID.includes(status)) {

@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@lib/require-admin';
 import { insertAuditLog } from '@core/audit';
 
-export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
+export async function POST(req: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   // Rejecting a signal also closes its open trades, so only admins may do it
   const { user, response } = await requireAdmin(req);
   if (response) return response;

@@ -7,7 +7,8 @@ import VaultNavbar from '@components/VaultNavbar';
 import { supabaseServer } from '@lib/supabase-server';
 import { Metadata } from 'next';
 
-export async function generateMetadata({ params }: { params: { slug: string } }): Promise<Metadata> {
+export async function generateMetadata(props: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  const params = await props.params;
   const post = ACADEMY_POSTS.find(p => p.slug === params.slug);
   
   if (!post) return { title: 'Post Not Found | RaineInvest' };
@@ -33,14 +34,15 @@ export async function generateMetadata({ params }: { params: { slug: string } })
   };
 }
 
-export default async function AcademyPostPage({ params }: { params: { slug: string } }) {
+export default async function AcademyPostPage(props: { params: Promise<{ slug: string }> }) {
+  const params = await props.params;
   const post = ACADEMY_POSTS.find(p => p.slug === params.slug);
   
   if (!post) {
     notFound();
   }
 
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { data: { user } } = await supabase.auth.getUser();
   const isLoggedIn = !!user;
   
