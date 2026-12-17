@@ -46,6 +46,56 @@ function reasoningEffort(effort: Effort): string {
   return effort === "xhigh" || effort === "max" ? "high" : effort;
 }
 
+/**
+ * Chat Completions does not accept function tools together with
+ * reasoning_effort on reasoning models, so tool calls on api.openai.com go
+ * through the Responses API instead. Azure keeps Chat Completions without
+ * reasoning effort.
+ */
+async function responsesToolCall(opts: LlmOptions & { tools: LlmTool[] }, defaultEffort: Effort, defaultMax: number): Promise<LlmToolCall | null> {
+  const key = Deno.env.get("OPENAI_API_KEY")!;
+  const body: Record<string, unknown> = {
+    model: model(),
+    input: opts.prompt,
+    tools: opts.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.input_schema })),
+    tool_choice: "required",
+    parallel_tool_calls: false,
+    max_output_tokens: opts.maxTokens ?? defaultMax,
+    reasoning: { effort: reasoningEffort(opts.effort ?? defaultEffort) },
+  };
+  if (opts.system) body.instructions = opts.system;
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch("https://api.openai.com/v1/responses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        const err = new OpenAIError(res.status, data.error ?? data);
+        const retryable = res.status === 429 && !isQuota(err) || res.status >= 500;
+        if (!retryable) throw err;
+        lastErr = err;
+      } else {
+        const items: any[] = Array.isArray(data.output) ? data.output : [];
+        const call = items.find((i) => i.type === "function_call");
+        if (call) return { name: call.name, input: JSON.parse(call.arguments || "{}") };
+        const refused = items.some((i) => i.type === "message" && (i.content ?? []).some((c: any) => c.type === "refusal"));
+        if (refused) throw new LlmRefusalError("OpenAI");
+        return null;
+      }
+    } catch (err) {
+      if (err instanceof OpenAIError || err instanceof LlmRefusalError) throw err;
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+  }
+  throw lastErr;
+}
+
 async function chat(opts: LlmOptions, extra: Record<string, unknown>, defaultEffort: Effort, defaultMax: number) {
   const m = model();
   const messages: any[] = [];
@@ -55,7 +105,8 @@ async function chat(opts: LlmOptions, extra: Record<string, unknown>, defaultEff
   const body: Record<string, unknown> = { model: m, messages, ...extra };
   if (isReasoningModel(m)) {
     body.max_completion_tokens = opts.maxTokens ?? defaultMax;
-    body.reasoning_effort = reasoningEffort(opts.effort ?? defaultEffort);
+    // Tools and reasoning_effort cannot be combined on Chat Completions.
+    if (!("tools" in extra)) body.reasoning_effort = reasoningEffort(opts.effort ?? defaultEffort);
   } else {
     body.max_tokens = opts.maxTokens ?? defaultMax;
     body.temperature = 0;
@@ -120,6 +171,9 @@ export const openaiProvider: LlmProvider = {
   },
 
   async toolDecision(opts: LlmOptions & { tools: LlmTool[] }): Promise<LlmToolCall | null> {
+    if (Deno.env.get("OPENAI_API_KEY") && isReasoningModel(model())) {
+      return responsesToolCall(opts, "medium", 16000);
+    }
     const msg = await chat(opts, {
       tools: opts.tools.map((t) => ({
         type: "function",
