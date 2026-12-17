@@ -1,0 +1,131 @@
+name: managed-agents
+
+# Syncs the Claude Managed Agents resources in managed-agents/ with `ant apply`.
+#
+# - Pull requests that touch managed-agents/ get a dry-run plan (nothing changes).
+# - Applying is manual (workflow_dispatch) and needs the ANTHROPIC_API_KEY secret.
+#   Running the workflow with apply=true is the approval.
+# - set_mcp_token stores the analyst-mcp bearer token in the vault. The value is
+#   derived the same way deploy-functions derives the Supabase secret, so the two
+#   always match. It is masked and never printed.
+# - Changes to claude-lock.json come back as a pull request; nothing is pushed to main.
+
+on:
+  pull_request:
+    paths:
+      - "managed-agents/**"
+      - ".github/workflows/managed-agents.yml"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply the agent, environment and vault (creates or updates them)"
+        type: boolean
+        default: false
+      apply_deployments:
+        description: "Also apply the deployment files (needs vault_ids filled in)"
+        type: boolean
+        default: false
+      set_mcp_token:
+        description: "Store the analyst-mcp bearer token in the vault"
+        type: boolean
+        default: false
+
+concurrency:
+  group: managed-agents
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MCP_URL: https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/analyst-mcp
+      CORE_FILES: agents/raine-analyst.md environments/analyst.yaml vaults/analyst.yaml
+      DEPLOYMENT_FILES: deployments/analyst-intraday.yaml deployments/analyst-swing.yaml
+    defaults:
+      run:
+        working-directory: managed-agents
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check API key
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::ANTHROPIC_API_KEY is not available (missing secret, or a fork PR); skipping."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install ant CLI
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo anthropics/anthropic-cli --json tagName -q .tagName)
+          gh release download "$tag" --repo anthropics/anthropic-cli --pattern "ant_*_linux_amd64.tar.gz" --dir /tmp/ant
+          sudo tar -xzf /tmp/ant/ant_*_linux_amd64.tar.gz -C /usr/local/bin ant
+          ant --version
+
+      - name: Plan
+        if: env.SKIP != '1'
+        run: |
+          files="$CORE_FILES"
+          if grep -q 'vlt_' $DEPLOYMENT_FILES; then files="$files $DEPLOYMENT_FILES"; fi
+          ant apply --dry-run -v $files
+
+      - name: Apply agent, environment and vault
+        if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.apply
+        run: ant apply --yes $CORE_FILES
+
+      - name: Apply deployments
+        if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.apply_deployments
+        run: |
+          if ! grep -q 'vlt_' $DEPLOYMENT_FILES; then
+            echo "::error::Fill in vault_ids in the deployment files first (the vlt_ ID from claude-lock.json)."
+            exit 1
+          fi
+          ant apply --yes $DEPLOYMENT_FILES
+
+      - name: Store analyst-mcp token in the vault
+        if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.set_mcp_token
+        env:
+          ANALYST_MCP_TOKEN: ${{ secrets.ANALYST_MCP_TOKEN }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: |
+          VAULT_ID=$(jq -r '.resources["./vaults/analyst.yaml"].id // empty' claude-lock.json 2>/dev/null || true)
+          if [ -z "$VAULT_ID" ]; then
+            echo "::error::No vault in claude-lock.json yet. Run with apply=true first and merge the lock-file PR."
+            exit 1
+          fi
+          token=$(bash ../scripts/ci/analyst-mcp-token.sh)
+          echo "::add-mask::$token"
+          VAULT_ID="$VAULT_ID" ANALYST_MCP_TOKEN="$token" python3 ../scripts/ci/set-analyst-vault-credential.py
+
+      # ant apply writes the IDs it created to claude-lock.json. Return the change
+      # as a pull request so main only changes through review.
+      - name: Open a pull request for claude-lock.json
+        if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && (inputs.apply || inputs.apply_deployments)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- claude-lock.json && ! git ls-files --others --exclude-standard | grep -q claude-lock.json; then
+            echo "claude-lock.json unchanged."
+            exit 0
+          fi
+          branch="chore/managed-agents-lock-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add claude-lock.json
+          git commit -m "chore(managed-agents): record resource IDs from ant apply"
+          git push origin "$branch"
+          gh api "repos/${GITHUB_REPOSITORY}/pulls" -f head="$branch" -f base=main \
+            -f title="chore(managed-agents): record resource IDs from ant apply" \
+            -f body="IDs written by \`ant apply\` in run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Merge so later runs update these resources instead of creating new ones." \
+            || echo "::warning::Could not open the pull request (Actions may not be allowed to create PRs). Branch $branch is pushed; open it by hand."
