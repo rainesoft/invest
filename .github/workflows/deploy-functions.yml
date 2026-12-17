@@ -51,6 +51,30 @@ jobs:
         with:
           version: 2.122.1
 
+      # telegram-webhook checks Telegram's secret header against
+      # TELEGRAM_WEBHOOK_SECRET. Use the GitHub secret if one is set;
+      # otherwise derive a stable one from WEBHOOK_SECRET (HMAC-SHA256 with a
+      # fixed label), so nobody has to create it. Later steps read it from
+      # GITHUB_ENV; it is masked in the log.
+      - name: Telegram webhook secret
+        if: github.event_name == 'push' || inputs.sync_secrets
+        env:
+          GITHUB_TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: |
+          if [ -n "$GITHUB_TELEGRAM_WEBHOOK_SECRET" ]; then
+            value="$GITHUB_TELEGRAM_WEBHOOK_SECRET"
+            echo "Using the TELEGRAM_WEBHOOK_SECRET GitHub secret."
+          elif [ -n "$WEBHOOK_SECRET" ]; then
+            value=$(python3 -c 'import hashlib, hmac, os; print(hmac.new(os.environ["WEBHOOK_SECRET"].encode(), b"raineinvest-telegram-webhook-v1", hashlib.sha256).hexdigest())')
+            echo "Derived TELEGRAM_WEBHOOK_SECRET from WEBHOOK_SECRET."
+          else
+            echo "Neither TELEGRAM_WEBHOOK_SECRET nor WEBHOOK_SECRET is set; telegram-webhook will refuse all requests."
+            exit 0
+          fi
+          echo "::add-mask::$value"
+          echo "TELEGRAM_WEBHOOK_SECRET=$value" >> "$GITHUB_ENV"
+
       - name: Sync function secrets
         if: github.event_name == 'push' || inputs.sync_secrets
         env:
@@ -64,7 +88,6 @@ jobs:
           ADMIN_SECRET_KEY: ${{ secrets.ADMIN_SECRET_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           META_API_TOKEN: ${{ secrets.META_API_TOKEN }}
           META_API_ACCOUNT_ID: ${{ secrets.META_API_ACCOUNT_ID }}
           PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
@@ -119,7 +142,6 @@ jobs:
         if: github.event_name == 'push' || inputs.sync_secrets
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
         run: |
           if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_WEBHOOK_SECRET" ]; then
             echo "TELEGRAM_BOT_TOKEN or TELEGRAM_WEBHOOK_SECRET not set; leaving the Telegram webhook as it is."
