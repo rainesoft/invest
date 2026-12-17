@@ -89,7 +89,7 @@ export default function AdminDepositsPage() {
           </div>
           <div>
             <h2 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-gray-400 tracking-tight m-0 mb-1">Pending Deposits</h2>
-            <p className="text-gray-400 text-sm font-medium m-0">Review and clear funds routed to the Master Broker.</p>
+            <p className="text-gray-400 text-sm font-medium m-0">Check each payment in Paystack first. Approving adds it to the customer&apos;s wallet. It does not move any money, so send it from Paystack to the broker yourself.</p>
           </div>
         </div>
 
