@@ -217,7 +217,8 @@ It never runs database migrations.
 `.github/workflows/deploy-web.yml` runs on every push to `main` that touches `apps/raineinvest/` or the
 workspace files, and by hand from **Actions → deploy-web → Run workflow**. It:
 
-1. Creates the Vercel project if it is missing (framework Next.js, root directory `apps/raineinvest`).
+1. Finds the Vercel project and sets framework Next.js and root directory `apps/raineinvest`. It stops if the
+   project is missing, unless the variable `VERCEL_CREATE_PROJECT=true` is set.
 2. Copies the environment variables into Vercel for production and preview (`scripts/ci/vercel-setup.sh`).
    The Supabase URL, anon key and legacy service_role key come straight from the Supabase Management API.
 3. Attaches `raineinvest.com` and `www.raineinvest.com`, and warns if a domain is not verified.
@@ -232,8 +233,7 @@ The Vercel project is not connected to Git: this workflow is how production is d
 - **App secrets:** `ADMIN_SECRET_KEY`, `PAYSTACK_SECRET_KEY`, and optionally `UNKEY_ROOT_KEY`.
 - **Variables:** `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`, `NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE`,
   `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`, `NEXT_PUBLIC_SITE_URL` (default `https://raineinvest.com`),
-  `VERCEL_SCOPE` (your Vercel team slug; leave unset for a personal account) and `VERCEL_PROJECT_NAME`
-  (default `raineinvest`).
+  `VERCEL_SCOPE` (Vercel team slug; default `rainesoft`) and `VERCEL_PROJECT_NAME` (default `invest`).
 
 The same rules apply as above: GitHub is the source of truth, and an empty value leaves the Vercel value alone.
 
