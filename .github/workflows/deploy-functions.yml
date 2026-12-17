@@ -2,7 +2,7 @@ name: deploy-supabase-functions
 
 # Syncs edge function secrets from GitHub into Supabase, then deploys every
 # function in supabase/functions to the shared Rainesoft project.
-# This workflow never runs database migrations.
+# Also keeps the invest_* Vault secrets in step. Never runs migrations.
 
 on:
   push:
@@ -13,6 +13,7 @@ on:
       - "deno.json"
       - "supabase/config.toml"
       - "scripts/ci/sync-function-secrets.sh"
+      - "scripts/ci/sync-vault-secrets.sh"
       - ".github/workflows/deploy-functions.yml"
   workflow_dispatch:
     inputs:
@@ -95,6 +96,17 @@ jobs:
             META_API_BASE_URL METAAPI_REGION \
             RESEARCH_SYMBOLS SWING_SYMBOLS \
             SCOUT_RISK_USD SCOUT_DRY_RUN WEEKEND_DEFENSE_DRY_RUN
+
+      # The database's cron jobs and triggers read these from Vault, so they
+      # must match the function secrets above: invest_cron_secret and
+      # invest_webhook_secret from GitHub, invest_service_role_key from the
+      # Supabase Management API.
+      - name: Sync Vault secrets
+        if: github.event_name == 'push' || inputs.sync_secrets
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: bash scripts/ci/sync-vault-secrets.sh "$SUPABASE_PROJECT_REF"
 
       - name: Deploy edge functions
         run: supabase functions deploy --project-ref "$SUPABASE_PROJECT_REF"

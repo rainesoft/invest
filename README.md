@@ -178,7 +178,10 @@ Rainesoft Technology Institute, which owns the `public` schema. Every RaineInves
 from **Actions → deploy-supabase-functions → Run workflow**. It:
 
 1. Copies function secrets from GitHub into Supabase (`supabase secrets set`).
-2. Deploys every function in `supabase/functions/` to `gllwpzoiiqajxqznwago`.
+2. Copies the database's own secrets into Vault (`scripts/ci/sync-vault-secrets.sh`):
+   `invest_cron_secret` from `CRON_SECRET`, `invest_webhook_secret` from `WEBHOOK_SECRET`, and
+   `invest_service_role_key` from the Supabase Management API (the legacy service_role key; no GitHub secret needed).
+3. Deploys every function in `supabase/functions/` to `gllwpzoiiqajxqznwago`.
 
 It never runs database migrations.
 
@@ -197,12 +200,39 @@ It never runs database migrations.
 - **GitHub is the source of truth.** Each run overwrites the matching Supabase secrets, so change values in GitHub,
   not in the Supabase dashboard.
 - **Empty means "leave alone".** A secret that isn't set in GitHub is skipped, and the Supabase value is kept.
-- **`CRON_SECRET` and `WEBHOOK_SECRET` must equal the Vault secrets** `invest_cron_secret` and
-  `invest_webhook_secret`, because pg_cron and the database webhooks send those. Read them once in the SQL editor:
-  `select name, decrypted_secret from vault.decrypted_secrets where name in ('invest_cron_secret', 'invest_webhook_secret');`
+- **Vault follows GitHub.** pg_cron and the database webhooks send `invest_cron_secret` and `invest_webhook_secret`,
+  which the functions compare with `CRON_SECRET` and `WEBHOOK_SECRET`. The workflow writes the GitHub values into
+  Vault, so they always match. Don't edit those Vault secrets by hand.
 - **`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`** are provided to functions by Supabase and can't be set.
 - **New secrets:** when a function starts reading a new secret, add it to the workflow's env block and the
   script's name list.
+
+---
+
+## 🌐 Web App Deploys (GitHub Actions → Vercel)
+
+`.github/workflows/deploy-web.yml` runs on every push to `main` that touches `apps/raineinvest/` or the
+workspace files, and by hand from **Actions → deploy-web → Run workflow**. It:
+
+1. Creates the Vercel project if it is missing (framework Next.js, root directory `apps/raineinvest`).
+2. Copies the environment variables into Vercel for production and preview (`scripts/ci/vercel-setup.sh`).
+   The Supabase URL, anon key and legacy service_role key come straight from the Supabase Management API.
+3. Attaches `raineinvest.com` and `www.raineinvest.com`, and warns if a domain is not verified.
+4. Deploys to production with the Vercel CLI. Vercel builds the app.
+
+The Vercel project is not connected to Git: this workflow is how production is deployed.
+
+**Setup** (GitHub → Settings → Secrets and variables → Actions):
+
+- **Required secrets:** `VERCEL_TOKEN` (vercel.com → Account Settings → Tokens; give it an expiry date) and
+  `SUPABASE_ACCESS_TOKEN`.
+- **App secrets:** `ADMIN_SECRET_KEY`, `PAYSTACK_SECRET_KEY`, and optionally `UNKEY_ROOT_KEY`.
+- **Variables:** `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`, `NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE`,
+  `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`, `NEXT_PUBLIC_SITE_URL` (default `https://raineinvest.com`),
+  `VERCEL_SCOPE` (your Vercel team slug; leave unset for a personal account) and `VERCEL_PROJECT_NAME`
+  (default `raineinvest`).
+
+The same rules apply as above: GitHub is the source of truth, and an empty value leaves the Vercel value alone.
 
 ---
 
