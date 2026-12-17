@@ -1,6 +1,7 @@
 'use server';
 
 import { createClient } from '@supabase/supabase-js';
+import { isAdminSession } from '@lib/require-admin';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -8,6 +9,8 @@ const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
 
 export async function fetchLiveTrades() {
+  if (!(await isAdminSession())) return [];
+
   const { data, error } = await supabase
     .from('user_trades')
     .select(`
@@ -27,6 +30,8 @@ export async function fetchLiveTrades() {
 }
 
 export async function fetchMacroSentiment() {
+  if (!(await isAdminSession())) return [];
+
   const { data, error } = await supabase
     .from('market_context')
     .select('symbol, macro_bias, narrative, created_at')
@@ -41,6 +46,8 @@ export async function fetchMacroSentiment() {
 }
 
 export async function fetchSystemHealth() {
+  if (!(await isAdminSession())) return null;
+
   const { data, error } = await supabase
     .from('user_risk_settings')
     .select('portfolio_capital, high_water_mark_equity, daily_starting_equity')
