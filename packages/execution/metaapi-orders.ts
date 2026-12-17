@@ -260,3 +260,33 @@ export async function closePosition(cfg: MetaApiConfig, positionId: string): Pro
     return { ok: false, error: e.message };
   }
 }
+
+/**
+ * Modify a position's stop loss and take profit. MetaApi replaces both on every
+ * POSITION_MODIFY, so a payload without takeProfit deletes the broker TP.
+ * This refuses to send unless both values are finite positive numbers.
+ */
+export async function modifyPosition(
+  cfg: MetaApiConfig,
+  positionId: string,
+  stopLoss: number,
+  takeProfit: number,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!Number.isFinite(stopLoss) || stopLoss <= 0 || !Number.isFinite(takeProfit) || takeProfit <= 0) {
+    return { ok: false, error: `Refusing POSITION_MODIFY without a valid stopLoss and takeProfit (sl=${stopLoss}, tp=${takeProfit})` };
+  }
+  try {
+    const { error } = await sendTrade(cfg, { actionType: "POSITION_MODIFY", positionId, stopLoss, takeProfit });
+    return error ? { ok: false, error } : { ok: true };
+  } catch (e: any) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/** Fetch one open position, or null when the broker no longer has it. */
+export async function getPosition(cfg: MetaApiConfig, positionId: string): Promise<any | null> {
+  const res = await request(cfg, `/positions/${positionId}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`MetaApi position lookup failed (HTTP ${res.status})`);
+  return await res.json();
+}

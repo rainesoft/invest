@@ -1791,35 +1791,35 @@ export function computeLiquiditySweepScore(
   if (liquidity_sweep_bearish) {
     // Price wicked above bearish fractal resistance, then closed back below.
     // Bearish fractals = prior swing highs = pools of resting buy stops.
-    // Clearing them indicates a short squeeze has been exhausted.
-    const htfAligned = trend === "BULLISH";
+    // Buy stops were taken and price was rejected: this is a BEARISH reversal signal.
+    const htfAligned = trend === "BEARISH";
     return {
       pattern: "BSL_SWEEP",
       htfAligned,
       directive:
         `[LIQUIDITY SWEEP DETECTED: BSL_SWEEP]\n` +
-        `Price wicked above a prior swing high (bearish fractal resistance), triggering a short squeeze cascade, then closed back below the level.\n` +
-        `Interpretation: Weak short positions have been cleared. Institutional buyers absorbing the liquidity.\n` +
+        `Price wicked above a prior swing high (bearish fractal resistance), ran the resting buy stops, then closed back below the level.\n` +
+        `Interpretation: Buy-side liquidity was taken and price was rejected. Institutional sellers absorbed the breakout buying.\n` +
         `Directive: ${htfAligned
-          ? "HTF trend is BULLISH — this sweep CONFIRMS the macro direction. Treat any retest of the swept level as a HIGH-CONVICTION LONG entry."
-          : "HTF trend is not bullish — proceed with caution. The sweep is valid but requires additional confluence before entering LONG."}`,
+          ? "HTF trend is BEARISH — this sweep CONFIRMS the macro direction. A retest of the swept level from below is a high-conviction SHORT location."
+          : "HTF trend is not bearish — proceed with caution. The sweep is valid but needs additional confluence before entering SHORT."}`,
     };
   }
 
   if (liquidity_sweep_bullish) {
     // Price wicked below a bullish fractal (prior swing low = resting sell stops),
-    // then closed back above. Weak longs have been stopped out.
-    const htfAligned = trend === "BEARISH";
+    // then closed back above. Sell stops were taken and price was rejected: BULLISH reversal signal.
+    const htfAligned = trend === "BULLISH";
     return {
       pattern: "SSL_SWEEP",
       htfAligned,
       directive:
         `[LIQUIDITY SWEEP DETECTED: SSL_SWEEP]\n` +
-        `Price wicked below a prior swing low (bullish fractal support), triggering a long squeeze, then closed back above the level.\n` +
-        `Interpretation: Weak long positions have been stopped out. Institutions absorbing the sell-side liquidity.\n` +
+        `Price wicked below a prior swing low (bullish fractal support), ran the resting sell stops, then closed back above the level.\n` +
+        `Interpretation: Sell-side liquidity was taken and price was rejected. Institutional buyers absorbed the breakdown selling.\n` +
         `Directive: ${htfAligned
-          ? "HTF trend is BEARISH — this sweep CONFIRMS the macro direction. Treat any retest of the swept level as a HIGH-CONVICTION SHORT entry."
-          : "HTF trend is not bearish — proceed with caution. The sweep is valid but requires additional confluence before entering SHORT."}`,
+          ? "HTF trend is BULLISH — this sweep CONFIRMS the macro direction. A retest of the swept level from above is a high-conviction LONG location."
+          : "HTF trend is not bullish — proceed with caution. The sweep is valid but needs additional confluence before entering LONG."}`,
     };
   }
 
