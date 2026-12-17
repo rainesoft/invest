@@ -31,21 +31,6 @@ export default function OnboardingPage() {
       if (data && data.telegram_chat_id) {
         clearInterval(interval);
         
-        // Ensure wallet exists before proceeding
-        const { data: wallet } = await supabase
-          .from('wallets')
-          .select('id')
-          .eq('user_id', userId)
-          .single();
-  
-        if (!wallet) {
-           await supabase.from('wallets').insert({
-              user_id: userId,
-              ledger_balance: 0,
-              escrow_balance: 0
-           });
-        }
-
         router.push('/dashboard');
         router.refresh();
       }
