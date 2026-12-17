@@ -340,6 +340,10 @@ s3_secret_key = "env(S3_SECRET_KEY)"
 [functions.agent-news]
 verify_jwt = false
 
+# Called by Anthropic (Claude Managed Agents) with its own bearer token, not a Supabase JWT.
+[functions.analyst-mcp]
+verify_jwt = false
+
 [functions.agent-day]
 verify_jwt = false
 

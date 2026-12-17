@@ -3,7 +3,8 @@ import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2"
 import { fetchPaperBars, Bar, placePaperOrder, makeClientOrderId } from "../../../packages/execution/index.ts";
 import { sma, rsi, detectRegime } from "../../../packages/strategy/index.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
-import { isMarketOpen, isCrypto, isUsEquity, isAsianOrPacificAsset } from "../../../packages/core/market.ts";
+import { isMarketOpen, isCrypto } from "../../../packages/core/market.ts";
+import { correlationGroup, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
@@ -702,55 +703,26 @@ serve(async (req) => {
           const chunk = symbols.slice(i, i + chunkSize);
           await Promise.all(chunk.map(async (symbol: string) => {
           try {
-            if (!isManual && !isMarketOpen(symbol)) {
-              console.log(`[Market Hours] Skipping ${symbol}: Market is closed.`);
-              sendEvent({ type: 'progress', message: `[Market Hours] Skipping ${symbol}: Market is closed.` });
+            // --- PRE-AI GATES (shared with agent-swing): time/session, exposure, macro blackout ---
+            const gate = await runPreAiGates({ profile: "intraday", symbol, isManual, supabase, events: allEvents });
+            if (gate) {
+              console.log(`[${symbol}] [${gate.layer}] ${gate.reason}`);
+              sendEvent({ type: 'progress', message: gate.progress ?? `[${symbol}] ${gate.reason}` });
+              if (gate.auditAction) {
+                await insertAuditLog(supabase, {
+                  actor_type: "SYSTEM",
+                  action: gate.auditAction,
+                  entity_type: "research",
+                  payload_json: { symbol, reason: gate.reason },
+                });
+              }
+              rejections.push({ symbol, reason: gate.reason, layer: gate.layer });
               return;
             }
-
-            // --- ACTIVE POSITION EXPOSURE & STACKING GUARD (Preventing Code:10019 Margin Exhaustion) ---
-            if (!isManual) {
-              const { data: activeTrades } = await supabase
-                .from("user_trades")
-                .select("id, status, trade_type")
-                .eq("symbol", symbol)
-                .in("status", ["OPEN", "PENDING", "VPS_PENDING", "VPS_PROCESSING"]);
-
-              if (activeTrades && activeTrades.length > 0) {
-                console.log(`[Exposure Guard] Skipping ${symbol}: Active position already open (${activeTrades.length} legs).`);
-                sendEvent({ type: 'progress', message: `[Exposure Guard] Skipping ${symbol}: Active position already open.` });
-                return;
-              }
-            }
-
-            // --- PRE-AI CORRELATED ASSET EXPOSURE & HIVE-MIND ALIGNMENT ---
-            const correlationGroups: string[][] = [
-              ["XAUUSD", "XAGUSD"],
-              ["US30", "NAS100", "SPX500", "GER30", "JP225"],
-              ["EURUSD", "GBPUSD"],
-              ["UKOIL", "USOIL"],
-              ["AAPL", "TSLA", "NVDA", "AMZN", "MSFT", "META", "GOOGL"],
-            ];
-            const group = correlationGroups.find(g => g.includes(symbol));
-            let openCorrelatedTrades: { side: string; symbol: string }[] = [];
-            if (group && !isManual) {
-              const peers = group.filter(s => s !== symbol);
-              const { data: peerTrades } = await supabase
-                .from("user_trades")
-                .select("side, symbol")
-                .in("symbol", peers)
-                .in("status", ["OPEN", "PENDING", "VPS_PENDING", "VPS_PROCESSING"]);
-              if (peerTrades && peerTrades.length > 0) {
-                openCorrelatedTrades = peerTrades;
-                // Pre-AI Correlated Asset Exposure Gate (Index / Commodity Stacking Shield)
-                const openSyms = peerTrades.map((t: any) => `${t.symbol} (${t.side})`).join(", ");
-                const rejectReason = `Skipped: Correlated Asset Shield Active. Active position(s) open in correlated peer: ${openSyms}. Pre-AI gate blocked correlated risk stacking.`;
-                console.log(`[${symbol}] [Correlation Shield] ${rejectReason}`);
-                sendEvent({ type: 'progress', message: `[${symbol}] ${rejectReason}` });
-                rejections.push({ symbol, reason: rejectReason, layer: "Correlation Shield" });
-                return;
-              }
-            }
+            const group = correlationGroup(symbol);
+            // The exposure gate rejects whenever a correlated peer is live, so nothing reaches the
+            // post-AI correlation check with open peers; kept empty until that check is removed.
+            const openCorrelatedTrades: { side: string; symbol: string }[] = [];
 
             // --- HIVE-MIND MACRO SWING DIRECTIVE ---
             let macroSwingDirective: string | null = null;
@@ -774,47 +746,12 @@ serve(async (req) => {
               console.warn(`[Hive Mind] Failed to fetch 1D swing context: ${e.message}`);
             }
 
-            // --- SESSION-AWARE LIQUIDITY GATE FOR EQUITY INDICES ---
-            const equityIndices = ["US30", "NAS100", "SPX500", "GER30"];
-            if (!isManual && equityIndices.includes(symbol)) {
-              const currentUtcHour = new Date().getUTCHours();
-              // Indices experience low volume and spread widening during Asian session (22:00 to 06:00 UTC)
-              if (currentUtcHour >= 22 || currentUtcHour < 6) {
-                console.log(`[Session Gate] Skipping ${symbol}: Outside active index liquidity hours (06:00-22:00 UTC, current: ${currentUtcHour}:00 UTC).`);
-                sendEvent({ type: 'progress', message: `[Session Gate] Skipping ${symbol}: Off-hours low liquidity.` });
-                return;
-              }
-            }
             await insertAuditLog(supabase, {
               actor_type: "SYSTEM",
               action: "RESEARCH_RUN",
               entity_type: "research",
               payload_json: { symbol, timeframe, agent: "agent-day", model_id: modelId, model_version: modelVersion },
             });
-
-            // --- LAYER 0: MACRO BLACKOUT WINDOW ---
-            if (["XAUUSD", "XAGUSD", "BTCUSD"].includes(symbol) && allEvents) {
-              const nowMs = Date.now();
-              const thirtyMins = 30 * 60 * 1000;
-              const blackoutEvents = allEvents.filter((e: any) => {
-                 if (e.impact !== "High" || e.country !== "USD") return false;
-                 const eventTime = new Date(e.date).getTime();
-                 const timeDiff = Math.abs(eventTime - nowMs);
-                 return timeDiff <= thirtyMins;
-              });
-
-              if (blackoutEvents.length > 0) {
-                 const evNames = blackoutEvents.map((e: any) => e.title).join(", ");
-                 console.log(`[Layer 0] Macro Blackout Window Active: Halting ${symbol} due to ${evNames}`);
-                 sendEvent({ type: 'progress', message: `[Layer 0] Macro Blackout Window Active: Halting ${symbol} due to High-Impact USD event within ±30m.` });
-                 rejections.push({
-                   symbol,
-                   reason: `Macro Blackout Window: Halting origination due to High-Impact USD event within ±30m (${evNames})`,
-                   layer: "Layer 0"
-                 });
-                 return; // Halt this execution completely for this symbol
-              }
-            }
 
             let bars: Bar[];
             let source: string;
@@ -1062,85 +999,6 @@ serve(async (req) => {
               sendEvent({ type: 'progress', message: `[Pre-AI Guard] Cached skip for ${symbol}: Isolated this candle.` });
               rejections.push({ symbol, reason: 'Cached isolation skip (already checked this candle)', layer: 'Pre-AI Guard' });
               return;
-            }
-
-            // --- PRE-AI WEEKEND CRYPTO INTRADAY LIQUIDITY GATE ---
-            // Intraday 30m crypto trading on weekends suffers from fiat settlement closures (Fedwire/CHIPS/SEPA),
-            // evaporated book depth (60-80%), widened broker spreads, and high retail fakeout rates.
-            if (!isManual && isCrypto(symbol)) {
-              const now = new Date();
-              const day = now.getUTCDay(); // 0 = Sun, 5 = Fri, 6 = Sat
-              const hour = now.getUTCHours();
-              const isWeekendWindow = (day === 5 && hour >= 21) || (day === 6) || (day === 0 && hour < 18);
-              if (isWeekendWindow) {
-                const rejectReason = `Skipped: Weekend Crypto Liquidity Gate (Friday 21:00 UTC to Sunday 18:00 UTC). Intraday 30m crypto setups are blocked on weekends due to low liquidity, retail chop, and widened market-maker spreads.`;
-                console.log(`[${symbol}] [Weekend Crypto Gate] ${rejectReason}`);
-                sendEvent({ type: 'progress', message: `[${symbol}] Weekend crypto liquidity drought. Skipped LLM.` });
-                await insertAuditLog(supabase, {
-                  actor_type: "SYSTEM",
-                  action: "REJECTED_BY_WEEKEND_CRYPTO_GATE",
-                  entity_type: "research",
-                  payload_json: { symbol, reason: rejectReason },
-                });
-                rejections.push({ symbol, reason: rejectReason, layer: "Weekend Crypto Gate" });
-                return;
-              }
-            }
-
-            // --- LATE-SESSION INTRADAY LIQUIDITY & ROLLOVER PROXIMITY CUTOFF ---
-            // Intraday 30m positions entered after 18:30 UTC face widening spreads and dropping market depth ahead of 21:00 UTC rollover.
-            // 24/7 Crypto (BTCUSD, ETHUSD) and US Equities during market open are exempt.
-            if (!isManual && !isCrypto(symbol) && !isUsEquity(symbol)) {
-              const now = new Date();
-              const utcHours = now.getUTCHours();
-              const utcMinutes = now.getUTCMinutes();
-              const totalUtcMins = utcHours * 60 + utcMinutes;
-              // 18:30 UTC (1110 mins) to 22:00 UTC (1320 mins)
-              if (totalUtcMins >= 1110 && totalUtcMins <= 1320) {
-                const rejectReason = `Skipped: Late-Session Liquidity Cutoff (18:30-22:00 UTC). Interbank depth-of-book thins ahead of daily settlement rollover. Intraday 30m entries halted to protect expectancy.`;
-                console.log(`[${symbol}] [Session Cutoff] ${rejectReason}`);
-                sendEvent({ type: 'progress', message: `[${symbol}] ${rejectReason}` });
-                rejections.push({ symbol, reason: rejectReason, layer: "Session Cutoff" });
-                return;
-              }
-            }
-
-            // --- PRE-AI ASIAN SESSION LOW-LIQUIDITY CUTOFF FOR NON-ASIAN FX ---
-            // European and US pairs (EURUSD, GBPUSD, USDCAD, USDCHF, etc.) have low liquidity and wide spreads during Asian hours (22:00-06:00 UTC).
-            // Bypassing them pre-AI eliminates ~80% of unnecessary LLM evaluations and prevents Asian chop traps.
-            // Asian/Pacific pairs (USDJPY, GBPJPY, EURJPY, AUDUSD, NZDUSD, JP225) and 24/7 Crypto remain active.
-            if (!isManual && !isAsianOrPacificAsset(symbol)) {
-              const now = new Date();
-              const utcHours = now.getUTCHours();
-              if (utcHours >= 22 || utcHours < 6) {
-                const rejectReason = `Skipped: Asian Session Kill Zone (${utcHours}:00 UTC). Non-Asian FX pairs lack institutional liquidity during Tokyo hours. Pre-AI filter skipped LLM evaluation.`;
-                console.log(`[${symbol}] [Asian Session Gate] ${rejectReason}`);
-                sendEvent({ type: 'progress', message: `[${symbol}] Asian session low-liquidity window. Skipped LLM.` });
-                await insertAuditLog(supabase, {
-                  actor_type: "SYSTEM",
-                  action: "REJECTED_BY_SESSION_GATE",
-                  entity_type: "research",
-                  payload_json: { symbol, reason: rejectReason },
-                });
-                rejections.push({ symbol, reason: rejectReason, layer: "Session Gate" });
-                return;
-              }
-            }
-
-            // --- COMMODITY DAILY ROLLOVER BLACKOUT GUARD ---
-            if (["UKOIL", "USOIL"].includes(symbol)) {
-              const now = new Date();
-              const utcHours = now.getUTCHours();
-              const utcMinutes = now.getUTCMinutes();
-              const totalUtcMins = utcHours * 60 + utcMinutes;
-              // 21:00 UTC (1260 mins) to 22:15 UTC (1335 mins)
-              if (totalUtcMins >= 1260 && totalUtcMins <= 1335) {
-                const rejectReason = `Skipped: Commodity daily rollover maintenance window (21:00-22:15 UTC). Broker returns Error 10018 (Market Closed).`;
-                console.log(`[${symbol}] [Rollover Guard] ${rejectReason}`);
-                sendEvent({ type: 'progress', message: `[${symbol}] ${rejectReason}` });
-                rejections.push({ symbol, reason: rejectReason, layer: "Session Filter" });
-                return;
-              }
             }
 
             sendEvent({ type: 'progress', message: `[Pre-AI Guard] Validating global signal constraints for ${symbol}...` });
