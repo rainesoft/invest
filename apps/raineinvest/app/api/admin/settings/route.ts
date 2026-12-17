@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/dist/server/web/spec-extension/response';
+import { NextResponse } from 'next/server';
 import { supabaseServer } from '@lib/supabase-server';
 
 export async function GET(request: Request) {

@@ -70,7 +70,8 @@ export default function CheckoutButton({
     if (!exchangeRate) return; // Prevent checkout until rate loads
     setLoading(true);
 
-    if (coupon.trim().toUpperCase() === 'MYTRADEBUDDY') {
+    // Any entered code is checked by the server; the real code is never shipped to the browser.
+    if (coupon.trim()) {
       try {
         const res = await fetch('/api/coupon', {
           method: 'POST',
@@ -97,7 +98,6 @@ export default function CheckoutButton({
       }
     }
 
-    console.log("PAYSTACK CONFIG DEBUG:", config);
     if (!config.publicKey) {
       alert("Missing Paystack Public Key! Did you restart the server?");
       setLoading(false);

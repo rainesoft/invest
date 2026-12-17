@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabase } from '@lib/supabase';
+import { requireAdmin } from '@lib/require-admin';
+import { supabaseServer } from '@lib/supabase-server';
 
-export async function POST(_req: NextRequest, props: { params: Promise<{ id: string }> }) {
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function POST(req: NextRequest, props: { params: Promise<{ id: string }> }) {
+  // Admin only: these change trade and signal state.
+  const { response } = await requireAdmin(req);
+  if (response) return response;
   const params = await props.params;
+  if (!UUID.test(params.id)) return NextResponse.json({ ok: false, error: 'invalid id' }, { status: 400 });
+  const supabase = await supabaseServer();
   const client = supabase;
   const { error } = await client
     .from('profit_take_requests')
