@@ -1,6 +1,6 @@
 name: deploy-web
 
-# Creates the RaineInvest Vercel project if it is missing, copies its
+# Checks the RaineInvest Vercel project (team rainesoft, project invest), copies its
 # environment variables from GitHub (Supabase keys straight from the Supabase
 # Management API), attaches the domains, and deploys apps/raineinvest to
 # production. Vercel builds the app; it is not connected to Git, so this
@@ -36,8 +36,9 @@ jobs:
     timeout-minutes: 30
     env:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-      VERCEL_SCOPE: ${{ vars.VERCEL_SCOPE }}
-      VERCEL_PROJECT_NAME: ${{ vars.VERCEL_PROJECT_NAME || 'raineinvest' }}
+      VERCEL_SCOPE: ${{ vars.VERCEL_SCOPE || 'rainesoft' }}
+      VERCEL_PROJECT_NAME: ${{ vars.VERCEL_PROJECT_NAME || 'invest' }}
+      VERCEL_CREATE_PROJECT: ${{ vars.VERCEL_CREATE_PROJECT || 'false' }}
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || 'gllwpzoiiqajxqznwago' }}
     steps:
