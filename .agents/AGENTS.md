@@ -128,8 +128,8 @@ Examples of correct consolidation:
 
 - Position management (break-even, trailing stops) → `agent-trade` (action:
   MANAGE_POSITIONS)
-- Signal sleep mode check → `agent-scalper` (inline guard before AI call)
-- Weekend defense → `agent-kill-switch` (action: WEEKEND_DEFENSE)
+- Signal sleep mode check → `agent-day` (inline guard before AI call)
+- Weekend defense → `agent-trade` (action: WEEKEND_DEFENSE)
 
 ### Scratch Scripts & Ad-Hoc Files
 
