@@ -301,8 +301,6 @@ export default function WalletPage() {
                 style={{ width: '100%', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', padding: '12px 16px', color: '#fff', fontSize: '15px', outline: 'none' }}
               >
                 <option value="USD">USD - US Dollar</option>
-                <option value="NGN">NGN - Nigerian Naira</option>
-                <option value="GHS">GHS - Ghanaian Cedi</option>
               </select>
             </div>
             <div>

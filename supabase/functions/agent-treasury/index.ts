@@ -60,76 +60,38 @@ serve(async (req) => {
         return new Response(JSON.stringify({ error: "Missing deposit_id" }), { status: 400 });
       }
 
-      // 1. Fetch deposit request
-      const { data: request, error: reqError } = await supabase
-        .from("deposit_requests")
-        .select("*")
-        .eq("id", depositId)
-        .single();
+      // 1. Clear the deposit. The database does it in one transaction: wallet
+      //    balance, principal, ledger and deposit status.
+      const { data: cleared, error: clearError } = await supabase.rpc("clear_deposit", { p_deposit_id: depositId });
 
-      if (reqError || !request) {
-        return new Response(JSON.stringify({ error: "Deposit request not found" }), { status: 404 });
-      }
-
-      if (request.status !== "PENDING_CLEARANCE") {
+      if (clearError) {
+        console.error(`[Agent Treasury] Could not clear deposit ${depositId}: ${clearError.message}`);
+        // P0002: no such deposit. P0001: clear_deposit refused it and the message says why.
+        const status = clearError.code === "P0002" ? 404 : clearError.code === "P0001" ? 400 : 500;
         return new Response(
-          JSON.stringify({ error: `Deposit is in status: ${request.status}. Only PENDING_CLEARANCE can be cleared.` }),
-          { status: 400 }
+          JSON.stringify({ error: status === 500 ? "Failed to clear deposit" : clearError.message }),
+          { status, headers: { "Content-Type": "application/json" } }
         );
       }
 
-      // 2. Fetch user wallet
-      const { data: wallet, error: walletError } = await supabase
-        .from("wallets")
-        .select("*")
-        .eq("id", request.wallet_id)
-        .single();
+      const amount = Number(cleared.amount);
 
-      if (walletError || !wallet) {
-        return new Response(JSON.stringify({ error: "Wallet not found" }), { status: 404 });
-      }
-
-      const amount = Number(request.amount);
-
-      // 3. Mark deposit as CLEARED
-      const { error: updateReqError } = await supabase
-        .from("deposit_requests")
-        .update({ status: "CLEARED", updated_at: new Date().toISOString() })
-        .eq("id", depositId);
-
-      if (updateReqError) {
-        throw new Error(`Failed to update deposit status: ${updateReqError.message}`);
-      }
-
-      // 4. Update wallet balance
-      const { error: updateWalletError } = await supabase
-        .from("wallets")
-        .update({
-          balance: Number(wallet.balance || 0) + amount,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", request.wallet_id);
-
-      if (updateWalletError) {
-        throw new Error(`Failed to update wallet balance: ${updateWalletError.message}`);
-      }
-
-      // 5. Execute Internal PAMM Broker Transfer
+      // 2. Execute Internal PAMM Broker Transfer
       const transferId = `EXN-TRF-${Math.floor(Math.random() * 1000000)}`;
       await insertAuditLog(supabase, {
         action: "EXNESS_INTERNAL_TRANSFER_EXECUTED",
         actor_type: "SYSTEM",
         entity_type: "users",
-        entity_id: request.user_id,
+        entity_id: cleared.user_id,
         payload_json: {
           amount,
-          reference: request.reference_code,
+          reference: cleared.reference_code,
           broker_transfer_id: transferId,
           status: "SUCCESS",
         },
       });
 
-      // 6. Record Admin Deposit Clearance in Audit Log
+      // 3. Record Admin Deposit Clearance in Audit Log
       await insertAuditLog(supabase, {
         action: "MANUAL_DEPOSIT_CLEARANCE",
         actor_type: "ADMIN",
