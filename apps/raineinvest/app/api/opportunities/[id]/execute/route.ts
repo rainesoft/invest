@@ -1,17 +1,16 @@
-import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdmin } from '@lib/require-admin';
 
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-  const client = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
 
   try {
-    // 1. Fetch the user (Mock Auth for Dashboard)
-    // In production, this would use supabase.auth.getUser() from the session token
-    const userId = "912d249b-9be8-4691-a11b-5b00f386a804";
+    // 1. Only admins can place trades; the trade runs for the signed-in admin
+    const { user, response: denied } = await requireAdmin(req);
+    if (denied) return denied;
 
     // 2. Delegate execution to the Exness Executor Edge Function
     // This allows us to reuse all the complex MetaApi routing, tier validation, 
@@ -26,7 +25,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       },
       body: JSON.stringify({
         action: 'MANUAL_EXECUTION',
-        user_id: userId,
+        user_id: user.id,
         opportunity_id: params.id
       })
     });
