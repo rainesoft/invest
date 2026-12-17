@@ -4,7 +4,8 @@ import { requireAdmin } from '@lib/require-admin';
 import { insertAuditLog } from '@core/audit';
 
 /** Close a withdrawal: mark it as paid, or cancel it and refund the customer. */
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const { user, response } = await requireAdmin(req);
   if (response) return response;
 

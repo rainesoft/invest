@@ -77,7 +77,7 @@ function TrendBadge({ tier, structure, strategy }: { tier: string | null, struct
 }
 
 export default async function LandingPage() {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { data: { user } } = await supabase.auth.getUser();
   const isLoggedIn = !!user;
 

@@ -19,7 +19,7 @@ async function lookupAdmin(authHeader: string | null): Promise<AdminLookup> {
 
   const { data: { user }, error: authError } = authHeader
     ? await serviceClient.auth.getUser(authHeader.replace(/^Bearer\s+/i, ''))
-    : await supabaseServer().auth.getUser();
+    : await (await supabaseServer()).auth.getUser();
 
   if (authError || !user) return { status: 401, error: 'Unauthorized' };
 
