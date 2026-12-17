@@ -318,10 +318,12 @@ serve(async (req) => {
           .eq("id", trade.id);
 
         // --- DRAWDOWN BREAKER: UPDATE PORTFOLIO CAPITAL & HWM ---
+        // Only the master account: the database keeps customer capital equal to their wallet balance.
         const { data: userRisk } = await supabase
           .from("user_risk_settings")
           .select("portfolio_capital, high_water_mark_equity")
           .eq("user_id", trade.user_id)
+          .eq("is_master_account", true)
           .maybeSingle();
           
         if (userRisk) {

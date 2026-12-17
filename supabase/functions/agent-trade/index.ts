@@ -4,6 +4,7 @@ import {
   closePosition,
   fetchBrokerSymbols,
   isVpsActive,
+  newTradeStatus,
   parseExecutionProvider,
   placeOrder,
   type MetaApiConfig,
@@ -2881,7 +2882,7 @@ for (const [orderId, trade] of orderMap) {
           volume,
           risk_amount: riskAmount,
           is_recovery_mode: isRecoveryMode,
-          // MetaApi sends real orders, so it needs live execution switched on even for manual trades.
+          // Real orders need live execution switched on, even for manual trades.
           is_live: Boolean(user.is_live_execution_enabled && (user.auto_trade_enabled || isManual)),
           sync_trailing_stops: Boolean(user.sync_trailing_stops),
         });
@@ -2889,9 +2890,9 @@ for (const [orderId, trade] of orderMap) {
     }
 
     if (totalMasterVolume <= 0) {
-      if (isManual && users && users.length > 0) {
-        // Operator manual execution guarantee: assign minimum volume step to master user
-        const targetUser = users[0];
+      // Operator manual execution guarantee: assign minimum volume step to the operator who asked
+      const targetUser = isManual ? users.find((u: any) => u.user_id === payload.user_id) : undefined;
+      if (targetUser) {
         const manualVol = minVolumes[signal.symbol] || 0.01;
         const ptsAtRisk = Math.abs((defaultEntryPrice || 0) - (stopLoss || 0));
         let manualPointValueUsd = contractSizes[signal.symbol] || 100000;
@@ -2970,7 +2971,7 @@ for (const [orderId, trade] of orderMap) {
         side: signal.side,
         volume,
         risk_amount: riskUsd,
-        status: !viaMetaApi ? "VPS_PENDING" : sendNow ? "PROCESSING" : "PAPER_OPEN",
+        status: newTradeStatus(EXECUTION_PROVIDER, alloc.is_live),
         trade_type: tradeType,
       });
       if (error) {
@@ -3030,11 +3031,12 @@ for (const [orderId, trade] of orderMap) {
     const accepted = metaApiOrders.length > 0 ? await sendToMetaApi(supabase, metaApiOrders) : [];
     const filled = accepted.filter(Boolean).length;
     const allFailed = metaApiOrders.length > 0 && filled === 0;
-    const note = !viaMetaApi
+    const anyLive = userAllocations.some((a: any) => a.is_live);
+    const note = !anyLive
+      ? "Paper trades only: no account has live execution enabled."
+      : !viaMetaApi
       ? "Trade allocations generated and queued for VPS execution. Waiting for MT5 EA pickup..."
-      : metaApiOrders.length === 0
-        ? "Paper trades only: no account has live execution enabled."
-        : `MetaApi: ${filled} of ${metaApiOrders.length} order(s) accepted by the broker.`;
+      : `MetaApi: ${filled} of ${metaApiOrders.length} order(s) accepted by the broker.`;
 
     const summaryAddition = probNote ? `\n\n[Execution Desk] ${probNote}` : "";
     await supabase.from("trade_opportunities").update({
@@ -3043,7 +3045,7 @@ for (const [orderId, trade] of orderMap) {
       ...(allFailed ? { ai_risks: note, closed_at: new Date().toISOString() } : {}),
     }).eq("id", signal.id);
 
-    return new Response(JSON.stringify({ success: !allFailed, message: viaMetaApi ? note : "Queued for VPS" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ success: !allFailed, message: viaMetaApi || !anyLive ? note : "Queued for VPS" }), { status: 200, headers: { "Content-Type": "application/json" } });
   } catch (error: any) {
     return new Response(`Error: ${error.message}`, { status: 500 });
   }
