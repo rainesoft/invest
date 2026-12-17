@@ -44,8 +44,11 @@ export interface LlmProvider {
 
 /** Thrown when the model declines a request. */
 export class LlmRefusalError extends Error {
-  constructor(provider: string) {
-    super(`${provider} declined this request (refusal)`);
+  /** Provider-reported refusal category when available (e.g. Claude's stop_details.category). */
+  category: string | null;
+  constructor(provider: string, category: string | null = null) {
+    super(`${provider} declined this request (refusal${category ? `: ${category}` : ""})`);
     this.name = "LlmRefusalError";
+    this.category = category;
   }
 }
