@@ -5,7 +5,7 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
  * ║                      AGENT TREASURY & SOLVENCY DESK                      ║
- * ║  Unified hub for Solvency Snapshots, Broker Equity Sync, PAMM Transfers  ║
+ * ║  Unified hub for Solvency Snapshots, Broker Equity Sync                  ║
  * ║  and Deposit Clearance Operations.                                       ║
  * ╚══════════════════════════════════════════════════════════════════════════╝
  */
@@ -76,22 +76,7 @@ serve(async (req) => {
 
       const amount = Number(cleared.amount);
 
-      // 2. Execute Internal PAMM Broker Transfer
-      const transferId = `EXN-TRF-${Math.floor(Math.random() * 1000000)}`;
-      await insertAuditLog(supabase, {
-        action: "EXNESS_INTERNAL_TRANSFER_EXECUTED",
-        actor_type: "SYSTEM",
-        entity_type: "users",
-        entity_id: cleared.user_id,
-        payload_json: {
-          amount,
-          reference: cleared.reference_code,
-          broker_transfer_id: transferId,
-          status: "SUCCESS",
-        },
-      });
-
-      // 3. Record Admin Deposit Clearance in Audit Log
+      // 2. Record Admin Deposit Clearance in Audit Log
       await insertAuditLog(supabase, {
         action: "MANUAL_DEPOSIT_CLEARANCE",
         actor_type: "ADMIN",
@@ -101,61 +86,22 @@ serve(async (req) => {
           amount,
           old_status: "PENDING_CLEARANCE",
           new_status: "CLEARED",
-          broker_transfer_id: transferId,
         },
       });
 
       return new Response(
         JSON.stringify({
           success: true,
-          message: "Deposit cleared and synced to broker",
+          // No money moves here: an admin sends it from Paystack to the broker by hand.
+          message: "Deposit cleared",
           deposit_id: depositId,
-          broker_transfer_id: transferId,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     }
 
     // ─────────────────────────────────────────────────────────────
-    // ACTION 2: INTERNAL_TRANSFER (PAMM Sub-Account Transfer)
-    // ─────────────────────────────────────────────────────────────
-    if (action === "INTERNAL_TRANSFER") {
-      const { amount, user_id, reference } = body;
-      if (!amount || !user_id || !reference) {
-        return new Response(
-          JSON.stringify({ error: "Missing required fields: amount, user_id, or reference" }),
-          { status: 400 }
-        );
-      }
-
-      console.log(`[Agent Treasury] Executing Internal Transfer of $${amount} for user ${user_id}`);
-      const transferId = `EXN-TRF-${Math.floor(Math.random() * 1000000)}`;
-
-      await insertAuditLog(supabase, {
-        action: "EXNESS_INTERNAL_TRANSFER_EXECUTED",
-        actor_type: "SYSTEM",
-        entity_type: "users",
-        entity_id: user_id,
-        payload_json: {
-          amount,
-          reference,
-          broker_transfer_id: transferId,
-          status: "SUCCESS",
-        },
-      });
-
-      return new Response(
-        JSON.stringify({
-          status: "success",
-          message: "Internal transfer executed",
-          broker_transfer_id: transferId,
-        }),
-        { headers: { "Content-Type": "application/json" } }
-      );
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // ACTION 3: SYNC_BALANCE (Broker Equity Update in Treasury)
+    // ACTION 2: SYNC_BALANCE (Broker Equity Update in Treasury)
     // ─────────────────────────────────────────────────────────────
     if (action === "SYNC_BALANCE") {
       const currentEquity = Number(body?.equity ?? 0.0);
@@ -180,7 +126,7 @@ serve(async (req) => {
     }
 
     // ─────────────────────────────────────────────────────────────
-    // ACTION 4: SNAPSHOT (Solvency Calculation & Metric Persistence)
+    // ACTION 3: SNAPSHOT (Solvency Calculation & Metric Persistence)
     // ─────────────────────────────────────────────────────────────
     // 1. Fetch Liability & Assets via RPC
     const { data: liabilityData, error: liabilityError } = await supabase.rpc("get_total_customer_liability");
