@@ -3,6 +3,8 @@ import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import {
   closePosition,
   fetchBrokerSymbols,
+  getPosition,
+  modifyPosition,
   isVpsActive,
   newTradeStatus,
   parseExecutionProvider,
@@ -10,6 +12,7 @@ import {
   type MetaApiConfig,
   type OrderInput,
 } from "../../../packages/execution/metaapi-orders.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -88,10 +91,14 @@ async function isAutoTradingEnabled(supabase: any): Promise<boolean> {
       .select("value")
       .eq("key", "auto_trading_enabled")
       .single();
-    if (error || !data) return true;
+    // Fail closed: a missing row or a query error means new entries stay paused.
+    if (error || !data) {
+      console.warn("[Agent Guard] auto_trading_enabled unreadable; treating as disabled.", error?.message);
+      return false;
+    }
     return data.value === true || data.value === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -656,12 +663,6 @@ serve(async (req) => {
       payload.action === "PROCESS_RETRIES" ||
       (payload.type === "UPDATE" && payload.record?.status === "REJECTED");
 
-    const autoTrading = await isAutoTradingEnabled(supabase);
-    if (!autoTrading && !isDefensiveAction) {
-      console.log("[Agent Guard] Skipped: Auto-trading is disabled.");
-      return new Response(JSON.stringify({ ok: true, message: "Auto-trading is paused" }), { headers: { "content-type": "application/json" } });
-    }
-
     // --- SECURITY AUTHORIZATION CHECK ---
     const webhookSecret = req.headers.get("x-webhook-secret");
     const cronSecretHeader = req.headers.get("x-cron-secret");
@@ -669,12 +670,12 @@ serve(async (req) => {
     const expectedWebhookSecret = Deno.env.get("WEBHOOK_SECRET");
     const cronSecretEnv = Deno.env.get("CRON_SECRET");
 
-    if (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv) {
+    if (cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv)) {
       // Authorized via cron
-    } else if (authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`) {
+    } else if (authHeader && await safeEqual(authHeader, `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`)) {
       // Authorized via service role key
     } else if (webhookSecret) {
-      if (!expectedWebhookSecret || webhookSecret !== expectedWebhookSecret) {
+      if (!expectedWebhookSecret || !(await safeEqual(webhookSecret, expectedWebhookSecret))) {
         return new Response("Unauthorized Webhook Secret", { status: 401 });
       }
     } else if (authHeader) {
@@ -702,6 +703,13 @@ serve(async (req) => {
       return new Response("Unauthorized: Missing credentials", { status: 401 });
     }
     // --- END SECURITY CHECK ---
+
+    // Kill switch runs after authentication so unauthenticated callers learn nothing.
+    const autoTrading = await isAutoTradingEnabled(supabase);
+    if (!autoTrading && !isDefensiveAction) {
+      console.log("[Agent Guard] Skipped: Auto-trading is disabled.");
+      return new Response(JSON.stringify({ ok: true, message: "Auto-trading is paused" }), { headers: { "content-type": "application/json" } });
+    }
 
     // --- AUTO-EJECT LOGIC (Signal Invalidation Webhook) ---
     const isAutoEjectWebhook = payload.type === "UPDATE" && payload.table === "trade_opportunities" && payload.record?.status === "REJECTED";
@@ -894,16 +902,14 @@ serve(async (req) => {
                 closedSymbols.push(`${symbol} (via VPS)`);
                 closedCount++;
               } else if (META_API_TOKEN && META_API_ACCOUNT_ID) {
-                const closeRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify({ actionType: "POSITION_CLOSE_ID", positionId: orderId })
-                });
+                // closePosition checks the broker's numericCode, not just HTTP 200.
+                const closeRes = await closePosition(metaApiConfig(), orderId);
                 if (closeRes.ok) {
                   await supabase.from("user_trades").update({ status: "CLOSED", error_message: "Weekend Defense (MetaAPI)" }).eq("meta_api_order_id", orderId);
                   closedSymbols.push(`${symbol} ($${profit.toFixed(2)})`);
                   closedCount++;
                 } else {
+                  console.error(`[Weekend Defense] Close failed for ${orderId}: ${closeRes.error}`);
                   errorCount++;
                 }
               }
@@ -928,11 +934,10 @@ serve(async (req) => {
                 }
               }
               if (META_API_TOKEN && META_API_ACCOUNT_ID) {
-                const modRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
-                  method: "POST",
-                  headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
-                  body: JSON.stringify({ actionType: "POSITION_MODIFY", positionId: orderId, stopLoss: openPrice, takeProfit: position?.takeProfit })
-                });
+                // Both SL and TP must be sent; without a known TP the modify is skipped
+                // rather than deleting the broker take profit.
+                const modRes = await modifyPosition(metaApiConfig(), orderId, openPrice, Number(position?.takeProfit));
+                if (!modRes.ok) console.error(`[Weekend Defense] Break-even modify skipped/failed for ${orderId}: ${modRes.error}`);
                 if (modRes.ok) {
                   if (!modified) {
                     beSymbols.push(`${symbol} (+$${profit.toFixed(2)})`);
@@ -1000,32 +1005,31 @@ serve(async (req) => {
        const opp = trade.trade_opportunities;
        const entryPrice = opp?.entry_plan_json?.price || opp?.entry_plan_json?.entry_price || opp?.entry_plan_json?.limit_price;
        
-       if (entryPrice && trade.meta_api_order_id) {
-           // We notify the Master Broker via MetaAPI to modify the stop loss to break even
-           const metaApiUrl = `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`;
-           
-           try {
-             await fetch(metaApiUrl, {
-               method: "PUT",
-               headers: {
-                 "auth-token": META_API_TOKEN || "",
-                 "Content-Type": "application/json",
-                 "Accept": "application/json"
-               },
-               body: JSON.stringify({
-                 actionType: "POSITION_MODIFY",
-                 positionId: trade.meta_api_order_id,
-                 stopLoss: entryPrice
-               })
-             });
-             console.log(`[Runner Handoff] Successfully modified MetaAPI position ${trade.meta_api_order_id} Stop Loss to Break-Even (${entryPrice})`);
-           } catch (err) {
-             console.error("[Runner Handoff] MetaAPI Position Modify Failed:", err);
-           }
+       if (!entryPrice || !trade.meta_api_order_id) {
+           return new Response("Runner handoff skipped: no entry price or broker ticket", { status: 409 });
        }
 
-       // Transfer ownership to agent-swing for extended TP management
-       await supabase.from("trade_opportunities").update({ source: "agent-swing", ai_summary: opp.ai_summary + "\n\n[Runner Handoff] Upgraded to Swing Trade. Stop loss moved to Break-Even." }).eq("id", trade.opportunity_id);
+       // Move SL to break-even while keeping the broker's current TP (MetaApi needs both).
+       let handoffError: string | undefined;
+       try {
+           const position = await getPosition(metaApiConfig(), trade.meta_api_order_id);
+           if (!position) {
+               handoffError = "position no longer open at the broker";
+           } else {
+               const res = await modifyPosition(metaApiConfig(), trade.meta_api_order_id, Number(entryPrice), Number(position.takeProfit));
+               handoffError = res.error;
+           }
+       } catch (err: any) {
+           handoffError = err.message;
+       }
+       if (handoffError) {
+           console.error(`[Runner Handoff] Break-even modify failed for ${trade.meta_api_order_id}: ${handoffError}`);
+           return new Response(JSON.stringify({ ok: false, error: handoffError }), { status: 502, headers: { "Content-Type": "application/json" } });
+       }
+       console.log(`[Runner Handoff] Moved ${trade.meta_api_order_id} stop loss to break-even (${entryPrice}).`);
+
+       // Transfer ownership to agent-swing for extended TP management (only after the broker confirmed).
+       await supabase.from("trade_opportunities").update({ source: "agent-swing", ai_summary: (opp?.ai_summary ?? "") + "\n\n[Runner Handoff] Upgraded to Swing Trade. Stop loss moved to Break-Even." }).eq("id", trade.opportunity_id);
        
        return new Response("Runner handoff complete.", { status: 200 });
     }
