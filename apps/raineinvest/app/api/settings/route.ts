@@ -21,8 +21,10 @@ export async function GET(request: Request) {
   }
 
   // If no settings exist yet (PGRST116), return an empty object,
-  // the frontend will fall back to its default state
-  return NextResponse.json({ settings: settings || {} });
+  // the frontend will fall back to its default state.
+  // The broker secret is never sent back to the browser.
+  const safe = settings ? { ...settings, alpaca_secret: '', has_alpaca_secret: Boolean(settings.alpaca_secret) } : {};
+  return NextResponse.json({ settings: safe });
 }
 
 export async function POST(request: Request) {
@@ -55,17 +57,26 @@ export async function POST(request: Request) {
     }
 
     const updates: any = { user_id: user.id };
+    // Clamp a numeric field, ignoring values that aren't finite numbers.
+    const clamp = (key: string, min: number, max: number) => {
+      if (!(key in body)) return;
+      const n = Number(body[key]);
+      if (Number.isFinite(n)) updates[key] = Math.min(max, Math.max(min, n));
+    };
     
     // portfolio_capital is not accepted: the database sets it from the wallet balance
-    if ('risk_per_trade_pct' in body) updates.risk_per_trade_pct = Math.min(0.2, Math.max(0.001, Number(body.risk_per_trade_pct)));
-    if ('max_portfolio_heat_pct' in body) updates.max_portfolio_heat_pct = Math.min(1.0, Math.max(0.01, Number(body.max_portfolio_heat_pct)));
-    if ('max_drawdown_pct' in body) updates.max_drawdown_pct = Math.min(1.0, Math.max(0.01, Number(body.max_drawdown_pct)));
-    if ('high_water_mark_equity' in body) updates.high_water_mark_equity = Number(body.high_water_mark_equity);
-    if ('max_spread_points' in body) updates.max_spread_points = Math.min(1000, Math.max(0, Number(body.max_spread_points)));
-    if ('max_volume_per_trade' in body) updates.max_volume_per_trade = Math.max(0.01, Number(body.max_volume_per_trade));
-    if ('active_broker' in body) updates.active_broker = body.active_broker;
-    if ('alpaca_key' in body) updates.alpaca_key = body.alpaca_key;
-    if ('alpaca_secret' in body) updates.alpaca_secret = body.alpaca_secret;
+    clamp('risk_per_trade_pct', 0.001, 0.2);
+    clamp('max_portfolio_heat_pct', 0.01, 1.0);
+    clamp('max_drawdown_pct', 0.01, 1.0);
+    clamp('max_spread_points', 0, 1000);
+    clamp('max_volume_per_trade', 0.01, 100);
+    // The high-water mark drives drawdown and performance fees, so users may
+    // only reset it (the "Reset Drawdown Breaker" button sends 0), never set it.
+    if (Number(body.high_water_mark_equity) === 0) updates.high_water_mark_equity = 0;
+    if (typeof body.active_broker === 'string') updates.active_broker = body.active_broker;
+    if (typeof body.alpaca_key === 'string') updates.alpaca_key = body.alpaca_key;
+    // An empty secret means "unchanged" (GET never returns the stored secret).
+    if (typeof body.alpaca_secret === 'string' && body.alpaca_secret) updates.alpaca_secret = body.alpaca_secret;
     if ('is_live_execution_enabled' in body) updates.is_live_execution_enabled = Boolean(body.is_live_execution_enabled);
     if ('auto_trade_enabled' in body) updates.auto_trade_enabled = Boolean(body.auto_trade_enabled);
     if ('sync_trailing_stops' in body) updates.sync_trailing_stops = Boolean(body.sync_trailing_stops);
@@ -80,7 +91,7 @@ export async function POST(request: Request) {
 
     if (error) throw error;
 
-    return NextResponse.json({ success: true, settings: data });
+    return NextResponse.json({ success: true, settings: { ...data, alpaca_secret: '', has_alpaca_secret: Boolean(data?.alpaca_secret) } });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

@@ -2,6 +2,7 @@ import { ThemeProvider } from '@components/ThemeProvider';
 import VaultNavbar from '@components/VaultNavbar';
 import { supabaseServer } from '@lib/supabase-server';
 import { redirect } from 'next/navigation';
+import { isAdminSession } from '@lib/require-admin';
 
 export default async function VaultLayout({ children }: { children: React.ReactNode }) {
   const supabase = await supabaseServer();
@@ -22,7 +23,8 @@ export default async function VaultLayout({ children }: { children: React.ReactN
     redirect('/onboarding');
   }
 
-  const isAdmin = user?.email === 'david@rainesoft.com';
+  // Same check as the admin pages and API: invest.users.is_admin.
+  const isAdmin = await isAdminSession();
 
   return (
     <ThemeProvider>

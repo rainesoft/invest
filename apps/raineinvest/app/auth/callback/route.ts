@@ -1,42 +1,28 @@
-import { createServerClient, type CookieOptions } from '@supabase/ssr';
-import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
+import { supabaseServer } from '@lib/supabase-server';
+
+/** Only allow same-site relative paths, so the callback can't be used as an open redirect. */
+function safeNextPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return '/dashboard';
+  return raw;
+}
 
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get('code');
-  const next = requestUrl.searchParams.get('next') ?? '/dashboard';
+  const next = safeNextPath(requestUrl.searchParams.get('next'));
 
   if (code) {
-    const cookieStore = await cookies();
-    const supabase = createServerClient(
-      process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      { db: { schema: 'invest' },
-        cookieOptions: {
-          name: 'sb-ai-trading-auth'
-        },
-        cookies: {
-          get(name: string) {
-            return cookieStore.get(name)?.value;
-          },
-          set(name: string, value: string, options: CookieOptions) {
-            cookieStore.set({ name, value, ...options });
-          },
-          remove(name: string, options: CookieOptions) {
-            cookieStore.set({ name, value: '', ...options });
-          },
-        },
-      }
-    );
-
+    const supabase = await supabaseServer();
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error) {
-      return NextResponse.redirect(new URL(next, requestUrl.origin));
+      const target = new URL(next, requestUrl.origin);
+      if (target.origin === requestUrl.origin) return NextResponse.redirect(target);
+    } else {
+      console.error('Error exchanging code for session:', error.message);
     }
-    console.error('Error exchanging code for session:', error);
   }
 
-  // If there's no code, or the exchange failed, redirect to login
+  // No code, a failed exchange or an off-site target: send the user to login.
   return NextResponse.redirect(new URL('/login', requestUrl.origin));
 }
