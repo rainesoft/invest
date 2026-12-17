@@ -32,7 +32,7 @@ export function isAsianOrPacificAsset(symbol: string): boolean {
   return asianKeywords.some(k => upper.includes(k));
 }
 
-export function isMarketOpen(symbol: string): boolean {
+export function isMarketOpen(symbol: string, now: Date = new Date()): boolean {
   if (!symbol) return false;
   const upper = symbol.toUpperCase();
 
@@ -41,7 +41,6 @@ export function isMarketOpen(symbol: string): boolean {
     return true;
   }
 
-  const now = new Date();
   const day = now.getUTCDay(); // 0 = Sunday, 1 = Monday, ..., 5 = Friday, 6 = Saturday
   const hour = now.getUTCHours();
   const minute = now.getUTCMinutes();
