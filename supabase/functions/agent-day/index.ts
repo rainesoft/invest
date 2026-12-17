@@ -20,7 +20,7 @@ const MIN_DISTANCES: Record<string, number> = {
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
 import { sizeWithRiskCaps } from "../../../packages/risk/index.ts";
-import { llmToolDecision, hasLlmKey, isLlmCreditError, type LlmTool } from "../../../packages/core/llm/index.ts";
+import { llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 
 async function hashBar(b: Bar) {
@@ -117,8 +117,8 @@ CRITICAL RULES:
 
 0. TOP-DOWN MACRO TIDE & BIDIRECTIONAL ORDER OF OPERATIONS (CRITICAL PRIORITY):
    - STEP 1 (HTF Macro Tide & Bias): Inspect snapshot.htf_trend, snapshot.mtfa_trend, snapshot.htf_pivot, and snapshot.agent_context.
-     * If HTF 1D/4H trend is BEARISH: You MUST actively hunt for SHORT setups. Focus on Resistance Pullback SELL LIMITS at snapshot.bearish_fvg_50pct, snapshot.bearish_ob_50pct, 50/200 EMA, or Daily Resistance 1 / VAH. Do NOT stay flat searching only for long mean-reversions.
-     * If HTF 1D/4H trend is BULLISH: You MUST actively hunt for LONG setups. Focus on Support Pullback BUY LIMITS at snapshot.bullish_fvg_50pct, snapshot.bullish_ob_50pct, 50/200 EMA, or Daily Support 1 / VAL.
+     * If HTF 1D/4H trend is BEARISH: Prefer SHORT setups. Focus on Resistance Pullback SELL LIMITS at snapshot.bearish_fvg_50pct, snapshot.bearish_ob_50pct, 50/200 EMA, or Daily Resistance 1 / VAH. Do NOT stay flat searching only for long mean-reversions.
+     * If HTF 1D/4H trend is BULLISH: Prefer LONG setups. Focus on Support Pullback BUY LIMITS at snapshot.bullish_fvg_50pct, snapshot.bullish_ob_50pct, 50/200 EMA, or Daily Support 1 / VAL.
      * If HTF trend is CHOP: Apply the Range-Bound Mean Reversion Playbook (Rule 9).
    - STEP 2 (Intraday Pivot Regime): If Current Price > htf_pivot, your default intraday regime is BULLISH. If Current Price < htf_pivot, your default intraday regime is BEARISH.
    - STEP 3 (Indicator Confluence): Check MACD, MACD divergence (snapshot.macd_divergence), RSI divergence (snapshot.rsi_divergence), and moving averages (ema_50 and ema_200). For trend breakouts, ensure MACD agrees with direction. For Range Boundary Fades, MACD histogram exhaustion / divergence confirms the fade.
@@ -133,18 +133,18 @@ CRITICAL RULES:
 4. CONFLICT RESOLUTION: If indicators are completely conflicting and neither a trend breakout nor a clear range boundary test is present, invoke 'reject_trade' to stay flat.
 5. PIVOT BREAKS: A sharp high-volume break through the pivot is a trend transition, not a pullback.
 6. REQUIRED PARAMETERS: You MUST provide a numeric suggested_entry_price, suggested_stop_loss, and suggested_take_profit for ANY trade setup. Do not return nulls for these fields.
-7. ASYMMETRIC R:R & ADAPTIVE LIMIT ORDERS (NEVER REJECT SOLELY FOR LOW R:R AT MARKET):
+7. ASYMMETRIC R:R & ADAPTIVE LIMIT ORDERS:
    - Trading Central requires a minimum Risk/Reward ratio of 1:1.70 calculated using Target 2 (TP2).
-   - If market structure and directional bias are strong (A-Tier/S-Tier) but current market price yields R:R < 1.70 at market, DO NOT REJECT. Instead, calculate and issue a BUY LIMIT (at snapshot.bullish_fvg_50pct / 50 EMA / Session VWAP) or SELL LIMIT (at snapshot.bearish_fvg_50pct / 50 EMA / Session VWAP) to guarantee an institutional R:R >= 1.75.
+   - If market structure and directional bias are strong but current market price yields R:R < 1.70 at market, you may instead issue a BUY LIMIT (at snapshot.bullish_fvg_50pct / 50 EMA / Session VWAP) or SELL LIMIT (at snapshot.bearish_fvg_50pct / 50 EMA / Session VWAP) that gives R:R >= 1.75, when that level is a realistic pullback. Otherwise reject.
 8. HIGH-LEVERAGE ASSETS (VOLATILITY): Indices (US30, NAS100, SPX500, GER30) and Metals (XAGUSD, XAUUSD) have massive volatility wicks. You MUST use wider structural stops for these assets to survive normal market noise.
 9. REGIME-ADAPTIVE STRATEGY ROUTING (RANGE-BOUND MEAN-REVERSION PLAYBOOK):
    - When trend_alignment is 'CHOP', ADX < 20, or volume_regime === 'ANEMIC': MOMENTUM_BREAKOUT is strictly forbidden. You MUST switch to the Institutional Range-Bound Playbook:
      * RANGE LONG (Mean-Reversion): When price tests Support 1, Value Area Low (val_price), or sweeps Session Low with a rejection candle, originate a 'RANGE_BOUNDARY_FADE' or 'MEAN_REVERSION' BUY LIMIT/MARKET. Stop loss placed safely below the swing low wick (>= 1.0x ATR or below S1), Target 1 at POC (poc_price) / Session VWAP, Target 2 at VAH (vah_price) / Resistance 1 (R:R >= 1.75).
      * RANGE SHORT (Mean-Reversion): When price tests Resistance 1, Value Area High (vah_price), or sweeps Session High with a rejection candle, originate a 'RANGE_BOUNDARY_FADE' or 'MEAN_REVERSION' SELL LIMIT/MARKET. Stop loss placed safely above the swing high wick (>= 1.0x ATR or above R1), Target 1 at POC (poc_price) / Session VWAP, Target 2 at VAL (val_price) / Support 1 (R:R >= 1.75).
-10. PROXIMITY & BOUNDARY REJECTION SCALPS: Do not reject a trade for being close to resistance/support if a clear candlestick rejection pinbar, engulfing, harami, or piercing pattern is present. Originate a 'BOUNDARY_REJECTION_SCALP' with tight SL behind the boundary wick and target at Pivot / VWAP.
+10. PROXIMITY & BOUNDARY REJECTION SCALPS: Being close to resistance/support is not by itself a reason to reject if a clear candlestick rejection pinbar, engulfing, harami, or piercing pattern is present. Originate a 'BOUNDARY_REJECTION_SCALP' with tight SL behind the boundary wick and target at Pivot / VWAP.
 11. VOLATILITY-NORMALIZED DISTANCE CHECKS (DYNAMIC ATR SCALING):
     - For ALL asset classes (Forex, Indices, Crypto, Commodities, Equities): Minimum structural breathing room is calculated dynamically against ATR as: Distance >= 0.20x ATR(14) (or >= 0.02% on indices).
-    - If price distance to the level exceeds 0.20x ATR, there IS sufficient structural breathing room. Do NOT reject on distance if this condition is met.
+    - If price distance to the level exceeds 0.20x ATR, there is sufficient structural breathing room, so distance alone is not a reason to reject.
 12. SMART MONEY ORDER FLOW & DISCRETE SMC LIQUIDITY ZONES:
     - DISCRETE SMC MIDPOINTS: If snapshot.bullish_fvg_50pct or snapshot.bullish_ob_50pct is present during an uptrend, anchor your Pullback Buy Limit directly to that level. If snapshot.bearish_fvg_50pct or snapshot.bearish_ob_50pct is present during a downtrend, anchor your Pullback Sell Limit directly to that level.
     - VWAP PULLBACKS: In a BULLISH regime, optimal long entries occur when price is testing Session VWAP, POC, or bouncing off the lower VWAP band (lower1). In a BEARISH regime, optimal short entries occur when price is testing Session VWAP, POC, or rejecting the upper VWAP band (upper1). Do NOT chase longs at EXTREME_OVERBOUGHT (> upper2) or shorts at EXTREME_OVERSOLD (< lower2).
@@ -161,7 +161,7 @@ CRITICAL RULES:
     - If snapshot.has_unfilled_gap is true, prioritize the unfilled gap level (snapshot.unfilled_gap_target) as a primary institutional liquidity magnet (Target 1).
 15. 20-BAR ANTICIPATION HORIZON & TIME-TO-LIVE (TTL):
     - All 30m intraday setups are strictly valid for a maximum horizon of 20 periods (10 hours).
-    - If current market price gives R:R < 1.70 to Target 2, do NOT reject: calculate a pullback Limit Order at the nearest structural level to enforce an institutional >= 1:1.75 R:R.
+    - If current market price gives R:R < 1.70 to Target 2, you may propose a pullback Limit Order at the nearest structural level that gives >= 1:1.75 R:R, or reject.
 16. INTERMARKET DOLLAR & COMMODITY DIRECTIVE (GOLD & METALS MACRO MANDATE):
     - Gold (XAUUSD) and Silver (XAGUSD) are strongly inversely correlated with US 10-Year Real Yields and the US Dollar Index (DXY).
     - If snapshot.agent_context, macro headlines, or HTF trend reflect a strong USD or hawkish Fed speeches, LONG setups on XAUUSD/XAGUSD are STRICTLY FORBIDDEN. You MUST evaluate Resistance Pullback SELL LIMITS (at bearish_fvg_50pct / 50 EMA / VWAP Upper) or stay flat.
@@ -213,11 +213,11 @@ ${JSON.stringify(snapshot, null, 2)}`;
       },
       {
         name: "reject_trade",
-        description: "Submit this action when the trade contradicts macro bias or is technically weak.",
+        description: "Submit this action when there is no setup with genuine confluence: the trade contradicts macro bias, the structure is weak or conflicting, or a valid stop and R:R cannot be placed. Rejecting is a normal, expected outcome.",
         input_schema: {
           type: "object",
           properties: {
-            thought_process: { type: "string", description: "Step-by-step reasoning for the rejection. You MUST explicitly state why the MACRO SENSITIVITY (Rule 4) override did not apply before rejecting." },
+            thought_process: { type: "string", description: "Step-by-step reasoning for the rejection." },
             rejection_math_proof: { type: "string", description: "You MUST calculate the boundary percentage and ATR distance step-by-step here BEFORE outputting the reason. Distance >= 0.20x ATR (or >= 0.02% on indices) represents valid structural room. Do NOT output a lazy INFLECTION_POINT_WAIT without proving the math first." },
             distance_to_level_percent: { type: "number", description: "The calculated percentage distance from the current price to the nearest Fib/Structural level. Must be calculated BEFORE invoking INFLECTION_POINT_WAIT." },
             reason: { type: "string" }
@@ -228,6 +228,7 @@ ${JSON.stringify(snapshot, null, 2)}`;
   ];
 
   const toolCall = await llmToolDecision({
+    system: EVALUATION_SYSTEM_PROMPT,
     prompt: evaluationPrompt,
     tools,
     effort: "medium",
@@ -2253,7 +2254,8 @@ serve(async (req) => {
                 symbol,
                 side: dbSide,
                 timeframe: timeframe.toLowerCase(),
-                status: "APPROVED",
+                // Manual runs are analysis only: keep them out of the execution trigger.
+                status: isManual ? "PENDING_APPROVAL" : "APPROVED",
                 source: "agent-day",
                 entry_plan_json: {
                   price: entry_price,
