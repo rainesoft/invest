@@ -56,7 +56,7 @@ export async function POST(request: Request) {
 
     const updates: any = { user_id: user.id };
     
-    if ('portfolio_capital' in body) updates.portfolio_capital = Math.max(0, Number(body.portfolio_capital));
+    // portfolio_capital is not accepted: the database sets it from the wallet balance
     if ('risk_per_trade_pct' in body) updates.risk_per_trade_pct = Math.min(0.2, Math.max(0.001, Number(body.risk_per_trade_pct)));
     if ('max_portfolio_heat_pct' in body) updates.max_portfolio_heat_pct = Math.min(1.0, Math.max(0.01, Number(body.max_portfolio_heat_pct)));
     if ('max_drawdown_pct' in body) updates.max_drawdown_pct = Math.min(1.0, Math.max(0.01, Number(body.max_drawdown_pct)));

@@ -58,7 +58,7 @@ export default function SettingsPage() {
   const [isChangingPassword, setIsChangingPassword] = useState(false);
 
   const [settings, setSettings] = useState({
-    portfolio_capital: 10000,
+    portfolio_capital: 0,
     risk_per_trade_pct: 0.01,
     max_portfolio_heat_pct: 0.10,
     max_drawdown_pct: 0.05,
@@ -82,7 +82,7 @@ export default function SettingsPage() {
       .then(data => {
         if (data.settings) {
           setSettings({
-            portfolio_capital: data.settings.portfolio_capital || 10000,
+            portfolio_capital: data.settings.portfolio_capital ?? 0,
             risk_per_trade_pct: data.settings.risk_per_trade_pct || 0.01,
             max_portfolio_heat_pct: data.settings.max_portfolio_heat_pct || 0.10,
             max_drawdown_pct: data.settings.max_drawdown_pct || 0.05,
@@ -323,10 +323,10 @@ export default function SettingsPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
               <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
-                Portfolio Capital (USD)
-                <HintTooltip text="This is your total bankroll. It tells the AI exactly how much money you're playing with so it knows how to scale your trades properly." />
+                Trading Capital (USD)
+                <HintTooltip text="This is the money in your USD wallet. It goes up when you deposit or a trade wins, and down when you withdraw or a trade loses. The AI uses it to decide how big your trades should be." />
               </label>
-              <input type="number" name="portfolio_capital" value={settings.portfolio_capital} onChange={handleChange} style={{ width: '100%', padding: '12px', borderRadius: '8px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }} />
+              <input type="text" aria-label="Trading Capital (USD)" value={Number(settings.portfolio_capital).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} readOnly style={{ cursor: 'default', opacity: 0.7, width: '100%', padding: '12px', borderRadius: '8px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }} />
             </div>
             <div>
               <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
