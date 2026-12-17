@@ -321,6 +321,20 @@ function calcLots(symbol: string, entryPx: number, slPx: number): number {
   return Math.max(volumeStep, Math.min(100.0, Math.floor(rawLots / volumeStep) * volumeStep));
 }
 
+// Headlines older than this are ignored. Tavily's "days" filter only applies
+// to topic "news" searches, and RSS feeds can carry old items, so every
+// headline's own publish time is checked here too.
+const MAX_HEADLINE_AGE_HOURS = Number(Deno.env.get("NEWS_MAX_AGE_HOURS") ?? "24");
+
+/** True when the timestamp parses and is within MAX_HEADLINE_AGE_HOURS (and not more than 1h in the future). */
+function isFreshTimestamp(raw: unknown): boolean {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  const t = Date.parse(raw.trim());
+  if (!Number.isFinite(t)) return false;
+  const ageMs = Date.now() - t;
+  return ageMs <= MAX_HEADLINE_AGE_HOURS * 3_600_000 && ageMs >= -3_600_000;
+}
+
 async function verifyWithTavily(query: string): Promise<string | null> {
   if (!TAVILY_API_KEY) return null;
   try {
@@ -330,6 +344,7 @@ async function verifyWithTavily(query: string): Promise<string | null> {
       body: JSON.stringify({
         api_key: TAVILY_API_KEY,
         query: `Context and latest updates on: ${query}`,
+        topic: "news",
         search_depth: "advanced",
         include_answer: true,
         days: 3
@@ -338,8 +353,10 @@ async function verifyWithTavily(query: string): Promise<string | null> {
     if (!res.ok) return null;
     const data = await res.json();
     let context = data.answer || "";
-    if (data.results && data.results.length > 0) {
-      context += "\n\nSources Context:\n" + data.results.slice(0, 3).map((r: any) => `- ${r.title}: ${r.content}`).join("\n");
+    const results = Array.isArray(data.results) ? data.results : [];
+    if (results.length > 0) {
+      context += "\n\nSources Context:\n" + results.slice(0, 3).map((r: any) =>
+        `- ${r.published_date ? `[${r.published_date}] ` : ""}${r.title}: ${r.content}`).join("\n");
     }
     return context;
   } catch (err) {
@@ -551,6 +568,7 @@ serve(async (req) => {
     if (hasLlmKey()) {
       try {
         let headlinesToProcess: string[] = [];
+        let skippedStale = 0;
 
         // 1. Proactive & Retrospective Tavily Macro, Central Bank & Commodity Queries
         if (TAVILY_API_KEY) {
@@ -582,18 +600,21 @@ serve(async (req) => {
                 body: JSON.stringify({
                   api_key: TAVILY_API_KEY,
                   query,
+                  // "days" is only honoured for topic "news"; without it Tavily
+                  // returned general web pages, including year-old articles.
+                  topic: "news",
                   search_depth: "basic",
                   days: 1
                 })
               });
               if (tavilyRes.ok) {
                 const tavilyData = await tavilyRes.json();
-                if (tavilyData.results && tavilyData.results.length > 0) {
-                  for (let i = 0; i < Math.min(2, tavilyData.results.length); i++) {
-                    if (tavilyData.results[i].title) {
-                      headlinesToProcess.push(tavilyData.results[i].title);
-                    }
-                  }
+                const results: any[] = Array.isArray(tavilyData.results) ? tavilyData.results : [];
+                // Keep the two newest results that carry a fresh publish date.
+                const fresh = results.filter((r) => r?.title && isFreshTimestamp(r.published_date));
+                skippedStale += results.length - fresh.length;
+                for (const r of fresh.slice(0, 2)) {
+                  if (!headlinesToProcess.includes(r.title)) headlinesToProcess.push(r.title);
                 }
               }
             } catch (tErr: any) {
@@ -616,7 +637,13 @@ serve(async (req) => {
               const xml = await rssRes.text();
               const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
               for (let i = 0; i < Math.min(3, items.length); i++) {
-                const titleMatch = items[i].match(/<title>(.*?)<\/title>/);
+                // Skip items without a fresh <pubDate> (or Dublin Core <dc:date>).
+                const dateMatch = items[i].match(/<pubDate>([\s\S]*?)<\/pubDate>/) || items[i].match(/<dc:date>([\s\S]*?)<\/dc:date>/);
+                if (!dateMatch || !isFreshTimestamp(dateMatch[1])) {
+                  skippedStale++;
+                  continue;
+                }
+                const titleMatch = items[i].match(/<title>([\s\S]*?)<\/title>/);
                 if (titleMatch) {
                   const cleanedTitle = titleMatch[1].replace("<![CDATA[", "").replace("]]>", "").trim();
                   if (cleanedTitle && !headlinesToProcess.includes(cleanedTitle)) {
@@ -641,6 +668,10 @@ serve(async (req) => {
         const processedSet = new Set(processedHeadlines);
 
         debugInfo.headlines = headlinesToProcess;
+        debugInfo.skipped_stale_headlines = skippedStale;
+        if (skippedStale > 0) {
+          console.log(`[Macro Scout] [Trace: ${traceId}] Ignored ${skippedStale} headline(s) older than ${MAX_HEADLINE_AGE_HOURS}h or without a publish date.`);
+        }
         for (const title of headlinesToProcess) {
           const headlineIdentifier = `[SENTIMENT] ${title}`;
           
