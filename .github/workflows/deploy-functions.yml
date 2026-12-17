@@ -64,6 +64,7 @@ jobs:
           ADMIN_SECRET_KEY: ${{ secrets.ADMIN_SECRET_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           META_API_TOKEN: ${{ secrets.META_API_TOKEN }}
           META_API_ACCOUNT_ID: ${{ secrets.META_API_ACCOUNT_ID }}
           PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
@@ -88,7 +89,7 @@ jobs:
           bash scripts/ci/sync-function-secrets.sh "$SUPABASE_PROJECT_REF" \
             ANTHROPIC_API_KEY OPENAI_API_KEY AZURE_OPENAI_API_KEY \
             CRON_SECRET WEBHOOK_SECRET VPS_SECRET_KEY ADMIN_SECRET_KEY \
-            TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID \
+            TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_WEBHOOK_SECRET \
             META_API_TOKEN META_API_ACCOUNT_ID \
             PAYSTACK_SECRET_KEY RESEND_API_KEY TAVILY_API_KEY \
             AI_PROVIDER EXECUTION_PROVIDER CLAUDE_MODEL OPENAI_MODEL \
@@ -110,6 +111,38 @@ jobs:
 
       - name: Deploy edge functions
         run: supabase functions deploy --project-ref "$SUPABASE_PROJECT_REF"
+
+      # Point the bot at telegram-webhook with the secret it checks. Runs on
+      # the GitHub runner, never from a workstation. Skipped until both
+      # TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET are set.
+      - name: Register Telegram webhook
+        if: github.event_name == 'push' || inputs.sync_secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_WEBHOOK_SECRET" ]; then
+            echo "TELEGRAM_BOT_TOKEN or TELEGRAM_WEBHOOK_SECRET not set; leaving the Telegram webhook as it is."
+            exit 0
+          fi
+          if [[ ! "$TELEGRAM_WEBHOOK_SECRET" =~ ^[A-Za-z0-9_-]{1,256}$ ]]; then
+            echo "::error::TELEGRAM_WEBHOOK_SECRET may only contain A-Z, a-z, 0-9, _ and - (Telegram's rule)."
+            exit 1
+          fi
+          # The bot token is part of the URL: pass it in a curl config file,
+          # not on the command line.
+          cfg="$(mktemp)"; resp="$(mktemp)"
+          trap 'rm -f "$cfg" "$resp"' EXIT
+          printf 'url = "https://api.telegram.org/bot%s/setWebhook"\n' "$TELEGRAM_BOT_TOKEN" > "$cfg"
+          curl -sS -K "$cfg" -o "$resp" \
+            --data-urlencode "url=https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/telegram-webhook" \
+            --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}" \
+            --data-urlencode 'allowed_updates=["message"]'
+          if [ "$(jq -r '.ok' "$resp")" != "true" ]; then
+            echo "::error::Telegram setWebhook failed: $(jq -r '.description // "no description"' "$resp")"
+            exit 1
+          fi
+          echo "Telegram webhook registered: $(jq -r '.description' "$resp")"
 
       - name: List deployed functions
         run: supabase functions list --project-ref "$SUPABASE_PROJECT_REF"

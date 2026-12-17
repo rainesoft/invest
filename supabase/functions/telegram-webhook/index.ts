@@ -24,6 +24,14 @@ async function sendMessage(chatId: number, text: string) {
 serve(async (req) => {
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
+  // Telegram sends the secret_token given to setWebhook in this header.
+  // Without TELEGRAM_WEBHOOK_SECRET set, every request is refused.
+  const expectedSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
+  const givenSecret = req.headers.get("x-telegram-bot-api-secret-token");
+  if (!expectedSecret || givenSecret !== expectedSecret) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
   try {
     const update = await req.json();
 
