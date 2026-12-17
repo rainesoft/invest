@@ -66,8 +66,10 @@ export default function OnboardingPage() {
           .insert({
             user_id: userId,
             telegram_link_token: token,
-            risk_per_trade_pct: 1.0, // Platform default
-            max_daily_drawdown_pct: 5.0,
+            // Fractions, as agent-trade reads them: 0.01 = 1% of capital per trade,
+            // 0.05 = stop new trades after a 5% loss in one day.
+            risk_per_trade_pct: 0.01,
+            max_daily_drawdown_pct: 0.05,
             is_live_execution_enabled: false
           });
       }
