@@ -49,7 +49,7 @@ export default function WalletPage() {
 
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [withdrawWalletId, setWithdrawWalletId] = useState('');
-  const [recipientCode, setRecipientCode] = useState('');
+  const [payout, setPayout] = useState({ method: 'bank', provider: '', account_name: '', account_number: '' });
   const [isWithdrawing, setIsWithdrawing] = useState(false);
   const [debugInfo, setDebugInfo] = useState<string[]>([]);
 
@@ -177,7 +177,7 @@ export default function WalletPage() {
           amount: parseFloat(withdrawAmount),
           currency: selectedWallet.currency,
           walletId: withdrawWalletId,
-          destination: { recipient_code: recipientCode }
+          destination: payout
         })
       });
 
@@ -194,7 +194,6 @@ export default function WalletPage() {
         toast.success(data.message || 'Withdrawal initiated successfully!');
       }
       setWithdrawAmount('');
-      setRecipientCode('');
       fetchWallets(); // refresh balances
     } catch (err: any) {
       toast.error(err.message || 'An error occurred');
@@ -342,7 +341,7 @@ export default function WalletPage() {
           <h3 style={{ fontSize: '20px', fontWeight: 700, color: '#fff', marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <ArrowUpFromLine size={20} color="#f87171" />
             Request Withdrawal
-            <InfoTooltip text="Withdrawals are processed in batches on the 1st and 15th of every month. Only your Unlocked Balance (deposits older than 30 days) can be withdrawn." />
+            <InfoTooltip text="We send withdrawals on the 1st and 15th of every month. Only your Unlocked Balance (deposits older than 30 days) can be withdrawn." />
           </h3>
           <form onSubmit={handleWithdraw} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
@@ -372,13 +371,49 @@ export default function WalletPage() {
               />
             </div>
             <div>
-              <label style={{ display: 'block', fontSize: '13px', color: '#9ca3af', marginBottom: '8px', fontWeight: 600 }}>PAYSTACK RECIPIENT CODE</label>
+              <label style={{ display: 'block', fontSize: '13px', color: '#9ca3af', marginBottom: '8px', fontWeight: 600 }}>PAY ME BY</label>
+              <select
+                value={payout.method}
+                onChange={e => setPayout(prev => ({ ...prev, method: e.target.value }))}
+                style={{ width: '100%', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', padding: '12px 16px', color: '#fff', fontSize: '15px', outline: 'none' }}
+              >
+                <option value="bank">Bank account</option>
+                <option value="mobile_money">Mobile money</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '13px', color: '#9ca3af', marginBottom: '8px', fontWeight: 600 }}>{payout.method === 'bank' ? 'BANK NAME' : 'NETWORK'}</label>
               <input
                 type="text"
                 required
-                value={recipientCode}
-                onChange={e => setRecipientCode(e.target.value)}
-                placeholder="RCP_xxxxxxxxxx"
+                maxLength={100}
+                value={payout.provider}
+                onChange={e => setPayout(prev => ({ ...prev, provider: e.target.value }))}
+                placeholder={payout.method === 'bank' ? 'e.g. GCB Bank' : 'e.g. MTN'}
+                style={{ width: '100%', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', padding: '12px 16px', color: '#fff', fontSize: '15px', outline: 'none' }}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '13px', color: '#9ca3af', marginBottom: '8px', fontWeight: 600 }}>ACCOUNT NAME</label>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={payout.account_name}
+                onChange={e => setPayout(prev => ({ ...prev, account_name: e.target.value }))}
+                placeholder="Name on the account"
+                style={{ width: '100%', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', padding: '12px 16px', color: '#fff', fontSize: '15px', outline: 'none' }}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '13px', color: '#9ca3af', marginBottom: '8px', fontWeight: 600 }}>{payout.method === 'bank' ? 'ACCOUNT NUMBER' : 'MOBILE NUMBER'}</label>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={payout.account_number}
+                onChange={e => setPayout(prev => ({ ...prev, account_number: e.target.value }))}
+                placeholder="Check this carefully"
                 style={{ width: '100%', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', padding: '12px 16px', color: '#fff', fontSize: '15px', outline: 'none' }}
               />
             </div>
