@@ -1,9 +1,13 @@
 import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
-import { supabase } from '@lib/supabase';
+import { requireAdmin } from '@lib/require-admin';
 import { insertAuditLog } from '@core/audit';
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
+  // Rejecting a signal also closes its open trades, so only admins may do it
+  const { user, response } = await requireAdmin(req);
+  if (response) return response;
+
   const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
   const client = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
@@ -19,7 +23,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   await insertAuditLog(client, {
-    actor_type: 'SYSTEM',
+    actor_type: 'USER',
+    actor_id: user.id,
     action: 'REJECT_OPPORTUNITY',
     entity_type: 'opportunity',
     entity_id: params.id,
