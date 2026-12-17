@@ -13,7 +13,7 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
-const ADMIN_SECRET = Deno.env.get("ADMIN_SECRET_KEY") || "SUPER_SECRET_ADMIN_KEY";
+const ADMIN_SECRET = Deno.env.get("ADMIN_SECRET_KEY") ?? "";
 
 serve(async (req) => {
   try {
@@ -28,7 +28,7 @@ serve(async (req) => {
     const isAuthorized =
       authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` ||
       (cronSecretHeader && CRON_SECRET && cronSecretHeader === CRON_SECRET) ||
-      (adminSecretHeader && adminSecretHeader === ADMIN_SECRET);
+      (adminSecretHeader && ADMIN_SECRET && adminSecretHeader === ADMIN_SECRET);
 
     if (!isAuthorized) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {

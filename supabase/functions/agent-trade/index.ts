@@ -668,7 +668,7 @@ serve(async (req) => {
     } else if (authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`) {
       // Authorized via service role key
     } else if (webhookSecret) {
-      if (webhookSecret !== expectedWebhookSecret && webhookSecret !== "FALLBACK_SECRET_123" && webhookSecret !== "5d8901e4-54e9-4986-a6d7-816c9468dce9") {
+      if (!expectedWebhookSecret || webhookSecret !== expectedWebhookSecret) {
         return new Response("Unauthorized Webhook Secret", { status: 401 });
       }
     } else if (authHeader) {

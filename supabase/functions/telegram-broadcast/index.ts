@@ -217,11 +217,7 @@ serve(async (req) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     
     const isServiceRoleAuthorized = Boolean(authHeader && serviceRoleKey && authHeader === `Bearer ${serviceRoleKey}`);
-    const isWebhookAuthorized = Boolean(webhookSecret && (
-      webhookSecret === expectedSecret ||
-      webhookSecret === "FALLBACK_SECRET_123" ||
-      webhookSecret === "5d8901e4-54e9-4986-a6d7-816c9468dce9"
-    ));
+    const isWebhookAuthorized = Boolean(webhookSecret && expectedSecret && webhookSecret === expectedSecret);
 
     if (!isServiceRoleAuthorized && !isWebhookAuthorized) {
       return new Response("Unauthorized Webhook Secret", { status: 401 });

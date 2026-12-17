@@ -517,7 +517,7 @@ serve(async (req) => {
                               const webhookUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "") + "/functions/v1/agent-trade";
                               await fetch(webhookUrl, {
                                  method: "POST",
-                                 headers: { "Content-Type": "application/json", "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || "FALLBACK_SECRET_123" },
+                                 headers: { "Content-Type": "application/json", "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || "" },
                                  body: JSON.stringify({ action: "RUNNER_HANDOFF", trade_id: trade.id })
                               }).catch(e => console.error("Failed to ping agent-trade:", e));
                            }
@@ -1187,7 +1187,7 @@ serve(async (req) => {
               // FALLBACK: In case the DB webhook fails, we manually invoke the trade agent
               try {
                 await supabase.functions.invoke('agent-trade', {
-                  headers: { "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || "FALLBACK_SECRET_123" },
+                  headers: { "x-webhook-secret": Deno.env.get("WEBHOOK_SECRET") || "" },
                   body: {
                     type: "INSERT",
                     table: "trade_opportunities",
