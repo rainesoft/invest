@@ -184,6 +184,7 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `SCOUT_DRY_RUN` | none | Set to `true` until live trading is approved. agent-news then logs instead of queueing trades. |
 | `WEEKEND_DEFENSE_DRY_RUN` | none | Set to `true` until you want the weekend kill-switch to close positions. |
 | `SCOUT_RISK_USD` | `500` | Dollar risk per trade that agent-news sizes its scout trades with. |
+| `PRO_PRICE_USD` | `19` | Pro plan price in USD. The Paystack webhook only upgrades a user when the GHS payment is at least 95% of this at the current rate. Keep it equal to the price on the dashboard. |
 | `RESEARCH_SYMBOLS`, `SWING_SYMBOLS` | built-in lists | Comma-separated symbols the agents scan. |
 | `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | none | Paystack public key (`pk_live_...`). **Required** for checkout. |
 | `NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE` | none | Plan code of the Alpha subscription in Paystack (step 5). |

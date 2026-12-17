@@ -1900,11 +1900,16 @@ for (const [orderId, trade] of orderMap) {
       const { data: oppData } = await supabase.from("trade_opportunities").select("*").eq("id", payload.opportunity_id).single();
       if (!oppData) return new Response("Signal not found", { status: 404 });
       signal = oppData;
+      // Mark the signal as claimed in the same update that (re-)approves it, so the
+      // APPROVED trigger's webhook finds it claimed and does not execute it again.
+      const claimUpdate: Record<string, any> = { execution_claimed_at: new Date().toISOString() };
       if (signal.status !== "APPROVED") {
         console.log(`[Manual Execution] Re-approving ${signal.symbol} (ID: ${signal.id}) for manual operator execution.`);
-        await supabase.from("trade_opportunities").update({ status: "APPROVED", closed_at: null }).eq("id", signal.id);
-        signal.status = "APPROVED";
+        Object.assign(claimUpdate, { status: "APPROVED", closed_at: null });
       }
+      const { error: claimErr } = await supabase.from("trade_opportunities").update(claimUpdate).eq("id", signal.id);
+      if (claimErr) return new Response(`Could not claim signal: ${claimErr.message}`, { status: 500 });
+      signal.status = "APPROVED";
     } else {
       if (payload.type !== "INSERT" && payload.type !== "UPDATE") return new Response("Ignored non-actionable webhook", { status: 200 });
       signal = payload.record;
@@ -1916,6 +1921,22 @@ for (const [orderId, trade] of orderMap) {
 
     if (signal.status !== "APPROVED") {
       return new Response("Signal not approved.", { status: 200 });
+    }
+
+    // Claim the signal atomically: only one webhook delivery or run may execute it.
+    if (!isManual) {
+      const { data: claimed, error: claimErr } = await supabase
+        .from("trade_opportunities")
+        .update({ execution_claimed_at: new Date().toISOString() })
+        .eq("id", signal.id)
+        .eq("status", "APPROVED")
+        .is("execution_claimed_at", null)
+        .select("id");
+      if (claimErr) return new Response(`Could not claim signal: ${claimErr.message}`, { status: 500 });
+      if (!claimed || claimed.length === 0) {
+        console.log(`[PAMM Router] ${signal.symbol} (${signal.id}) already claimed for execution. Ignoring duplicate.`);
+        return new Response("Signal already claimed for execution.", { status: 200 });
+      }
     }
 
     // AI Tier Filtering for PAMM (Autopilot only trades S & A Tier unless manually overridden)
