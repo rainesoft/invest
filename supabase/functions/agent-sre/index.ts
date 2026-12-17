@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { getLlmProvider } from "../../../packages/core/llm/index.ts";
+import { parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -700,6 +701,7 @@ serve(async (req) => {
     // ─────────────────────────────────────────────────────────────
     // PROBE 5: MT5 VPS EA Heartbeat & Connectivity
     // ─────────────────────────────────────────────────────────────
+    const usesVps = parseExecutionProvider(Deno.env.get("EXECUTION_PROVIDER")) === "vps";
     let vpsMinsAgo: number | null = null;
     let isVpsAlive = false;
     let { data: vpsRisk } = await supabase
@@ -723,10 +725,10 @@ serve(async (req) => {
       const hbTime = new Date(vpsRisk.vps_last_heartbeat).getTime();
       vpsMinsAgo = Math.max(0, (Date.now() - hbTime) / 60000);
       isVpsAlive = vpsMinsAgo <= 1.0;
-      if (vpsMinsAgo > 3.0 && vpsRisk.is_live_execution_enabled) {
+      if (usesVps && vpsMinsAgo > 3.0 && vpsRisk.is_live_execution_enabled) {
         issues.push(`🔴 <b>MT5 VPS Bridge Disconnected:</b> Last heartbeat was ${vpsMinsAgo.toFixed(1)} mins ago.`);
       }
-    } else {
+    } else if (usesVps) {
       issues.push(`⚠️ <b>MT5 VPS Bridge:</b> No heartbeat timestamp found.`);
     }
 
@@ -921,7 +923,9 @@ serve(async (req) => {
     }
 
     // 2. Telemetry Unit Humanizers
-    const vpsLatencyDisplay = vpsMinsAgo === null
+    const vpsLatencyDisplay = !usesVps
+      ? "Not in use (MetaApi execution)"
+      : vpsMinsAgo === null
       ? "N/A"
       : vpsMinsAgo < 1
         ? `${Math.round(vpsMinsAgo * 60)}s (Optimal)`

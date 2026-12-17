@@ -1,0 +1,8 @@
+{
+  "name": "@raine/execution",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
