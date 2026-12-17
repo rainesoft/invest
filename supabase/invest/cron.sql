@@ -2,10 +2,12 @@
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 
 -- ─── Cron jobs (shared pg_cron: every RaineInvest job is named invest-*) ───
--- invest-agent-trade, invest-position-manager, invest-exness-history-sync and
--- invest-weekend-defense act on the MetaApi broker account (position-manager
--- cancels any broker pending order > 8h old that is not in the database).
--- Schedule them only once RaineInvest has its own trades and live trading is approved.
+-- invest-position-manager, invest-exness-history-sync and invest-weekend-defense
+-- act on the MetaApi broker account, but only on orders and positions the
+-- platform placed (their IDs are in invest.user_trades). Orders and positions
+-- opened by hand on the same account are never cancelled, closed or modified.
+-- invest-agent-trade is defined below but not scheduled: agent-trade ignores an
+-- empty body, and position-manager already runs the pending-order executor.
 -- ─── Schedule (all times UTC; cron does not follow daylight saving) ───
 -- Paced to the agents' own gates and candle closes:
 --  * agent-news at :55, so the bias is fresh when agent-day runs at :01.
