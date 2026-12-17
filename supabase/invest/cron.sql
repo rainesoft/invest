@@ -2,18 +2,22 @@
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 
 -- ─── Cron jobs (shared pg_cron: every RaineInvest job is named invest-*) ───
-SELECT cron.schedule('invest-agent-day', '*/30 * * * *', $cron$
-  SELECT net.http_post(
-      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
-      headers := jsonb_build_object(
-        'Content-Type', 'application/json',
-        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
-      ),
-      body := '{}'::jsonb,
-      timeout_milliseconds := 150000
-    );
-$cron$);
-SELECT cron.schedule('invest-agent-news', '0 * * * *', $cron$
+-- invest-agent-trade, invest-position-manager, invest-exness-history-sync and
+-- invest-weekend-defense act on the MetaApi broker account (position-manager
+-- cancels any broker pending order > 8h old that is not in the database).
+-- Schedule them only once RaineInvest has its own trades and live trading is approved.
+-- ─── Schedule (all times UTC; cron does not follow daylight saving) ───
+-- Paced to the agents' own gates and candle closes:
+--  * agent-news at :55, so the bias is fresh when agent-day runs at :01.
+--  * agent-day trades 30m bars: one minute after each close (:01/:31), only
+--    06:00-18:00 on weekdays (its liquidity gates skip non-crypto symbols
+--    18:30-06:00); crypto alone runs hourly the rest of the time.
+--  * agent-swing trades 1D bars: once just after the 22:00 daily close (after
+--    the 21:00-22:15 rollover gate) plus once at the London open (US indices:
+--    the New York open). Jobs are staggered and forex is split in two so each
+--    run stays well inside the 150s limit.
+--  * US stocks: 14:45, 15 minutes after the winter NYSE open (13:45 in summer).
+SELECT cron.schedule('invest-agent-news', '55 * * * *', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-news',
       headers := jsonb_build_object(
@@ -24,9 +28,9 @@ SELECT cron.schedule('invest-agent-news', '0 * * * *', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-sre', '15 * * * *', $cron$
+SELECT cron.schedule('invest-agent-day', '1,31 6-17 * * 1-5', $cron$
   SELECT net.http_post(
-      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-sre',
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
       headers := jsonb_build_object(
         'Content-Type', 'application/json',
         'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
@@ -35,7 +39,51 @@ SELECT cron.schedule('invest-agent-sre', '15 * * * *', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-swing-commodities', '4 */4 * * 1-5', $cron$
+SELECT cron.schedule('invest-agent-day-crypto', '1 0-5,18-23 * * 1-5', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["BTCUSD", "ETHUSD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-day-crypto-weekend', '1 * * * 0,6', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["BTCUSD", "ETHUSD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-swing-fx-majors-close', '20 22 * * 0-4', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-swing-fx-crosses-close', '23 22 * * 0-4', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["USDCHF", "NZDUSD", "EURJPY", "GBPJPY"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-swing-commodities-close', '26 22 * * 0-4', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
@@ -46,29 +94,7 @@ SELECT cron.schedule('invest-agent-swing-commodities', '4 */4 * * 1-5', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-swing-crypto', '2 */3 * * *', $cron$
-  SELECT net.http_post(
-      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
-      headers := jsonb_build_object(
-        'Content-Type', 'application/json',
-        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
-      ),
-      body := '{"symbols": ["BTCUSD", "ETHUSD"]}'::jsonb,
-      timeout_milliseconds := 150000
-    );
-$cron$);
-SELECT cron.schedule('invest-agent-swing-forex', '0 */4 * * 1-5', $cron$
-  SELECT net.http_post(
-      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
-      headers := jsonb_build_object(
-        'Content-Type', 'application/json',
-        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
-      ),
-      body := '{"symbols": ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD", "EURJPY", "GBPJPY"]}'::jsonb,
-      timeout_milliseconds := 150000
-    );
-$cron$);
-SELECT cron.schedule('invest-agent-swing-indices', '6 */4 * * 1-5', $cron$
+SELECT cron.schedule('invest-agent-swing-indices-close', '29 22 * * 0-4', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
@@ -79,7 +105,51 @@ SELECT cron.schedule('invest-agent-swing-indices', '6 */4 * * 1-5', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-swing-stocks', '0 22 * * 0', $cron$
+SELECT cron.schedule('invest-agent-swing-fx-majors-london', '5 7 * * 1-5', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-swing-fx-crosses-london', '8 7 * * 1-5', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["USDCHF", "NZDUSD", "EURJPY", "GBPJPY"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-swing-commodities-london', '11 7 * * 1-5', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["XAUUSD", "XAGUSD", "UKOIL", "USOIL"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-swing-indices-ny', '35 14 * * 1-5', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["US30", "NAS100", "SPX500", "GER30", "JP225"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-swing-stocks', '45 14 * * 1-5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
@@ -90,14 +160,26 @@ SELECT cron.schedule('invest-agent-swing-stocks', '0 22 * * 0', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-swing-stocks-daily', '30 13 * * 1-5', $cron$
+SELECT cron.schedule('invest-agent-swing-crypto', '5 0,12 * * *', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
         'Content-Type', 'application/json',
         'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
       ),
-      body := '{"symbols": ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "TSLA", "META"]}'::jsonb,
+      body := '{"symbols": ["BTCUSD", "ETHUSD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+-- ─── Monitoring, outcomes and the daily drawdown reset ───
+SELECT cron.schedule('invest-agent-sre', '15 * * * *', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-sre',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{}'::jsonb,
       timeout_milliseconds := 150000
     );
 $cron$);
