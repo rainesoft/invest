@@ -8,6 +8,7 @@ import { isMarketOpen, isCrypto, isIndex } from "../../../packages/core/market.t
 
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
+import { validateLevels } from "../../../packages/strategy/levels.ts";
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
@@ -104,13 +105,13 @@ export function calculateFibonacciLevels(high: number[], low: number[], close: n
   if (direction === "BULLISH_RETRACEMENT") {
     extensions = extensionRatios.map((r) => ({
       label: `${(r * 100).toFixed(1)}% ext`,
-      price: Number((swing_low - swing_range * (r - 1)).toFixed(5)),
+      price: Number((swing_high + swing_range * (r - 1)).toFixed(5)),
       pct: r,
     }));
   } else {
     extensions = extensionRatios.map((r) => ({
       label: `${(r * 100).toFixed(1)}% ext`,
-      price: Number((swing_high + swing_range * (r - 1)).toFixed(5)),
+      price: Number((swing_low - swing_range * (r - 1)).toFixed(5)),
       pct: r,
     }));
   }
@@ -464,7 +465,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
         calculated_rr_to_tp3: null,
         fibonacci_rationale: args.fib_entry_level || "",
         market_structure: args.market_structure,
-        recommended_direction: args.direction || args.recommended_direction,
+        recommended_direction: args.recommended_direction || args.direction,
         strategy_applied: args.strategy_applied,
         execution_parameters: {
           entry_type: args.order_type,
@@ -475,7 +476,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
           take_profit_2: args.take_profit_2,
           take_profit_3: args.take_profit_3
         },
-        confidence_score: args.confidence_score,
+        confidence_score: Math.max(0, Math.min(95, Number(args.confidence_score) || 0)),
         swing_rationale: {
           fib_entry_level: args.fib_entry_level || "",
           structural_confirmation: args.structural_confirmation || "",
@@ -486,6 +487,28 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
           tp3_rationale: args.tp3_rationale || ""
         }
       };
+
+      // Pass the model's win-probability estimate through to the Kelly calibration step
+      // (it was previously dropped, so calibration always started from 50%).
+      const rawProb = Number(args.probability_estimate);
+      (data as any).probability_estimate = Number.isFinite(rawProb) ? Math.max(1, Math.min(99, rawProb)) : 50;
+
+      // Reject levels that are not finite or sit on the wrong side of the entry.
+      const levelError = validateLevels(
+        data.recommended_direction,
+        Number(data.execution_parameters.suggested_entry_price),
+        Number(data.execution_parameters.suggested_stop_loss),
+        Number(data.execution_parameters.take_profit_1),
+        Number(data.execution_parameters.take_profit_2),
+      );
+      if (levelError) {
+        return {
+          recommended_direction: "NONE",
+          thought_process: `Model levels failed validation: ${levelError}`,
+          institutional_rationale: { directional_bias: `Invalid levels: ${levelError}` },
+          confidence_score: 0,
+        } as any;
+      }
 
       // Verify R:R math independently for TP2 (primary target)
       if (
