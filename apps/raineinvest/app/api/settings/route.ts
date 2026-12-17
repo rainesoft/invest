@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseServer } from '@lib/supabase-server';
 
 export async function GET(request: Request) {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
 
   const { data: { user } } = await supabase.auth.getUser();
 
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
 
   const { data: { user } } = await supabase.auth.getUser();
 

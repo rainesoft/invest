@@ -3,7 +3,7 @@ import { supabaseServer } from '@lib/supabase-server';
 
 export async function GET(request: Request) {
   try {
-    const supabase = supabaseServer();
+    const supabase = await supabaseServer();
     
     // Auth Check
     const { data: { user } } = await supabase.auth.getUser();
@@ -28,7 +28,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const supabase = supabaseServer();
+    const supabase = await supabaseServer();
     
     // Auth Check
     const { data: { user } } = await supabase.auth.getUser();

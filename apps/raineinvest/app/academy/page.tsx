@@ -9,7 +9,7 @@ export const metadata = {
 };
 
 export default async function AcademyPage() {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { data: { user } } = await supabase.auth.getUser();
   const isLoggedIn = !!user;
 
