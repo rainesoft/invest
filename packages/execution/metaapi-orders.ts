@@ -7,6 +7,15 @@
 
 export type ExecutionProvider = "metaapi" | "vps";
 
+/**
+ * Status for a new user_trades row. Only accounts with live execution on get a
+ * status that leads to a real order, whichever way orders are sent.
+ */
+export function newTradeStatus(provider: ExecutionProvider, isLive: boolean): "PROCESSING" | "VPS_PENDING" | "PAPER_OPEN" {
+  if (!isLive) return "PAPER_OPEN";
+  return provider === "vps" ? "VPS_PENDING" : "PROCESSING";
+}
+
 /** An unknown value throws: guessing where to send live orders is not safe. */
 export function parseExecutionProvider(value: string | undefined | null): ExecutionProvider {
   const v = (value ?? "").trim().toLowerCase();

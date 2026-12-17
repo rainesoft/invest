@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildOrder, clientIdFor, closePosition, isVpsActive, parseExecutionProvider, placeOrder, resolveBrokerSymbol,
+  buildOrder, clientIdFor, closePosition, isVpsActive, newTradeStatus, parseExecutionProvider, placeOrder, resolveBrokerSymbol,
 } from "./metaapi-orders.ts";
 
 const ID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
@@ -118,4 +118,11 @@ test("closing: rejection is an error, an already closed position is fine", async
   assert.equal((await closePosition(broker({ "/trade": reject, "/positions/9": { id: "9" } }).cfg, "9")).ok, false);
   assert.equal((await closePosition(broker({ "/trade": reject }).cfg, "9")).ok, true);
   assert.equal((await closePosition(broker({ "/trade": done }).cfg, "9")).ok, true);
+});
+
+test("only live accounts get a status that leads to a real order", () => {
+  assert.equal(newTradeStatus("metaapi", true), "PROCESSING");
+  assert.equal(newTradeStatus("vps", true), "VPS_PENDING");
+  assert.equal(newTradeStatus("metaapi", false), "PAPER_OPEN");
+  assert.equal(newTradeStatus("vps", false), "PAPER_OPEN");
 });
