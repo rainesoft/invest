@@ -31,7 +31,10 @@ async function create(params: Record<string, unknown>): Promise<any> {
     fallbacks: "default",
     ...params,
   } as any);
-  if (res.stop_reason === "refusal") throw new LlmRefusalError("Claude");
+  if (res.stop_reason === "refusal") {
+    // stop_details is informational and may be null; branch on stop_reason only.
+    throw new LlmRefusalError("Claude", res.stop_details?.category ?? null);
+  }
   return res;
 }
 
