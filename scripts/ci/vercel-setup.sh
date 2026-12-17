@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Create the RaineInvest Vercel project if it is missing, copy environment
-# variables into it from the CI environment, and attach the domains.
+# Check the RaineInvest Vercel project exists (create it only with
+# VERCEL_CREATE_PROJECT=true), copy environment variables into it from the CI
+# environment, and attach the domains.
 #
 # Needs VERCEL_TOKEN and VERCEL_PROJECT_NAME. Optional: VERCEL_SCOPE (team
-# slug; leave empty for a personal account), VERCEL_ROOT_DIR, VERCEL_DOMAINS.
+# slug; leave empty for a personal account), VERCEL_ROOT_DIR, VERCEL_DOMAINS,
+# VERCEL_CREATE_PROJECT.
 #
 # Usage: vercel-setup.sh NAME [NAME...]
 # Each NAME is read from the environment variable of the same name. Empty or
@@ -41,7 +43,10 @@ api_error() { jq -r '.error.message // .error.code // "unknown error"' "$tmp/res
 
 # 1. Project: create it if missing, then make sure its build settings are right.
 vercel_api GET "/v9/projects/${VERCEL_PROJECT_NAME}"
-if [[ "$code" == "404" ]]; then
+if [[ "$code" == "404" && "${VERCEL_CREATE_PROJECT:-false}" != "true" ]]; then
+  echo "::error::Vercel project ${VERCEL_PROJECT_NAME} not found in scope '${VERCEL_SCOPE:-personal account}'. Check VERCEL_PROJECT_NAME and VERCEL_SCOPE, or set the variable VERCEL_CREATE_PROJECT=true to create it."
+  exit 1
+elif [[ "$code" == "404" ]]; then
   jq -n --arg n "$VERCEL_PROJECT_NAME" --arg r "$root_dir" \
     '{name: $n, framework: "nextjs", rootDirectory: $r}' > "$tmp/body"
   vercel_api POST "/v11/projects" "$tmp/body"
