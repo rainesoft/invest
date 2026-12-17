@@ -140,6 +140,9 @@ export default function WalletPage() {
       const data = await res.json();
 
       if (data.authorization_url) {
+        if (data.charge_currency && data.charge_amount) {
+          toast.success(`Redirecting to Paystack to pay ${data.charge_currency} ${Number(data.charge_amount).toFixed(2)}`);
+        }
         window.location.href = data.authorization_url;
       } else {
         toast.error(data.error || 'Failed to initialize deposit');
@@ -314,6 +317,9 @@ export default function WalletPage() {
                 placeholder="0.00"
                 style={{ width: '100%', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', padding: '12px 16px', color: '#fff', fontSize: '15px', outline: 'none' }}
               />
+              <p style={{ fontSize: '12px', color: '#9ca3af', marginTop: '8px', lineHeight: 1.5 }}>
+                Paystack charges you in Ghana cedis (GHS) at today&apos;s exchange rate. Your wallet is credited the amount above in US dollars.
+              </p>
             </div>
             <button
               type="submit"
