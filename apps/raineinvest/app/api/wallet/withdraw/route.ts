@@ -22,9 +22,26 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { amount, currency, walletId, destination } = await req.json();
-    if (!amount || !currency || !walletId || !destination) {
+    const { amount: rawAmount, currency, walletId, destination: rawDestination } = await req.json();
+    if (!rawAmount || !currency || !walletId || !rawDestination) {
       return NextResponse.json({ error: 'Amount, currency, walletId, and destination are required' }, { status: 400 });
+    }
+
+    const amount = Math.round(Number(rawAmount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount < 1) {
+      return NextResponse.json({ error: 'The smallest withdrawal is 1.00' }, { status: 400 });
+    }
+
+    // An admin pays by hand, so these have to be details a person can send money to.
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 100) : '');
+    const destination = {
+      method: rawDestination.method === 'mobile_money' ? 'mobile_money' : 'bank',
+      provider: text(rawDestination.provider),
+      account_name: text(rawDestination.account_name),
+      account_number: text(rawDestination.account_number),
+    };
+    if (!destination.provider || !destination.account_name || !destination.account_number) {
+      return NextResponse.json({ error: 'Bank or network, account name and account number are required' }, { status: 400 });
     }
 
     const reference = `WDL-${crypto.randomUUID()}`;
@@ -51,7 +68,7 @@ export async function POST(req: Request) {
       .eq('id', withdrawalId)
       .single();
 
-    // The transfer is now queued and scheduled for the 1st or 15th.
+    // An admin pays it by hand, normally on the 1st or 15th.
     return NextResponse.json({ 
       status: 'SCHEDULED',
       reference: reference,

@@ -38,7 +38,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: data.error || 'Failed to clear deposit' }, { status: res.status });
     }
 
-    return NextResponse.json({ success: true, broker_sync: data.broker_sync });
+    return NextResponse.json({ success: true });
     
   } catch (error: any) {
     console.error('Admin Deposit Approve Error:', error);
