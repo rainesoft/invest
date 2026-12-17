@@ -8,7 +8,22 @@ description: Complete instructions and scripts to execute AI trading agents (age
 This skill outlines the process for executing the full multi-agent trading pipeline (`agent-news`, `agent-day`, `agent-swing`) against the production environment and analyzing generated signals for S-Tier and A-Tier confluence.
 
 > [!IMPORTANT]
-> **Live Execution Expected**: Running these agents against the production database generates live S-Tier and A-Tier signals that are automatically routed, risk-sized, and executed on connected live MT5 broker accounts via the PAMM Execution Desk / VPS Engine.
+> **Execution depends on live state, so check it before every run.** New signals fire database triggers:
+> - `on_signal_execute` calls `agent-trade` for APPROVED signals. It places broker orders only for users with funded `user_risk_settings` (`portfolio_capital > 0`). With none, it marks the signal `REJECTED` ("No funded PAMM users found").
+> - `on_signal_generated` calls `telegram-broadcast` (users with a `telegram_chat_id` only).
+> - `on_signal_rejected` calls `agent-trade` `AUTO_EJECT`.
+>
+> Before a run, check funded users, Telegram-linked users and `SCOUT_DRY_RUN`:
+> ```sql
+> select count(*) filter (where portfolio_capital > 0) funded from invest.user_risk_settings;
+> ```
+> Never run against production while funded users exist unless the owner has approved live execution.
+
+> [!WARNING]
+> **Known side effects of a manual run** (as of Dec 2026):
+> - `agent-news` posts MACRO CATALYST cards to the `TELEGRAM_CHAT_ID` channel even when `SCOUT_DRY_RUN=true`. Dry run gates only its rule-based queueing.
+> - `agent-day` inserts signals as `APPROVED` even with `is_manual: true`, which is eligible for execution. `agent-swing` uses `PENDING_APPROVAL` when manual.
+> - Example prices further down (gold $4,400, BTC $79k, UKOIL $102) are historical. Never reuse them as current levels; pull live prices (see `.agents/AGENTS.md` data hierarchy).
 
 ---
 
@@ -45,13 +60,31 @@ The trading framework operates as a coordinated Hive Mind:
 
 ## 2. Prerequisites & Environment Setup
 
-You will need the production `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_URL` in your `.env` file to authenticate HTTP POST requests.
-
-Ensure your root `.env` contains:
+### 2.1 With a local service key
+`scripts/call_agents.mjs` needs the production `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_URL` in the root `.env` (never commit it; the repo is public):
 ```env
 SUPABASE_URL="https://gllwpzoiiqajxqznwago.supabase.co"
-SUPABASE_SERVICE_ROLE_KEY="eyJh..."
+SUPABASE_SERVICE_ROLE_KEY="<legacy service_role key>"
 ```
+
+### 2.2 Without local keys (Supabase MCP / SQL)
+If you only have SQL access (for example the Supabase MCP `execute_sql` tool), call the agents from inside the database with `pg_net`. The cron secret comes from Vault, so no key ever leaves the server:
+```sql
+select net.http_post(
+  url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
+  headers := jsonb_build_object(
+    'Content-Type','application/json',
+    'x-cron-secret',(select decrypted_secret from vault.decrypted_secrets where name='invest_cron_secret')),
+  body := '{"symbols":["XAUUSD","XAGUSD","UKOIL","BTCUSD"],"is_manual":true,"timeframe":"1D"}'::jsonb,
+  timeout_milliseconds := 150000) as request_id;
+-- one symbol per request keeps each call under the 150 s limit
+select id, status_code, left(content::text, 2000) from net._http_response where id = <request_id>;
+```
+Run `agent-news` (body `{}`) first, then `agent-day` (`"timeframe":"30m"`) and `agent-swing` (`"timeframe":"1D"`). Never select `decrypted_secret` on its own, and never print it.
+
+### 2.3 Data the agents need
+- `market_data_pti` must hold recent bars from the VPS. If it is empty, the agents fall back to MetaAPI, which needs the MetaAPI token and a deployed account.
+- Check freshness first: `select symbol, max(time) from invest.market_data_pti group by 1;`
 
 ---
 
@@ -213,6 +246,21 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
     - Prioritize capital allocation to setups with $EV > 1.0R$ and asymmetric upside multipliers.
 
 ---
+
+## 9b. Troubleshooting: zero signals
+
+1. **Every rejection reads "Claude declined this request (refusal)"**:
+   - Claude returned `stop_reason: "refusal"`, which `packages/core/llm/claude.ts` raises as `LlmRefusalError`.
+   - Cause: the evaluation prompts in `agent-swing` and `agent-day` contain coercive directives ("You MUST originate S-Tier and A-Tier trades", "Do NOT look for reasons to reject", "DO NOT REJECT") inside a trading-decision request.
+   - Fix it in code: remove those directives, let the model reject freely, and compute tiers deterministically.
+   - Short-term workaround: retry on the other provider (`AI_PROVIDER=openai`) or catch `LlmRefusalError` and fall back per call.
+   - Do not "solve" it by adding more pressure to the prompt.
+2. **Every rejection reads "No funded PAMM users found"**: the signal was generated, but `agent-trade` had no one to execute for. That is the expected safe state before launch.
+3. **Empty `market_data_pti`**: the VPS feed is down. Fix the feed rather than trading on web prices.
+4. **News quality**: `agent-news` can ingest stale headlines (months old), quiz or junk titles, and contradicting biases for the same symbol (for example XAUUSD BULLISH and BEARISH in one run). Check `market_context` before trusting a +20 news boost.
+
+> [!CAUTION]
+> Sections 8, 9 and 15-30 describe ways to "elevate" setups into S-Tier: limit-order re-anchoring, +20 boosts and solver tricks. Moving the entry improves R:R, but it does not make a setup more likely to work, and an unfilled limit order earns nothing. Treat S-Tier as earned confluence (trend + level + catalyst aligned) and never as a target to optimise towards.
 
 ## 10. Operational Best Practices & Pipeline Optimization
 
