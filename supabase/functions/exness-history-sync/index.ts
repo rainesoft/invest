@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { isVpsActive, parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
@@ -183,10 +184,8 @@ serve(async (req) => {
       .eq("is_master_account", true)
       .maybeSingle();
 
-    const vpsMinsAgo = vpsRisk?.vps_last_heartbeat
-      ? (Date.now() - new Date(vpsRisk.vps_last_heartbeat).getTime()) / 60000
-      : 999;
-    const isVpsPrimaryActive = vpsMinsAgo <= 5.0;
+    const executionProvider = parseExecutionProvider(Deno.env.get("EXECUTION_PROVIDER"));
+    const isVpsPrimaryActive = isVpsActive(executionProvider, vpsRisk?.vps_last_heartbeat, Date.now(), 5 * 60_000);
 
     // Filter trades that genuinely need historical deal reconciliation:
     // 1. Trades marked CLOSED / VPS_CLOSE with profit_usd IS NULL (awaiting final PnL)
@@ -207,7 +206,9 @@ serve(async (req) => {
     const tradesNeedingDeals: any[] = [];
     if (openTrades && openTrades.length > 0) {
       for (const t of openTrades) {
-        const isCancelled = !t.open_price || 
+        // With MetaApi, a limit order can fill and close between two sweeps before its open price is
+        // recorded, so a missing price alone does not prove it never traded.
+        const isCancelled = (executionProvider === "vps" && !t.open_price) ||
           (t.error_message && (t.error_message.includes("cancelled") || t.error_message.includes("Missed Fill") || t.error_message.includes("Duplicate Stack Liquidation")));
         if (isCancelled && (t.status === "CLOSED" || t.status === "VPS_CLOSE")) {
           await supabase.from("user_trades").update({
