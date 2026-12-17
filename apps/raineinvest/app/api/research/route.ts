@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
+import { requireAdmin } from '@lib/require-admin';
 
 export async function POST(req: Request) {
+  // Every call runs the AI agents, which costs money
+  const { response } = await requireAdmin(req);
+  if (response) return response;
+
   try {
     const { symbol, timeframe } = await req.json();
 
