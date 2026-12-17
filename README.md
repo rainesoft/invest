@@ -130,6 +130,117 @@ Rainesoft Technology Institute, which owns the `public` schema. Every RaineInves
 
 ---
 
+## 🧰 Setting Up the Project from Scratch
+
+Do these steps in order. Never paste secret values into issues, PRs, chat or code: the repo is public.
+
+### 1. Supabase (shared Rainesoft project)
+
+1. In the project `gllwpzoiiqajxqznwago`, go to Dashboard → Settings → API → **Exposed schemas** and add `invest`.
+2. Apply the migrations in `supabase/migrations/`. They only touch the `invest` schema.
+   **Never** apply `supabase/migrations_legacy_public/`.
+3. Create a personal access token (supabase.com → Account → Access Tokens) for the `SUPABASE_ACCESS_TOKEN` secret below.
+
+### 2. GitHub secrets and variables
+
+Add these in GitHub → repo **Settings → Secrets and variables → Actions**. GitHub is the source of truth: the deploy
+workflows copy these values into Supabase, Vault and Vercel on every run. An empty value means "leave the current value alone".
+
+**Secrets** (Secrets tab):
+
+| Name | Needed for | Required? | Where to get it / what it is |
+|---|---|---|---|
+| `SUPABASE_ACCESS_TOKEN` | Both deploys | **Yes** | Supabase personal access token (step 1.3). |
+| `VERCEL_TOKEN` | Web deploy | **Yes** | vercel.com → Account Settings → Tokens. Scope it to the `rainesoft` team and give it an expiry date. |
+| `CRON_SECRET` | Functions | **Yes** | A random string you generate. pg_cron sends it as `x-cron-secret`; also written to Vault as `invest_cron_secret`. |
+| `WEBHOOK_SECRET` | Functions | **Yes** | A random string you generate. Database webhooks send it as `x-webhook-secret`; also written to Vault as `invest_webhook_secret`. |
+| `ADMIN_SECRET_KEY` | Functions + web | **Yes** | A random string you generate. Shared by the admin deposit-approval route and `agent-treasury`. |
+| `ANTHROPIC_API_KEY` | Functions | **Yes** if `AI_PROVIDER=claude` | Claude Console → API keys. |
+| `OPENAI_API_KEY` | Functions | If `AI_PROVIDER=openai`, or as the refusal fallback | platform.openai.com → API keys. |
+| `AZURE_OPENAI_API_KEY` | Functions | Only with Azure OpenAI | Azure portal. Also needs the `AZURE_OPENAI_*` variables. |
+| `META_API_TOKEN` | Functions | **Yes** (market data + execution) | MetaApi dashboard → API token. |
+| `META_API_ACCOUNT_ID` | Functions | **Yes** | MetaApi dashboard → your MT5 account ID. |
+| `PAYSTACK_SECRET_KEY` | Functions + web | **Yes** | Paystack → Settings → API Keys & Webhooks. Also used to verify webhook signatures. |
+| `TAVILY_API_KEY` | Functions | **Yes** (agent-news search) | tavily.com → API keys. |
+| `TELEGRAM_BOT_TOKEN` | Functions | **Yes** for alerts and signals | Telegram @BotFather. |
+| `TELEGRAM_CHAT_ID` | Functions | **Yes** for alerts | ID of the admin channel or chat that receives alerts and macro cards. |
+| `TELEGRAM_WEBHOOK_SECRET` | Functions | No | Derived from `WEBHOOK_SECRET` when unset. If you set it, use only letters, digits, `_` and `-`. |
+| `RESEND_API_KEY` | Functions | No (emails are skipped without it) | resend.com → API keys. |
+| `VPS_SECRET_KEY` | Functions | Only with the MT5 VPS bridge | A random string you generate; the VPS EA must use the same value. |
+| `UNKEY_ROOT_KEY` | Web | No (public signals API) | unkey.com → root key. |
+
+**Variables** (Variables tab). Most of these may also be stored as secrets:
+
+| Name | Default | Purpose |
+|---|---|---|
+| `SUPABASE_PROJECT_REF` | `gllwpzoiiqajxqznwago` | Supabase project to deploy to. |
+| `AI_PROVIDER` | `claude` | `claude` or `openai`. Switches every agent's LLM. |
+| `CLAUDE_MODEL` / `OPENAI_MODEL` | `claude-opus-5-5` / `gpt-6-astra` | Model overrides. |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION` | none | Only with Azure OpenAI. |
+| `EXECUTION_PROVIDER` | `metaapi` | `metaapi` or `vps` (see *Execution provider* above). |
+| `META_API_BASE_URL` | London client API (`https://mt-client-api-v1.london.agiliumtrade.ai`) | MetaApi trading API URL for your account's region. |
+| `METAAPI_REGION` | `new-york` | Region of your MetaApi account, e.g. `london`. |
+| `SCOUT_DRY_RUN` | none | Set to `true` until live trading is approved. agent-news then logs instead of queueing trades. |
+| `WEEKEND_DEFENSE_DRY_RUN` | none | Set to `true` until you want the weekend kill-switch to close positions. |
+| `SCOUT_RISK_USD` | `500` | Dollar risk per trade that agent-news sizes its scout trades with. |
+| `RESEARCH_SYMBOLS`, `SWING_SYMBOLS` | built-in lists | Comma-separated symbols the agents scan. |
+| `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | none | Paystack public key (`pk_live_...`). **Required** for checkout. |
+| `NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE` | none | Plan code of the Alpha subscription in Paystack (step 5). |
+| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | none | Bot username (without `@`) for the "connect Telegram" link. |
+| `NEXT_PUBLIC_SITE_URL` | `https://raineinvest.com` | Public site URL. |
+| `VERCEL_SCOPE` | `rainesoft` | Vercel team slug. |
+| `VERCEL_PROJECT_NAME` | `invest` | Vercel project name. |
+| `VERCEL_CREATE_PROJECT` | `false` | Set to `true` to let the workflow create a missing Vercel project. |
+
+**Set automatically, so you don't add them anywhere:**
+- `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`: Supabase provides them to functions. The web deploy reads them from the Supabase Management API.
+- `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`: same.
+- Vault secret `invest_service_role_key`: written by the functions deploy from the legacy service_role key.
+
+**Optional web-only settings.** These are not synced from GitHub, so set them in Vercel → Project → Settings → Environment Variables if you need them:
+- `PAYSTACK_CHARGE_CURRENCY` (default `GHS`)
+- `FX_MARGIN_PCT` (default `0`; a fraction, max `0.1`)
+- `DEPOSIT_MIN_USD` (default `1`)
+
+### 3. Check the configuration
+
+Run **Actions → check-config → Run workflow**. It lists every secret and variable as set or MISSING, without
+printing any values, and checks that the Supabase and Vercel tokens work.
+
+### 4. Deploy the Edge Functions
+
+Run **Actions → deploy-supabase-functions → Run workflow**. It syncs function secrets and Vault secrets, deploys
+every function and registers the Telegram webhook. See *Edge Function Deploys* below.
+
+### 5. Paystack
+
+1. In Paystack → Settings → API Keys & Webhooks, set the webhook URL to
+   `https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/paystack-webhook`.
+2. Create the Alpha subscription plan **in GHS**, because Paystack Ghana can't charge USD. Save its plan code as
+   `NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE`.
+
+### 6. Schedule the agents
+
+After step 4 has run (functions deployed and `invest_*` Vault secrets present), run `supabase/invest/cron.sql`
+in the SQL editor. It creates the `invest-*` pg_cron jobs.
+
+### 7. Deploy the web app (Vercel)
+
+1. Create the project `invest` in the `rainesoft` Vercel team, or set `VERCEL_CREATE_PROJECT=true`.
+2. Run **Actions → deploy-web → Run workflow**. It sets the root directory (`apps/raineinvest`), copies the
+   environment variables, attaches `raineinvest.com` / `www.raineinvest.com` and deploys to production.
+3. Point the domains' DNS at Vercel if the workflow warns that a domain is not verified.
+
+### 8. First admin and go-live checks
+
+1. Sign up on the site. Then promote yourself in SQL:
+   `update invest.users set is_admin = true where email = '<you>';`
+2. Test a deposit, a withdrawal and the admin approval buttons with small amounts.
+3. Keep `SCOUT_DRY_RUN=true` and `WEEKEND_DEFENSE_DRY_RUN=true` until live trading is approved.
+   Signals are only executed for users with funded `invest.user_risk_settings`.
+
+---
+
 ## 🚀 Local Development Quick Start
 
 1. **Install Dependencies**
@@ -188,15 +299,7 @@ from **Actions → deploy-supabase-functions → Run workflow**. It:
 
 It never runs database migrations.
 
-**Setup** (GitHub → Settings → Secrets and variables → Actions):
-
-- **Required secret:** `SUPABASE_ACCESS_TOKEN`, a personal access token from supabase.com → Account → Access Tokens.
-- **Function secrets:** `ANTHROPIC_API_KEY`, `CRON_SECRET`, `WEBHOOK_SECRET`, `VPS_SECRET_KEY`, `ADMIN_SECRET_KEY`,
-  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `META_API_TOKEN`, `META_API_ACCOUNT_ID`, `PAYSTACK_SECRET_KEY`,
-  `RESEND_API_KEY`, `TAVILY_API_KEY`, and optionally `OPENAI_API_KEY` / `AZURE_OPENAI_API_KEY`.
-- **Settings** (variables or secrets): `AI_PROVIDER`, `EXECUTION_PROVIDER`, `CLAUDE_MODEL`, `OPENAI_MODEL`, `AZURE_OPENAI_ENDPOINT`,
-  `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `META_API_BASE_URL`, `METAAPI_REGION`, `RESEARCH_SYMBOLS`,
-  `SWING_SYMBOLS`, `SCOUT_RISK_USD`, `SCOUT_DRY_RUN`, `WEEKEND_DEFENSE_DRY_RUN`.
+**Setup:** the secrets and variables it uses are listed in *Setting Up the Project from Scratch → 2*.
 
 **Rules:**
 
@@ -224,16 +327,11 @@ workspace files, and by hand from **Actions → deploy-web → Run workflow**. I
 3. Attaches `raineinvest.com` and `www.raineinvest.com`, and warns if a domain is not verified.
 4. Deploys to production with the Vercel CLI. Vercel builds the app.
 
-The Vercel project is not connected to Git: this workflow is how production is deployed.
+If the Vercel project is also connected to Git, Vercel builds every push and PR as well; this workflow is what
+sets the project's settings and environment variables. Vercel installs dependencies with npm, because
+`pnpm-lock.yaml` is gitignored, so every dependency must install cleanly with plain `npm install`.
 
-**Setup** (GitHub → Settings → Secrets and variables → Actions):
-
-- **Required secrets:** `VERCEL_TOKEN` (vercel.com → Account Settings → Tokens; give it an expiry date) and
-  `SUPABASE_ACCESS_TOKEN`.
-- **App secrets:** `ADMIN_SECRET_KEY`, `PAYSTACK_SECRET_KEY`, and optionally `UNKEY_ROOT_KEY`.
-- **Variables:** `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`, `NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE`,
-  `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`, `NEXT_PUBLIC_SITE_URL` (default `https://raineinvest.com`),
-  `VERCEL_SCOPE` (Vercel team slug; default `rainesoft`) and `VERCEL_PROJECT_NAME` (default `invest`).
+**Setup:** the secrets and variables it uses are listed in *Setting Up the Project from Scratch → 2*.
 
 The same rules apply as above: GitHub is the source of truth, and an empty value leaves the Vercel value alone.
 
