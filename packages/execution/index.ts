@@ -354,11 +354,61 @@ export function resampleBars(bars30m: any[], targetTimeframe: string): Bar[] {
   return resampled;
 }
 
+/** Length of one bar in ms for '30m', '15Min', '1H', '4h', '1D', 'M30', 'H4', 'D1', '1w'. Null if unknown. */
+export function timeframeMs(timeframe: string): number | null {
+  const tf = timeframe.trim().toLowerCase();
+  const unitMs: Record<string, number> = { m: 60_000, min: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+  let m = tf.match(/^(\d+)\s*(min|m|h|d|w)$/);
+  if (m) return Number(m[1]) * unitMs[m[2]];
+  m = tf.match(/^(m|h|d|w)(\d+)$/);
+  if (m) return Number(m[2]) * unitMs[m[1]];
+  return null;
+}
+
+/**
+ * Is a cached series recent enough to stand in for live data? Its newest bar
+ * must be the forming bar or the last closed one (opened less than two bar
+ * lengths ago), so a decision never runs on a candle that closed hours ago.
+ * Non-crypto markets are closed at the weekend, so up to 72h is accepted then.
+ */
+function cacheIsFresh(symbol: string, timeframe: string, latestTs: number): boolean {
+  const age = Date.now() - latestTs;
+  const day = new Date().getUTCDay();
+  const isCryptoSym = /BTC|ETH|XRP|SOL|ADA/.test(symbol);
+  if ((day === 0 || day === 6) && !isCryptoSym) return age < 72 * 3_600_000;
+  const barMs = timeframeMs(timeframe) ?? 3_600_000;
+  return age < 2 * barMs + 5 * 60_000;
+}
+
+/**
+ * Bars for the agents, oldest first.
+ *
+ * When MetaApi credentials are set, live candles come first: the cache used to
+ * be read first and accepted 30m bars up to 4h old (daily bars up to 48h), so
+ * most runs re-scored stale candles. The cache is now only a fallback when the
+ * live fetch fails, and only if it still holds the last closed bar.
+ */
 export async function fetchPaperBars(
   symbol: string,
   timeframe = '1h',
   limit = 100,
   supabase?: any
+): Promise<Bar[]> {
+  const hasLiveFeed = Boolean(getEnv('META_API_TOKEN') && getEnv('META_API_ACCOUNT_ID'));
+  if (hasLiveFeed) {
+    const live = await fetchBarsImpl(symbol, timeframe, limit, supabase, true);
+    if (live.length > 0) return live;
+    console.warn(`[Bars] Live MetaApi fetch returned nothing for ${symbol} ${timeframe}; trying the cache.`);
+  }
+  return fetchBarsImpl(symbol, timeframe, limit, supabase, false);
+}
+
+async function fetchBarsImpl(
+  symbol: string,
+  timeframe: string,
+  limit: number,
+  supabase: any,
+  skipCache: boolean
 ): Promise<Bar[]> {
   try {
     let settings = { active_broker: 'ALPACA' } as any;
@@ -368,7 +418,7 @@ export async function fetchPaperBars(
       if (data) settings = data;
       
       // Zero-MetaAPI Cache Check: Check if VPS pushed fresh data for this timeframe
-      const { data: cachedBars } = await supabase
+      const { data: cachedBars } = skipCache ? { data: null } : await supabase
         .from('market_data_pti')
         .select('*')
         .eq('symbol', symbol)
@@ -381,30 +431,7 @@ export async function fetchPaperBars(
         const latestTs = new Date(cachedBars[0].ts).getTime();
         const now = new Date().getTime();
         
-        const tfLower = timeframe.toLowerCase();
-        
-        // Dynamically enforce timeframe-appropriate cache freshness limits
-        let maxAgeMs = 4 * 60 * 60 * 1000; // Default: 4 hours for intraday (1m, 5m, 15m, 30m, 1h)
-        if (tfLower.includes('d')) {
-          maxAgeMs = 48 * 60 * 60 * 1000; // 48 hours for Daily candles
-        } else if (tfLower.includes('w')) {
-          maxAgeMs = 14 * 24 * 60 * 60 * 1000; // 14 days for Weekly candles
-        } else if (tfLower.includes('4h')) {
-          maxAgeMs = 12 * 60 * 60 * 1000; // 12 hours for 4H candles
-        }
-        
-        // Check if today is a weekend
-        const today = new Date().getUTCDay(); // 0 = Sunday, 6 = Saturday
-        const isWeekend = today === 0 || today === 6;
-        
-        if (isWeekend) {
-          const isCrypto = symbol.includes("BTC") || symbol.includes("ETH") || symbol.includes("XRP") || symbol.includes("SOL") || symbol.includes("ADA");
-          if (!isCrypto && !tfLower.includes('d') && !tfLower.includes('w')) {
-            maxAgeMs = 72 * 60 * 60 * 1000; // Cap weekend gap to 72h (preventing 7-day stale freezes)
-          }
-        }
-
-        if (now - latestTs < maxAgeMs && cachedBars.length >= Math.min(limit, 50)) {
+        if (cacheIsFresh(symbol, timeframe, latestTs) && cachedBars.length >= Math.min(limit, 50)) {
           // Reverse because we want oldest first for the indicator logic
           return cachedBars.reverse().map((b: any) => ({
             t: b.ts, o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c), v: Number(b.v)
@@ -416,7 +443,7 @@ export async function fetchPaperBars(
 
       // If direct cached bars for the requested timeframe are missing or cold:
       // Try resampling from 30m candles available in market_data_pti
-      const { data: base30mBars } = await supabase
+      const { data: base30mBars } = skipCache ? { data: null } : await supabase
         .from('market_data_pti')
         .select('*')
         .eq('symbol', symbol)
@@ -427,16 +454,9 @@ export async function fetchPaperBars(
       if (base30mBars && base30mBars.length > 0) {
         const resampled = resampleBars(base30mBars, timeframe.toLowerCase());
         if (resampled && resampled.length > 0) {
-          const latestTs = new Date(resampled[resampled.length - 1].t).getTime();
-          const now = new Date().getTime();
-          let maxAgeMs = 4 * 60 * 60 * 1000;
-          const today = new Date().getUTCDay();
-          const isWeekend = today === 0 || today === 6;
-          if (isWeekend) {
-            const isCrypto = symbol.includes("BTC") || symbol.includes("ETH") || symbol.includes("XRP") || symbol.includes("SOL") || symbol.includes("ADA");
-            if (!isCrypto) maxAgeMs = 48 * 60 * 60 * 1000;
-          }
-          if ((now - latestTs < maxAgeMs || isWeekend) && resampled.length >= Math.min(limit, 50)) {
+          // The newest 30m bar must be current, whatever the target timeframe.
+          const latestBaseTs = new Date(base30mBars[0].ts).getTime();
+          if (cacheIsFresh(symbol, '30m', latestBaseTs) && resampled.length >= Math.min(limit, 50)) {
             return resampled.slice(-limit);
           } else {
             console.log(`[Resampled Bars Insufficient] ${symbol} ${timeframe} resampled only ${resampled.length} bars (needed ${Math.min(limit, 50)}+). Falling back to MetaApi.`);
@@ -505,7 +525,7 @@ export async function fetchPaperBars(
             for (let i = 0; i < rows.length; i += CHUNK) {
               await supabase.from('market_data_pti').upsert(
                 rows.slice(i, i + CHUNK),
-                { onConflict: 'symbol,timeframe,ts', ignoreDuplicates: true }
+                { onConflict: 'symbol,timeframe,ts' } // overwrite: a bar cached while forming gets its final values
               );
             }
           } catch (e) {
@@ -586,12 +606,12 @@ export async function fetchPaperBars(
                   revision: 0,
                   hash: `${b.t}_${b.o}_${b.c}`,
                 }));
-                // Insert in chunks, ignoring conflicts (rows may already exist)
+                // Upsert in chunks so bars cached while still forming are corrected
                 const CHUNK = 200;
                 for (let i = 0; i < rows.length; i += CHUNK) {
                   await supabase.from('market_data_pti').upsert(
                     rows.slice(i, i + CHUNK),
-                    { onConflict: 'symbol,timeframe,ts', ignoreDuplicates: true }
+                    { onConflict: 'symbol,timeframe,ts' } // overwrite: a bar cached while forming gets its final values
                   );
                 }
                 console.log(`[Cache Write-back] Stored ${bars.length} bars for ${symbol}/${tfNorm}`);
