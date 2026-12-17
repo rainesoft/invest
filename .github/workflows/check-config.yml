@@ -68,6 +68,9 @@ jobs:
             NEXT_PUBLIC_TELEGRAM_BOT_USERNAME NEXT_PUBLIC_SITE_URL VERCEL_SCOPE VERCEL_PROJECT_NAME
 
           # Non-secret settings whose exact value matters for safety.
+          if [ -z "$TELEGRAM_WEBHOOK_SECRET" ] && [ -n "$WEBHOOK_SECRET" ]; then
+            echo "  (TELEGRAM_WEBHOOK_SECRET is not needed: the functions deploy derives it from WEBHOOK_SECRET)"
+          fi
           echo "== Values of safety settings"
           echo "  SCOUT_DRY_RUN=${SCOUT_DRY_RUN:-<unset>}"
           echo "  WEEKEND_DEFENSE_DRY_RUN=${WEEKEND_DEFENSE_DRY_RUN:-<unset>}"
