@@ -1,5 +1,14 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import {
+  closePosition,
+  fetchBrokerSymbols,
+  isVpsActive,
+  parseExecutionProvider,
+  placeOrder,
+  type MetaApiConfig,
+  type OrderInput,
+} from "../../../packages/execution/metaapi-orders.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -9,6 +18,14 @@ const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
 const META_API_TOKEN = Deno.env.get("META_API_TOKEN");
 const META_API_ACCOUNT_ID = Deno.env.get("META_API_ACCOUNT_ID");
 const META_API_BASE_URL = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
+
+// Where live orders go: "metaapi" (default) or "vps". See packages/execution/metaapi-orders.ts.
+const EXECUTION_PROVIDER = parseExecutionProvider(Deno.env.get("EXECUTION_PROVIDER"));
+
+function metaApiConfig(): MetaApiConfig {
+  if (!META_API_TOKEN || !META_API_ACCOUNT_ID) throw new Error("META_API_TOKEN or META_API_ACCOUNT_ID is not set");
+  return { token: META_API_TOKEN, accountId: META_API_ACCOUNT_ID, baseUrl: META_API_BASE_URL };
+}
 
 interface WebhookPayload {
   type?: "INSERT" | "UPDATE";
@@ -436,6 +453,55 @@ async function evaluateNewsDefenseShield(
   }
 }
 
+/**
+ * Send orders to the broker through MetaApi and record each result on its user_trades row.
+ * Returns one boolean per order: true when the broker accepted it.
+ */
+async function sendToMetaApi(supabase: any, orders: OrderInput[]): Promise<boolean[]> {
+  let cfg: MetaApiConfig;
+  let symbols: string[];
+  try {
+    cfg = metaApiConfig();
+    symbols = await fetchBrokerSymbols(cfg);
+  } catch (e: any) {
+    // Nothing was sent, so every row can safely be marked as failed.
+    await supabase.from("user_trades").update({ status: "FAILED", error_message: e.message }).in("id", orders.map((o) => o.tradeId));
+    await notifyTelegram(`🔴 <b>MetaApi unavailable:</b> ${orders.length} order(s) not sent. Check the MetaApi account and secrets.`);
+    return orders.map(() => false);
+  }
+
+  const accepted: boolean[] = [];
+  for (const order of orders) {
+    const result = await placeOrder(cfg, order, symbols);
+    const update = result.ok
+      ? { status: "OPEN", meta_api_order_id: result.ticket, open_price: result.openPrice, error_message: null }
+      : { status: "FAILED", error_message: result.error };
+    const { error } = await supabase.from("user_trades").update(update).eq("id", order.tradeId);
+    if (error) console.error(`[MetaApi] Could not record result for trade ${order.tradeId}: ${error.message}`, update);
+    if (!result.ok) console.error(`[MetaApi] ${order.symbol} order failed: ${result.error}`);
+    if (error || (!result.ok && result.unconfirmed)) {
+      await notifyTelegram(`🚨 <b>CHECK BROKER:</b> the ${order.symbol} ${order.side} order (${order.volume} lots) may be open at the broker but is not tracked here.`);
+    }
+    accepted.push(result.ok);
+  }
+  return accepted;
+}
+
+/** Without a VPS, nothing else picks up positions that were queued for closing (VPS_CLOSE). */
+async function closeQueuedPositions(supabase: any) {
+  if (EXECUTION_PROVIDER !== "metaapi") return;
+  const { data: queued } = await supabase
+    .from("user_trades")
+    .select("id, symbol, meta_api_order_id")
+    .eq("status", "VPS_CLOSE")
+    .not("meta_api_order_id", "is", null);
+  for (const t of queued ?? []) {
+    const { ok, error } = await closePosition(metaApiConfig(), t.meta_api_order_id);
+    if (ok) await supabase.from("user_trades").update({ status: "CLOSED" }).eq("id", t.id);
+    else console.error(`[MetaApi] Could not close queued ${t.symbol} position ${t.meta_api_order_id}: ${error}`);
+  }
+}
+
 async function executePendingOrders(supabase: any) {
   const { data: pendingTrades, error: fetchError } = await supabase
     .from("user_trades")
@@ -477,7 +543,6 @@ async function executePendingOrders(supabase: any) {
     trade.user_risk_settings = settingsMap.get(trade.user_id) || {};
   }
 
-  const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
   const groupedBySymbol = pendingTrades.reduce((acc: any, trade: any) => {
     acc[trade.symbol] = acc[trade.symbol] || [];
     acc[trade.symbol].push(trade);
@@ -527,93 +592,33 @@ async function executePendingOrders(supabase: any) {
       }
 
       if (triggered) {
-        await supabase.from("user_trades").update({ status: "PROCESSING" }).eq("id", trade.id);
-
-        const stopLoss = opp.stop_plan_json?.stop;
-        const tpRaw = opp.take_profit_json?.tp;
-        const tp1Raw = opp.take_profit_json?.tp1;
-        const tp2Raw = opp.take_profit_json?.tp2;
-        const tp3Raw = opp.take_profit_json?.tp3;
-        const riskDistance = (entryPrice > 0 && stopLoss) ? Math.abs(entryPrice - stopLoss) : 0;
-        const actionType = trade.side === "LONG" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL";
-        const isLong = trade.side === "LONG" || trade.side === "BUY";
-
-        let targetTP = tpRaw;
-        if (trade.trade_type === "QUICK_EXIT") {
-          targetTP = tp1Raw || (isLong ? entryPrice + riskDistance : entryPrice - riskDistance);
-        } else if (trade.trade_type === "SWING") {
-          targetTP = tp2Raw || tpRaw || (isLong ? entryPrice + riskDistance * 2.0 : entryPrice - riskDistance * 2.0);
-        } else if (trade.trade_type === "RUNNER") {
-          targetTP = tp3Raw || (isLong ? entryPrice + riskDistance * 3.5 : entryPrice - riskDistance * 3.5);
-        }
-
-        // Strict Direction Validation
-        if (entryPrice > 0 && riskDistance > 0) {
-          const tpInvalid = isLong ? (targetTP <= entryPrice) : (targetTP >= entryPrice);
-          if (tpInvalid) {
-            const mult = trade.trade_type === "RUNNER" ? 3.5 : (trade.trade_type === "SWING" ? 2.0 : 1.0);
-            targetTP = isLong ? Number((entryPrice + (riskDistance * mult)).toFixed(5)) : Number((entryPrice - (riskDistance * mult)).toFixed(5));
-          }
-        }
-
-        const getDecimals = (sym: string) => {
-          if (["US30", "NAS100", "SPX500", "GER30", "BTCUSD", "XAUUSD", "XAGUSD", "UKOIL"].includes(sym)) return 2;
-          if (sym.endsWith("JPY")) return 3;
-          return 5;
-        };
-        const decimals = getDecimals(trade.symbol);
-        if (targetTP) targetTP = Number(targetTP.toFixed(decimals));
-        const safeSl = stopLoss ? Number(stopLoss.toFixed(decimals)) : undefined;
-
-        const tradePayload: any = {
-          actionType,
-          symbol: trade.symbol,
-          volume: trade.volume,
-          stopLoss: safeSl,
-          stopLossUnits: safeSl ? "ABSOLUTE_PRICE" : undefined,
-          takeProfit: targetTP,
-          takeProfitUnits: targetTP ? "ABSOLUTE_PRICE" : undefined,
-          clientId: trade.id,
-        };
-
-        if (trade.trade_type === "RUNNER" && trade.user_risk_settings?.sync_trailing_stops) {
-          const atrRaw = opp.stop_plan_json?.atr;
-          if (atrRaw && stopLoss) {
-            let trailingDist = Number((atrRaw * 2.0).toFixed(5));
-            if (trailingDist > riskDistance * 2.0) trailingDist = Number((riskDistance * 1.5).toFixed(5));
-            tradePayload.trailingStopLoss = { distance: { distance: trailingDist, units: "RELATIVE_PRICE" } };
-          }
-        }
+        // Claim the row first so two overlapping runs can never send the same order twice.
+        const { data: claimed } = await supabase
+          .from("user_trades")
+          .update({ status: "PROCESSING" })
+          .eq("id", trade.id)
+          .eq("status", "PENDING")
+          .select("id");
+        if (!claimed || claimed.length === 0) continue;
 
         if (trade.user_risk_settings?.is_live_execution_enabled) {
-          const vpsHeartbeatMs = trade.user_risk_settings?.vps_last_heartbeat ? new Date(trade.user_risk_settings.vps_last_heartbeat).getTime() : 0;
-          const isVpsAlive = (Date.now() - vpsHeartbeatMs) < 60000;
-          const routeToVps = trade.user_risk_settings?.active_broker === "MT5_VPS" && isVpsAlive;
-
-          if (routeToVps) {
+          if (isVpsActive(EXECUTION_PROVIDER, trade.user_risk_settings?.vps_last_heartbeat)) {
             await supabase.from("user_trades").update({ status: "VPS_PENDING" }).eq("id", trade.id);
             executedCount++;
           } else {
-            try {
-              const metaToken = Deno.env.get("META_API_TOKEN") || "";
-              const metaAccountId = Deno.env.get("META_API_ACCOUNT_ID") || "";
-              const metaApiUrl = `${baseUrl}/users/current/accounts/${metaAccountId}/trade`;
-              const res = await fetch(metaApiUrl, {
-                method: "POST",
-                headers: { "auth-token": metaToken, "Content-Type": "application/json" },
-                body: JSON.stringify(tradePayload),
-              });
-              if (!res.ok) {
-                const errorText = await res.text();
-                await supabase.from("user_trades").update({ status: "FAILED", error_message: errorText }).eq("id", trade.id);
-              } else {
-                const data = await res.json();
-                await supabase.from("user_trades").update({ status: "OPEN", meta_api_order_id: data.orderId || "EXECUTED" }).eq("id", trade.id);
-                executedCount++;
-              }
-            } catch (e: any) {
-              await supabase.from("user_trades").update({ status: "FAILED", error_message: e.message }).eq("id", trade.id);
-            }
+            const [opened] = await sendToMetaApi(supabase, [{
+              tradeId: trade.id,
+              symbol: trade.symbol,
+              side: trade.side,
+              volume: trade.volume,
+              tradeType: trade.trade_type,
+              // The trigger price was reached, so enter at market.
+              entryPlan: { ...opp.entry_plan_json, price: entryPrice, order_type: "MARKET" },
+              stopPlan: opp.stop_plan_json,
+              takeProfit: opp.take_profit_json,
+              syncTrailingStops: Boolean(trade.user_risk_settings?.sync_trailing_stops),
+            }]);
+            if (opened) executedCount++;
           }
         } else {
           await supabase.from("user_trades").update({ status: "PAPER_OPEN" }).eq("id", trade.id);
@@ -721,8 +726,7 @@ serve(async (req) => {
       console.log(`🚨 [Auto-Eject] AI downgraded signal ${signal.symbol}. ${openTrades.length} open trades found.`);
 
       const { data: vpsSettings } = await supabase.from("user_risk_settings").select("vps_last_heartbeat").eq("is_master_account", true).single();
-      const lastHeartbeat = vpsSettings?.vps_last_heartbeat ? new Date(vpsSettings.vps_last_heartbeat).getTime() : 0;
-      const isVpsAlive = (Date.now() - lastHeartbeat) < 60000;
+      const isVpsAlive = isVpsActive(EXECUTION_PROVIDER, vpsSettings?.vps_last_heartbeat);
 
       let closedCount = 0;
       let errorCount = 0;
@@ -804,8 +808,7 @@ serve(async (req) => {
       console.log("🛡️ [Weekend Defense] Executing Roll-over sweep...");
 
       const { data: vpsSettings } = await supabase.from("user_risk_settings").select("vps_last_heartbeat").eq("is_master_account", true).single();
-      const lastHeartbeat = vpsSettings?.vps_last_heartbeat ? new Date(vpsSettings.vps_last_heartbeat).getTime() : 0;
-      const isVpsAlive = (Date.now() - lastHeartbeat) < 60000;
+      const isVpsAlive = isVpsActive(EXECUTION_PROVIDER, vpsSettings?.vps_last_heartbeat);
 
       const DRY_RUN = Deno.env.get("WEEKEND_DEFENSE_DRY_RUN") === "true";
 
@@ -1063,6 +1066,7 @@ serve(async (req) => {
       // Autonomously evaluate pending limit orders and process broker retry queue
       await executePendingOrders(supabase).catch((err) => console.error("[Position Manager] Pending orders error:", err));
       await processRetryQueue(supabase).catch((err) => console.error("[Position Manager] Retry queue error:", err));
+      await closeQueuedPositions(supabase).catch((err) => console.error("[Position Manager] Queued close error:", err));
 
       if (!META_API_TOKEN || !META_API_ACCOUNT_ID) {
         return new Response("Missing MetaAPI credentials", { status: 500 });
@@ -1102,12 +1106,8 @@ serve(async (req) => {
 
       // --- VPS HEARTBEAT CHECK ---
       const { data: vpsSettings } = await supabase.from("user_risk_settings").select("vps_last_heartbeat").eq("is_master_account", true).maybeSingle();
-      let isVpsAlive = false;
-      if (vpsSettings?.vps_last_heartbeat) {
-         const heartbeatTime = new Date(vpsSettings.vps_last_heartbeat).getTime();
-         isVpsAlive = (Date.now() - heartbeatTime) < 60000;
-      }
-      if (!isVpsAlive) {
+      const isVpsAlive = isVpsActive(EXECUTION_PROVIDER, vpsSettings?.vps_last_heartbeat);
+      if (EXECUTION_PROVIDER === "vps" && !isVpsAlive) {
          console.warn("[Position Manager] WARNING: VPS Heartbeat is DEAD. Failing over to MetaAPI for all modifications.");
       }
 
@@ -2881,6 +2881,9 @@ for (const [orderId, trade] of orderMap) {
           volume,
           risk_amount: riskAmount,
           is_recovery_mode: isRecoveryMode,
+          // MetaApi sends real orders, so it needs live execution switched on even for manual trades.
+          is_live: Boolean(user.is_live_execution_enabled && (user.auto_trade_enabled || isManual)),
+          sync_trailing_stops: Boolean(user.sync_trailing_stops),
         });
       }
     }
@@ -2906,6 +2909,8 @@ for (const [orderId, trade] of orderMap) {
           volume: manualVol,
           risk_amount: manualRisk,
           is_recovery_mode: true,
+          is_live: Boolean(targetUser.is_live_execution_enabled),
+          sync_trailing_stops: Boolean(targetUser.sync_trailing_stops),
         });
         console.log(`[PAMM Router] Manual Execution Override: Allocated ${manualVol} lots for user ${targetUser.user_id}`);
       } else {
@@ -2925,7 +2930,7 @@ for (const [orderId, trade] of orderMap) {
       }
     }
 
-    // --- VPS EXECUTION ROUTING ---
+    // --- EXECUTION ROUTING (EXECUTION_PROVIDER: metaapi or vps) ---
     const riskDistance = Math.abs(defaultEntryPrice - stopLoss);
     
     // Enforce strict 1.0R hardcoded cashout on TP1 for early profit taking
@@ -2951,7 +2956,42 @@ for (const [orderId, trade] of orderMap) {
       trailingDist = Number((riskDistance * 1.5).toFixed(5));
     }
 
-    // --- DISTRIBUTE VIRTUAL LEDGER ENTRIES TO USERS (QUEUED FOR VPS) ---
+    // --- DISTRIBUTE VIRTUAL LEDGER ENTRIES TO USERS ---
+    const viaMetaApi = EXECUTION_PROVIDER === "metaapi";
+    const metaApiOrders: OrderInput[] = [];
+    const insertLeg = async (alloc: any, volume: number, riskUsd: number, tradeType: string) => {
+      const id = crypto.randomUUID();
+      const sendNow = viaMetaApi && alloc.is_live;
+      const { error } = await supabase.from("user_trades").insert({
+        id,
+        user_id: alloc.user_id,
+        opportunity_id: signal.id,
+        symbol: signal.symbol,
+        side: signal.side,
+        volume,
+        risk_amount: riskUsd,
+        status: !viaMetaApi ? "VPS_PENDING" : sendNow ? "PROCESSING" : "PAPER_OPEN",
+        trade_type: tradeType,
+      });
+      if (error) {
+        // Never send an order that has no row to track it.
+        console.error(`[PAMM Router] Could not create ${tradeType} trade for ${signal.symbol}: ${error.message}`);
+        return;
+      }
+      if (sendNow) {
+        metaApiOrders.push({
+          tradeId: id,
+          symbol: signal.symbol,
+          side: signal.side,
+          volume,
+          tradeType,
+          entryPlan: { ...signal.entry_plan_json, price: defaultEntryPrice },
+          stopPlan: { ...signal.stop_plan_json, stop: stopLoss },
+          takeProfit: signal.take_profit_json,
+          syncTrailingStops: alloc.sync_trailing_stops,
+        });
+      }
+    };
     for (const alloc of userAllocations) {
         let legAVolume = alloc.volume;
         let legBVolume = 0;
@@ -2977,42 +3017,33 @@ for (const [orderId, trade] of orderMap) {
         const legBRisk = alloc.volume > 0 && legBVolume > 0 ? Number(((alloc.risk_amount * legBVolume) / alloc.volume).toFixed(2)) : 0;
 
         // Leg A (Quick Exit / Swing)
-        await supabase.from("user_trades").insert({
-          id: crypto.randomUUID(),
-          user_id: alloc.user_id,
-          opportunity_id: signal.id,
-          symbol: signal.symbol,
-          side: signal.side,
-          volume: legAVolume,
-          risk_amount: legARisk,
-          status: "VPS_PENDING",
-          trade_type: (signal.source === "agent-swing" || signal.source_agent === "agent-swing" || ["4h", "1d"].includes(signal.timeframe?.toLowerCase())) ? "SWING" : "QUICK_EXIT",
-        });
-        
+        const isSwingLeg = signal.source === "agent-swing" || signal.source_agent === "agent-swing" || ["4h", "1d"].includes(signal.timeframe?.toLowerCase());
+        await insertLeg(alloc, legAVolume, legARisk, isSwingLeg ? "SWING" : "QUICK_EXIT");
+
         // Leg B (Runner)
         // Note: Trailing stop logic for RUNNER will be managed by position manager once OPEN.
         if (allowRunnerLeg && legBVolume >= volumeStep) {
-          await supabase.from("user_trades").insert({
-            id: crypto.randomUUID(),
-            user_id: alloc.user_id,
-            opportunity_id: signal.id,
-            symbol: signal.symbol,
-            side: signal.side,
-            volume: legBVolume,
-            risk_amount: legBRisk,
-            status: "VPS_PENDING",
-            trade_type: "RUNNER",
-          });
+          await insertLeg(alloc, legBVolume, legBRisk, "RUNNER");
         }
     }
 
+    const accepted = metaApiOrders.length > 0 ? await sendToMetaApi(supabase, metaApiOrders) : [];
+    const filled = accepted.filter(Boolean).length;
+    const allFailed = metaApiOrders.length > 0 && filled === 0;
+    const note = !viaMetaApi
+      ? "Trade allocations generated and queued for VPS execution. Waiting for MT5 EA pickup..."
+      : metaApiOrders.length === 0
+        ? "Paper trades only: no account has live execution enabled."
+        : `MetaApi: ${filled} of ${metaApiOrders.length} order(s) accepted by the broker.`;
+
     const summaryAddition = probNote ? `\n\n[Execution Desk] ${probNote}` : "";
     await supabase.from("trade_opportunities").update({
-      status: "ACTIVE",
-      ai_summary: signal.ai_summary + summaryAddition + `\n\n[Execution Desk] Trade allocations generated and queued for VPS execution. Waiting for MT5 EA pickup...`
+      status: allFailed ? "REJECTED" : "ACTIVE",
+      ai_summary: signal.ai_summary + summaryAddition + `\n\n[Execution Desk] ${note}`,
+      ...(allFailed ? { ai_risks: note, closed_at: new Date().toISOString() } : {}),
     }).eq("id", signal.id);
 
-    return new Response(JSON.stringify({ success: true, message: "Queued for VPS" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ success: !allFailed, message: viaMetaApi ? note : "Queued for VPS" }), { status: 200, headers: { "Content-Type": "application/json" } });
   } catch (error: any) {
     return new Response(`Error: ${error.message}`, { status: 500 });
   }
