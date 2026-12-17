@@ -1,12 +1,9 @@
 'use server';
 
-import { createClient } from '@supabase/supabase-js';
+import { lazyServiceClient } from '@lib/supabase-admin';
 import { isAdminSession } from '@lib/require-admin';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-
-const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
+const supabase = lazyServiceClient();
 
 export async function fetchLiveTrades() {
   if (!(await isAdminSession())) return [];
