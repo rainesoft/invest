@@ -1,0 +1,7 @@
+# Sandbox for the raine-analyst sessions. The agent has no sandbox tools, so the
+# container only exists because every session needs one. MCP calls go to the
+# agent's configured server only; nothing else is reachable.
+name: raine-analyst
+config:
+  type: cloud
+  networking: {type: limited, allow_mcp_servers: true, allow_package_managers: false}
