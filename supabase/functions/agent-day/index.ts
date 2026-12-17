@@ -2254,7 +2254,8 @@ serve(async (req) => {
                 symbol,
                 side: dbSide,
                 timeframe: timeframe.toLowerCase(),
-                status: "APPROVED",
+                // Manual runs are analysis only: keep them out of the execution trigger.
+                status: isManual ? "PENDING_APPROVAL" : "APPROVED",
                 source: "agent-day",
                 entry_plan_json: {
                   price: entry_price,
