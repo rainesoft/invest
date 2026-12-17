@@ -67,6 +67,7 @@ jobs:
           NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE: ${{ vars.NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE || secrets.NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE }}
           NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL || 'https://raineinvest.com' }}
           NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${{ vars.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || secrets.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME }}
+          PROMO_COUPON_CODE: ${{ secrets.PROMO_COUPON_CODE }}
         run: |
           set -euo pipefail
           # Supabase URL and keys come from the Supabase Management API, so the
@@ -97,7 +98,8 @@ jobs:
             NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SERVICE_ROLE_KEY \
             ADMIN_SECRET_KEY PAYSTACK_SECRET_KEY UNKEY_ROOT_KEY \
             NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE \
-            NEXT_PUBLIC_SITE_URL NEXT_PUBLIC_TELEGRAM_BOT_USERNAME
+            NEXT_PUBLIC_SITE_URL NEXT_PUBLIC_TELEGRAM_BOT_USERNAME \
+            PROMO_COUPON_CODE
 
       - uses: actions/setup-node@v4
         with:

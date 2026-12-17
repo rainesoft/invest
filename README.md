@@ -168,6 +168,7 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `RESEND_API_KEY` | Functions | No (emails are skipped without it) | resend.com → API keys. |
 | `VPS_SECRET_KEY` | Functions | Only with the MT5 VPS bridge | A random string you generate; the VPS EA must use the same value. |
 | `UNKEY_ROOT_KEY` | Web | No (public signals API) | unkey.com → root key. |
+| `PROMO_COUPON_CODE` | Web | No (coupons are off without it) | Any code you choose. A signed-in user who enters it gets the 90-day Pro trial once per account. Keep it out of the repo. |
 
 **Variables** (Variables tab). Most of these may also be stored as secrets:
 
