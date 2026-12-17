@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-import urllib.request
 import json
+import os
+import urllib.request
 
 url = 'https://gllwpzoiiqajxqznwago.supabase.co/rest/v1'
-key = 'REDACTED_JWT'
+key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
+if not key:
+    raise SystemExit('Set SUPABASE_SERVICE_ROLE_KEY in the environment')
 headers = {'apikey': key, 'Authorization': f'Bearer {key}', 'Accept-Profile': 'invest'}
 
 def q(ep):
