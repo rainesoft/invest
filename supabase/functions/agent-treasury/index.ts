@@ -104,7 +104,12 @@ serve(async (req) => {
     // ACTION 2: SYNC_BALANCE (Broker Equity Update in Treasury)
     // ─────────────────────────────────────────────────────────────
     if (action === "SYNC_BALANCE") {
-      const currentEquity = Number(body?.equity ?? 0.0);
+      // Reject missing or invalid equity: writing 0/NaN would look like insolvency
+      // and start forced de-leveraging of open positions.
+      const currentEquity = Number(body?.equity);
+      if (!Number.isFinite(currentEquity) || currentEquity <= 0) {
+        return new Response(JSON.stringify({ error: "equity must be a finite number greater than 0" }), { status: 400, headers: { "Content-Type": "application/json" } });
+      }
 
       const { error: updateError } = await supabase
         .from("treasury_accounts")

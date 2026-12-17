@@ -5,6 +5,7 @@ import { sma, rsi, detectRegime } from "../../../packages/strategy/index.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { isMarketOpen, isCrypto, isUsEquity, isAsianOrPacificAsset } from "../../../packages/core/market.ts";
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
+import { validateLevels } from "../../../packages/strategy/levels.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fetchAllMacroEvents, generateMacroContext, fetchRealtimeNews, detectCentralBankEvent, detectUpcomingFedEvent, computeMacroConfidenceBoost, fetchETFFlowSentiment } from "../../../packages/core/news.ts";
@@ -886,7 +887,14 @@ serve(async (req) => {
                 else if (dailySnapshot.trend_alignment.startsWith('BEARISH')) htf_trend = 'BEARISH';
                 
                 if (result.length > 0) {
-                  const lastBar = result[result.length - 1];
+                  // Floor pivots come from the last COMPLETED daily bar. The newest bar is
+                  // usually today's still-forming candle, whose H/L/C keep moving.
+                  // A daily bar is still forming while open time + 24h is in the future
+                  // (broker days can open at 21:00/22:00 UTC, so a calendar-date check is wrong).
+                  const isForming = (b: any) => new Date(b.t).getTime() + 86_400_000 > Date.now();
+                  const lastBar = (result.length > 1 && isForming(result[result.length - 1]))
+                    ? result[result.length - 2]
+                    : result[result.length - 1];
                   const pivots = calculatePivotPoints(lastBar.h, lastBar.l, lastBar.c);
                   htf_support = pivots.support;
                   htf_resistance = pivots.resistance;
@@ -2248,6 +2256,15 @@ serve(async (req) => {
               console.log(`[NY Open Guard] Converted ${symbol} market entry to ${order_type} @ ${entry_price} to prevent opening-cross slippage.`);
             }
 
+            // Final guard: never save levels that are non-finite or on the wrong side of entry.
+            const levelError = validateLevels(dbSide, Number(entry_price), Number(stop_loss), Number(finalTp1), Number(finalTp2));
+            if (levelError) {
+              console.warn(`[Layer C: Execution Desk] ${symbol} rejected, invalid levels: ${levelError}`);
+              sendEvent({ type: 'progress', message: `[${symbol}] Rejected: invalid levels (${levelError})` });
+              rejections.push({ symbol, reason: `Invalid levels: ${levelError}`, layer: "Execution Desk" });
+              return;
+            }
+
             const { data, error } = await supabase
               .from("trade_opportunities")
               .insert({
@@ -2268,7 +2285,7 @@ serve(async (req) => {
                 stop_plan_json: { stop: stop_loss, initial: stop_loss, atr: snapshot.atr_14 },
                 take_profit_json: { tp: finalTp2, tp1: finalTp1, tp2: finalTp2 },
                 risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''}`,
-                confidence: confidence_score,
+                confidence: Math.max(0, Math.min(95, Number(confidence_score) || 0)),
                 ai_summary: `${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]`,
                 ai_risks: "Managed by AI Risk Officer",
                 model_id: modelId,
@@ -2351,7 +2368,7 @@ serve(async (req) => {
             }).catch(() => {});
             rejections.push({
               symbol,
-              reason: `System Error: ${globalErr.stack}`,
+              reason: `System Error: ${globalErr.message}`,
               layer: "System"
             });
             return;

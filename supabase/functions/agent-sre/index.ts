@@ -389,6 +389,15 @@ serve(async (req) => {
             .maybeSingle();
 
           if (opp) {
+            // Only reject when no leg of this signal is live. Rejecting fires AUTO_EJECT,
+            // which would close every other user's open position on the same signal.
+            const { count: liveLegs } = await supabase
+              .from("user_trades")
+              .select("id", { count: "exact", head: true })
+              .eq("opportunity_id", opp.id)
+              .in("status", ["OPEN", "PENDING", "PROCESSING", "VPS_PENDING", "VPS_PROCESSING"]);
+            if ((liveLegs ?? 0) > 0) continue;
+
             const specificReason = formatExecutionError(ft.error_message);
             const failReason = `Broker Execution Failed: ${specificReason}`;
             await supabase.from("trade_opportunities").update({
