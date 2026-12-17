@@ -50,7 +50,9 @@ SELECT cron.schedule('invest-agent-day-crypto', '1 0-5,18-23 * * 1-5', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-day-crypto-weekend', '1 * * * 0,6', $cron$
+-- agent-day's weekend crypto gate blocks Friday 21:00 to Sunday 18:00 UTC, so
+-- only Sunday evening runs can produce anything.
+SELECT cron.schedule('invest-agent-day-crypto-weekend', '1 18-23 * * 0', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
       headers := jsonb_build_object(
