@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
 import { supabaseServer } from '@lib/supabase-server';
+import { lazyServiceClient } from '@lib/supabase-admin';
+import { isAdminSession } from '@lib/require-admin';
+
+// telegram_chat_id and high_water_mark_equity are not writable with a user
+// session (migration 12), so the two writes that touch them use the service role.
+const service = lazyServiceClient({ auth: { persistSession: false } });
 
 export async function GET(request: Request) {
   const supabase = await supabaseServer();
@@ -49,9 +55,10 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'disconnect_telegram') {
-      const { error } = await supabase
+      const { error } = await service
         .from('user_risk_settings')
-        .upsert({ user_id: user.id, telegram_chat_id: null, telegram_link_token: null }, { onConflict: 'user_id' });
+        .update({ telegram_chat_id: null, telegram_link_token: null })
+        .eq('user_id', user.id);
       if (error) throw error;
       return NextResponse.json({ success: true });
     }
@@ -70,9 +77,23 @@ export async function POST(request: Request) {
     clamp('max_drawdown_pct', 0.01, 1.0);
     clamp('max_spread_points', 0, 1000);
     clamp('max_volume_per_trade', 0.01, 100);
-    // The high-water mark drives drawdown and performance fees, so users may
-    // only reset it (the "Reset Drawdown Breaker" button sends 0), never set it.
-    if (Number(body.high_water_mark_equity) === 0) updates.high_water_mark_equity = 0;
+    // The high-water mark is the drawdown breaker's reference. Resetting it
+    // (the "Reset Drawdown Breaker" button sends 0) re-arms trading after a
+    // drawdown on the shared broker account, so only an admin may do it.
+    let resetDrawdown = false;
+    if ('high_water_mark_equity' in body && Number(body.high_water_mark_equity) === 0) {
+      const { data: current } = await supabase
+        .from('user_risk_settings')
+        .select('high_water_mark_equity')
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (current && Number(current.high_water_mark_equity) !== 0) {
+        if (!(await isAdminSession())) {
+          return NextResponse.json({ error: 'Only an admin can reset the drawdown breaker.' }, { status: 403 });
+        }
+        resetDrawdown = true;
+      }
+    }
     if (typeof body.active_broker === 'string') updates.active_broker = body.active_broker;
     if (typeof body.alpaca_key === 'string') updates.alpaca_key = body.alpaca_key;
     // An empty secret means "unchanged" (GET never returns the stored secret).
@@ -90,6 +111,15 @@ export async function POST(request: Request) {
       .single();
 
     if (error) throw error;
+
+    if (resetDrawdown) {
+      const { error: resetError } = await service
+        .from('user_risk_settings')
+        .update({ high_water_mark_equity: 0 })
+        .eq('user_id', user.id);
+      if (resetError) throw resetError;
+      if (data) data.high_water_mark_equity = 0;
+    }
 
     return NextResponse.json({ success: true, settings: { ...data, alpaca_secret: '', has_alpaca_secret: Boolean(data?.alpaca_secret) } });
   } catch (error: any) {

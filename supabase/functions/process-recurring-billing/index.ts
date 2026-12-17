@@ -1,6 +1,8 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
+import { safeEqual } from "../../../packages/core/auth.ts";
+
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const paystackSecretKey = Deno.env.get("PAYSTACK_SECRET_KEY")!;
@@ -9,7 +11,11 @@ serve(async (req) => {
   // Add simple auth if called externally, but pg_cron typically calls via internal bypass
   // We'll enforce a service role key in the authorization header
   const authHeader = req.headers.get('Authorization');
-  if (authHeader !== `Bearer ${supabaseServiceRoleKey}`) {
+  const cronSecret = Deno.env.get('CRON_SECRET');
+  const authorized =
+    (await safeEqual(req.headers.get('x-cron-secret'), cronSecret)) ||
+    (await safeEqual(authHeader, `Bearer ${supabaseServiceRoleKey}`));
+  if (!authorized) {
     return new Response('Unauthorized', { status: 401 });
   }
 
@@ -94,7 +100,10 @@ serve(async (req) => {
             authorization_code: sub.paystack_auth_code,
             email: email,
             amount: amountPesewas,
-            currency: 'GHS'
+            currency: 'GHS',
+            // One reference per subscription per billing month: Paystack rejects a
+            // duplicate reference, so a retry or overlapping run can't charge twice.
+            reference: `SUB-${sub.id}-${new Date().toISOString().slice(0, 7)}`,
           })
         });
 
@@ -115,8 +124,12 @@ serve(async (req) => {
           // Charge failed, mark past due
           await supabase
             .from('user_subscriptions')
-            .update({ status: 'past_due' })
+            .update({ status: 'past_due', plan_tier: 'free' })
             .eq('id', sub.id);
+          await supabase
+            .from('user_risk_settings')
+            .update({ is_live_execution_enabled: false })
+            .eq('user_id', sub.user_id);
             
           failCount++;
           console.error(`Charge failed for ${email}:`, chargeData);

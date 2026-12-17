@@ -1,10 +1,40 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { hmac } from "https://deno.land/x/crypto@v0.10.1/hmac.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const paystackSecretKey = Deno.env.get("PAYSTACK_SECRET_KEY")!;
+// Price of the Pro plan in USD. The browser chooses what it charges, so the
+// webhook checks the paid GHS amount against this server-side price.
+const PRO_PRICE_USD = Number(Deno.env.get("PRO_PRICE_USD") ?? "19");
+// Accept up to 5% below the expected GHS amount (exchange-rate drift between
+// checkout and webhook).
+const AMOUNT_TOLERANCE = 0.95;
+
+async function usdToGhsRate(): Promise<number> {
+  const res = await fetch("https://api.exchangerate-api.com/v4/latest/USD", { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`exchange rate HTTP ${res.status}`);
+  const rate = Number((await res.json())?.rates?.GHS);
+  if (!Number.isFinite(rate) || rate <= 0) throw new Error("no GHS rate");
+  return rate;
+}
+
+/** Find the RaineInvest user for a Paystack event: metadata user_id if it matches the email, else the email. */
+async function findInvestUser(supabase: any, data: any): Promise<{ id: string } | null> {
+  const email = String(data?.customer?.email ?? "").trim().toLowerCase();
+  if (!email) return null;
+  const fields: any[] = data?.metadata?.custom_fields ?? [];
+  const metaUserId = fields.find((f) => f?.variable_name === "user_id")?.value ?? data?.metadata?.user_id;
+  if (metaUserId) {
+    const { data: u } = await supabase.from("users").select("id, email").eq("id", String(metaUserId)).maybeSingle();
+    if (u && String(u.email ?? "").toLowerCase() === email) return { id: u.id };
+  }
+  const { data: byEmail } = await supabase.from("users").select("id").ilike("email", email).limit(2);
+  return byEmail && byEmail.length === 1 ? { id: byEmail[0].id } : null;
+}
+
+const isSubscriptionReference = (ref: unknown) => typeof ref === "string" && ref.startsWith("SUB-");
 
 // Paystack verifies with HMAC SHA512
 async function verifyPaystackSignature(payload: string, signature: string): Promise<boolean> {
@@ -29,7 +59,7 @@ async function verifyPaystackSignature(payload: string, signature: string): Prom
   const hashArray = Array.from(new Uint8Array(signatureBuf));
   const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
   
-  return hashHex === signature;
+  return await safeEqual(hashHex, signature);
 }
 
 serve(async (req) => {
@@ -96,81 +126,62 @@ serve(async (req) => {
       });
     }
 
-    if (event.event === 'charge.success' || event.event === 'subscription.create') {
-      const email = event.data.customer.email;
-      const customerCode = event.data.customer.customer_code;
-      
-      // Extract custom tokenized billing fields
-      const authCode = event.data.authorization?.authorization_code || null;
-      let billingAmountUSD = null;
-      
-      if (event.data.metadata && event.data.metadata.custom_fields) {
-        const amountField = event.data.metadata.custom_fields.find((f: any) => f.variable_name === 'billing_amount_usd');
-        if (amountField) {
-          billingAmountUSD = parseInt(amountField.value, 10);
-        }
-      }
-
-      console.log(`Processing successful payment for: ${email}`);
-
-      // 1. Look up the user by email in auth.users
-      const { data: users, error: userError } = await supabase.auth.admin.listUsers();
-      
-      if (userError || !users.users) {
-        throw new Error(`Failed to list users: ${userError?.message}`);
-      }
-      
-      const user = users.users.find((u: any) => u.email === email);
-
+    if (event.event === 'charge.success' && isSubscriptionReference(event.data?.reference)) {
+      const reference = event.data.reference;
+      const user = await findInvestUser(supabase, event.data);
       if (!user) {
-        console.warn(`User not found for email: ${email}. The webhook was successful but no account is linked.`);
-        return new Response('User not found but webhook processed', { status: 200 });
+        console.warn(`Subscription payment ${reference}: no matching RaineInvest user. Needs manual review.`);
+        return new Response(JSON.stringify({ received: true, upgraded: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
 
-      // Calculate next billing date (30 days from now)
+      // The amount and currency come from the browser, so check them here.
+      const currency = String(event.data.currency ?? '');
+      const paidMinor = Number(event.data.requested_amount ?? event.data.amount);
+      let rate: number;
+      try {
+        rate = await usdToGhsRate();
+      } catch (e: any) {
+        // Paystack retries non-2xx webhooks, so try again later rather than guess.
+        console.error(`Subscription payment ${reference}: ${e.message}; asking Paystack to retry.`);
+        return new Response('Exchange rate unavailable', { status: 503 });
+      }
+      const expectedMinor = Math.round(PRO_PRICE_USD * rate * 100);
+      if (currency !== 'GHS' || !Number.isFinite(paidMinor) || paidMinor < expectedMinor * AMOUNT_TOLERANCE) {
+        console.error(`Subscription payment ${reference}: paid ${currency} ${paidMinor}, expected GHS >= ${Math.round(expectedMinor * AMOUNT_TOLERANCE)}. Not upgrading; needs manual review.`);
+        return new Response(JSON.stringify({ received: true, upgraded: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+
       const nextBillingDate = new Date();
       nextBillingDate.setDate(nextBillingDate.getDate() + 30);
 
-      // 2. Update their subscription record with tokenized billing data
-      const { error: updateError } = await supabase
+      // Upsert: a user may not have a subscription row yet.
+      const { error: upsertError } = await supabase
         .from('user_subscriptions')
-        .update({
+        .upsert({
+          user_id: user.id,
           plan_tier: 'pro',
-          paystack_customer_code: customerCode,
-          paystack_auth_code: authCode,
-          billing_amount_usd: billingAmountUSD,
+          paystack_customer_code: event.data.customer?.customer_code ?? null,
+          paystack_auth_code: event.data.authorization?.reusable ? event.data.authorization.authorization_code : null,
+          billing_amount_usd: PRO_PRICE_USD,
           next_billing_date: nextBillingDate.toISOString(),
           status: 'active',
-          updated_at: new Date().toISOString()
-        })
-        .eq('user_id', user.id);
-
-      if (updateError) {
-        console.error('Failed to update user_subscriptions', updateError);
-        throw updateError;
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'user_id' });
+      if (upsertError) {
+        console.error('Failed to upsert user_subscriptions', upsertError.message);
+        return new Response('Could not record subscription', { status: 500 });
       }
-
-      // 3. Auto-unlock Live Execution!
-      const { error: riskError } = await supabase
-        .from('user_risk_settings')
-        .update({
-          is_live_execution_enabled: true
-        })
-        .eq('user_id', user.id);
-
-      if (riskError) {
-        console.error('Failed to update user_risk_settings', riskError);
-      }
-
-      console.log(`Successfully upgraded user ${user.id} to pro tier and unlocked live execution.`);
-    } else if (event.event === 'subscription.disable' || event.event === 'charge.failed') {
-      const email = event.data.customer.email;
-      console.log(`Processing subscription cancellation for: ${email}`);
-      
-      const { data: users, error: userError } = await supabase.auth.admin.listUsers();
-      if (userError || !users.users) throw new Error(`Failed to list users: ${userError?.message}`);
-      
-      const user = users.users.find((u: any) => u.email === email);
+      // Live execution is NOT switched on here: all orders go to one shared broker
+      // account, so only an admin may enable it (see guard_live_trading_switches).
+      console.log(`Subscription ${reference}: user ${user.id} upgraded to pro.`);
+    } else if (event.event === 'charge.success') {
+      // Not a deposit (DEP-) or subscription (SUB-) reference: record nothing.
+      console.warn(`Ignoring charge.success with unrecognised reference ${event.data?.reference}`);
+    } else if (
+      event.event === 'subscription.disable' ||
+      (event.event === 'charge.failed' && isSubscriptionReference(event.data?.reference))
+    ) {
+      const user = await findInvestUser(supabase, event.data);
       if (user) {
         await supabase.from('user_subscriptions').update({
           plan_tier: 'free',
@@ -178,11 +189,12 @@ serve(async (req) => {
           updated_at: new Date().toISOString()
         }).eq('user_id', user.id);
 
+        // Turning live execution off is always safe.
         await supabase.from('user_risk_settings').update({
           is_live_execution_enabled: false
         }).eq('user_id', user.id);
 
-        console.log(`Successfully downgraded user ${user.id} to free tier and locked live execution.`);
+        console.log(`Downgraded user ${user.id} to free tier and locked live execution.`);
       }
     }
 
@@ -195,6 +207,6 @@ serve(async (req) => {
 
   } catch (err: any) {
     console.error('Webhook Error:', err.message);
-    return new Response(`Webhook Error: ${err.message}`, { status: 500 });
+    return new Response('Webhook Error', { status: 500 });
   }
 });
