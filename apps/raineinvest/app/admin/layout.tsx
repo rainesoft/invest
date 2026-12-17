@@ -6,7 +6,7 @@ import VaultNavbar from '@components/VaultNavbar';
 import AdminNav from '@components/AdminNav';
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { data: { user } } = await supabase.auth.getUser();
 
   if (!user) {

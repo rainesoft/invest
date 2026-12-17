@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseServer } from '@lib/supabase-server';
 
 export async function GET() {
-  const client = supabaseServer();
+  const client = await supabaseServer();
   const { data, error } = await client
     .from('profit_take_requests')
     .select('id, trade_id, price, created_at, expires_at')

@@ -10,7 +10,7 @@ export const metadata = {
 };
 
 export default async function ApiDocs() {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { data: { user } } = await supabase.auth.getUser();
   
   const backLink = user ? '/dashboard' : '/';

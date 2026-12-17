@@ -5,7 +5,7 @@ import { supabaseServer } from '@lib/supabase-server';
 import { createClient } from '@supabase/supabase-js';
 
 export async function GET(request: Request) {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { searchParams } = new URL(request.url);
   const page = parseInt(searchParams.get('page') || '1');
   const limit = parseInt(searchParams.get('limit') || '10');
