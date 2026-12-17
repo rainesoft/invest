@@ -10,7 +10,7 @@ import { revalidateOpportunity } from "../../../packages/strategy/revalidation.t
 
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
-import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, type LlmTool } from "../../../packages/core/llm/index.ts";
+import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 
 const MIN_DISTANCES: Record<string, number> = {
@@ -275,15 +275,15 @@ ${JSON.stringify(snapshot, null, 2)}
 
 [MACRO & FUNDAMENTAL CONTEXT]
 ${macroContext || "No major macro events in the window."}
-CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the macro sentiment is NEUTRAL (score 0). This is a highly stable environment for technical trading. You MUST originate S-Tier and A-Tier trades based purely on technicals in this environment. Do NOT reject a setup simply because there is 'no macro catalyst'.
+MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment as NEUTRAL (score 0) and judge the setup on its technicals. A missing catalyst is not by itself a reason to reject; it is also not a reason to approve.
 
 [SWING TRADE RULES — READ CAREFULLY]
 
 0. ORDER OF OPERATIONS (CRITICAL PRIORITY):
-   - STEP 1: Always check for MACRO OVERRIDES (Rule 3) and SNIPER OVERRIDES (Rule 4) FIRST. If Macro Sentiment is 10/10 or a Liquidity Sweep is present, you MUST originate the trade. Do NOT look for reasons to reject.
+   - STEP 1: Check for MACRO MOMENTUM (Rule 3) and LIQUIDITY SWEEP (Rule 4) conditions first. If Macro Sentiment is 10/10 or a Liquidity Sweep is present, weigh that as strong evidence for the trade, but still reject if the structure is broken or a valid stop and R:R cannot be placed.
    - STEP 2: If no overrides apply, calculate your Fib distances.
    - STEP 3: Only if distance is <= ${inflectionThresholdPct}% (current mode: ${fomcModeActive ? 'POST-EVENT VOLATILITY — threshold EXPANDED' : 'standard'}) and overrides are absent, you may consider an INFLECTION_POINT_WAIT rejection.
-   - NEVER invoke a rejection guardrail without explicitly explaining why the Overrides in Step 1 did not apply.
+   - When you reject, briefly state whether the Step 1 conditions were present and why they were not enough.
 
 1. FIBONACCI, CHARTIST & SMC CONFLUENCE:
    An S-Tier (confidence >= 90) setup REQUIRES at least 3 of the following to align:
@@ -316,7 +316,7 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
    - Definition: 'liquidity_sweep_bullish' = Swept lows, prepare for a LONG reversal.
    - Definition: 'liquidity_sweep_bearish' = Swept highs, prepare for a SHORT reversal. DO NOT go long on a bearish sweep.
    - If you detect a Liquidity Sweep where price pierced a Daily low/high and immediately closed back inside the range (wick rejection), flag this as an IMMEDIATE S-Tier reversal.
-   - EXECUTION DIRECTIVE: Jump in before the retail market reacts. You MUST use a MARKET order with 'suggested_entry_price' set exactly to the 'current_price'.
+   - EXECUTION: If you approve a sweep reversal, use a MARKET order with 'suggested_entry_price' set exactly to the 'current_price'.
 
 5. KELLY CRITERION & ASYMMETRIC EXPECTED VALUE:
    - Provide your honest 'probability_estimate' (1-99) of the trade hitting TP2.
@@ -340,7 +340,7 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
    - If the Percentage Distance is > ${inflectionThresholdPct}%, the price is NOT resting on a level. You CANNOT use INFLECTION_POINT_WAIT.
    - If price is resting squarely on a boundary (<= ${inflectionThresholdPct}%) AND momentum indicators (RSI flat, ADX low) do not provide overwhelming confirmation, do NOT instantly reject it as 'chop'. Instead, look for a Momentum Breakout setup using Buy-Stop or Sell-Stop orders just outside the Fib zone to catch the inevitable volatility expansion.
    - Invoke the reject_trade tool with the exact reason: 'INFLECTION_POINT_WAIT' to sideline capital until a definitive bounce or breakdown is confirmed via a candle close.
-   - LIMIT ORDERS FOR MID-RANGE MARKETS & RANGE CHOP: If price is floating mid-range between key Fibonacci levels (e.g., between 38.2% and 50%) or consolidating in a range/chop regime (e.g. BTCUSD, XAUUSD), NEVER reject the setup with 'No setup' or 'Consolidation / CHOP without clear edge'. Professional institutional desks establish passive liquidity at the range extremes: originate a 'Buy Limit' at the 50.0% or 61.8% Fibonacci Golden Pocket / discount FVG for bullish HTF structure, or a 'Sell Limit' at the 50.0% or 61.8% Golden Pocket / premium FVG for bearish HTF structure. This locks in minimum 1:1.75 to 1:2.5+ R:R on Target 2 and delivers valid S-Tier / A-Tier setups.
+   - LIMIT ORDERS FOR MID-RANGE MARKETS & RANGE CHOP: If price is floating mid-range between key Fibonacci levels (e.g., between 38.2% and 50%) or consolidating in a range/chop regime and the HTF structure is clear, you may propose a passive 'Buy Limit' at the 50.0% / 61.8% level or discount FVG (bullish HTF structure) or a 'Sell Limit' at the 50.0% / 61.8% level or premium FVG (bearish HTF structure). Score it on the confluence present at that level, not on the R:R the limit price creates. If the HTF structure is unclear, reject with 'Consolidation / CHOP without clear edge'.
 
 9. DYNAMIC ADX OSCILLATOR THRESHOLDS (EXHAUSTION VS CONTINUATION):
    - In a strong runaway trend where ADX > 25, you are FORBIDDEN from taking a Mean Reversion trade against the trend.
@@ -349,8 +349,7 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
    - Expand your RSI rejection bounds to > 90 (or < 10 for shorts) if ADX confirms strong momentum.
 
 10. LOWER TIMEFRAME (LTF) DRILLING:
-    - If the macro environment is ripe, but the 30m chart price is hovering near a HTF boundary without a clear FVG or entry trigger, DO NOT reject the setup.
-    - Instead, set status to APPROVED and recommended_direction to "REQUIRE_LTF_DRILLDOWN" to instruct the Sniper agent to hunt for a precision entry on the 5m chart.
+    - If the macro environment supports the trade but the 30m chart price is hovering near a HTF boundary without a clear FVG or entry trigger, you may set recommended_direction to "REQUIRE_LTF_DRILLDOWN" so the Sniper agent can look for a precision entry on the 5m chart.
 
 11. CONFIDENCE CALIBRATION (CRITICAL):
     - A confidence score of 100 is STATISTICALLY IMPOSSIBLE in trading. Do not ever output a confidence of 100.
@@ -418,11 +417,11 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
       },
       {
         name: "reject_trade",
-        description: "Submit this action ONLY when the trade contradicts macro bias or is technically broken. Do NOT reject if price is in consolidation or range chop; instead use approve_trade with a Buy/Sell Limit order anchored at the 50.0% / 61.8% Golden Pocket or nearest FVG.",
+        description: "Submit this action when there is no setup with genuine confluence: the trade contradicts macro bias, the structure is broken or unclear, or a valid stop and R:R cannot be placed. Rejecting is a normal, expected outcome.",
         input_schema: {
           type: "object",
           properties: {
-            thought_process: { type: "string", description: "Step-by-step reasoning for the rejection. You MUST explicitly state why the MOMENTUM BREAKOUT (Rule 3) and SNIPER (Rule 4) overrides did not apply before rejecting." },
+            thought_process: { type: "string", description: "Step-by-step reasoning for the rejection, including whether the Rule 3 and Rule 4 conditions were present." },
             rejection_math_proof: { type: "string", description: "You MUST calculate the boundary percentage distance step-by-step here BEFORE outputting the reason. Do NOT output a lazy INFLECTION_POINT_WAIT without proving the math first." },
             distance_to_level_percent: { type: "number", description: "The calculated percentage distance from the current price to the nearest Fib/Structural level. Must be calculated BEFORE invoking INFLECTION_POINT_WAIT." },
             reason: { type: "string" }
@@ -433,6 +432,7 @@ CRITICAL MACRO DIRECTIVE: If there are no major macroeconomic catalysts, the mac
   ];
 
   const toolCall = await llmToolDecision({
+    system: EVALUATION_SYSTEM_PROMPT,
     prompt: evaluationPrompt,
     tools,
     effort: "medium",
