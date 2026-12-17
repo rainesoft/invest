@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { usePaystackPayment } from 'react-paystack';
 import { useRouter } from 'next/navigation';
 import { CreditCard, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -104,10 +103,27 @@ export default function CheckoutButton({
       setLoading(false);
       return;
     }
-    initializePayment({ onSuccess, onClose } as any);
+    try {
+      // Paystack's official inline checkout. Loaded on click because it
+      // touches window and must never run during server rendering.
+      const { default: PaystackPop } = await import('@paystack/inline-js');
+      new PaystackPop().newTransaction({
+        key: config.publicKey,
+        email: config.email,
+        amount: config.amount,
+        currency: config.currency,
+        reference: config.reference,
+        channels: config.channels,
+        metadata: config.metadata,
+        onSuccess,
+        onCancel: onClose,
+      });
+    } catch (err) {
+      console.error('Could not open Paystack checkout', err);
+      toast.error('Could not open the payment window. Please try again.');
+      setLoading(false);
+    }
   };
-
-  const initializePayment = usePaystackPayment(config);
 
   const onSuccess = (reference: any) => {
     setLoading(true);
