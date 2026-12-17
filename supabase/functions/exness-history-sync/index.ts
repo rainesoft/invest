@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
-import { isVpsActive, parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
+import { isVpsActive, modifyPosition, parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
@@ -369,25 +369,18 @@ serve(async (req) => {
                   const breakevenSL = Number(pos.openPrice);
                   const existingTP = Number(pos.takeProfit);
 
-                  const modifyUrl = `${baseUrl}/users/current/accounts/${masterAccountId}/trade`;
-                  const modifyPayload = {
-                    actionType: "POSITION_MODIFY",
-                    positionId: runnerTrade.meta_api_order_id,
-                    stopLoss: breakevenSL,   // Breakeven
-                    takeProfit: existingTP,   // Re-inject per MetaAPI Modification Protocol
-                  };
-
-                  const modifyRes = await fetch(modifyUrl, {
-                    method: "POST",
-                    headers: { "auth-token": masterToken, "Content-Type": "application/json" },
-                    body: JSON.stringify(modifyPayload),
-                  });
-
-                  if (modifyRes.ok) {
+                  // modifyPosition refuses unless both levels are valid, so a missing
+                  // take profit is never sent as null (which would remove it at the broker).
+                  const res = await modifyPosition(
+                    { token: masterToken, accountId: masterAccountId, baseUrl },
+                    String(runnerTrade.meta_api_order_id),
+                    breakevenSL,
+                    existingTP,
+                  );
+                  if (res.ok) {
                     console.log(`[History Sync] Breakeven set on RUNNER ${runnerTrade.meta_api_order_id} at ${breakevenSL}.`);
                   } else {
-                    const err = await modifyRes.text();
-                    console.error(`[History Sync] Failed to set breakeven on RUNNER: ${err}`);
+                    console.error(`[History Sync] Failed to set breakeven on RUNNER: ${res.error}`);
                   }
                 } else {
                   console.error(`[History Sync] Could not fetch live position for RUNNER ${runnerTrade.meta_api_order_id}`);
