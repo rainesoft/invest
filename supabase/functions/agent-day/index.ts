@@ -77,8 +77,8 @@ async function pingHFTDirector(symbol: string, bias: string, _customSupabase?: a
 }
 
 const TradeEvaluationSchema = z.object({
-  thought_process: z.string().describe("Briefly evaluate the EMAs, state the LTF BOS, calculate the Entry, SL, TP, and verify the R:R ratio mathematically BEFORE returning parameters."),
-  calculated_rr: z.number().nullable().describe("The mathematical R:R calculated in the thought_process"),
+  thought_process: z.string().describe("Short summary of the setup: EMAs, LTF BOS, entry, SL, TP and R:R."),
+  calculated_rr: z.number().nullable().describe("R:R to the take profit"),
   technical_audit: z.object({
     current_price: z.number(),
     ema_50: z.number(),
@@ -187,7 +187,7 @@ ${JSON.stringify(snapshot, null, 2)}`;
         input_schema: {
           type: "object",
           properties: {
-            thought_process: { type: "string", description: "Step-by-step reasoning for the approval. You MUST calculate your R:R before filling in the execution parameters. You MUST verify that the suggested_entry_price exactly matches the chosen structural or SMC zone." },
+            thought_process: { type: "string", description: "A short summary (2-4 sentences) of why this setup qualifies: the level, the confirmation and the R:R to each target. A summary only, not a reasoning transcript." },
             confidence_score: { type: "number", description: "Score 0-95 (Max 95, S-Tier = 90-95. A confidence of 100 is statistically impossible in trading)" },
             recommended_direction: { type: "string", enum: ["LONG", "SHORT", "REQUIRE_LTF_DRILLDOWN"] },
             structural_confirmation: { type: "string" },
@@ -217,9 +217,9 @@ ${JSON.stringify(snapshot, null, 2)}`;
         input_schema: {
           type: "object",
           properties: {
-            thought_process: { type: "string", description: "Step-by-step reasoning for the rejection." },
-            rejection_math_proof: { type: "string", description: "You MUST calculate the boundary percentage and ATR distance step-by-step here BEFORE outputting the reason. Distance >= 0.20x ATR (or >= 0.02% on indices) represents valid structural room. Do NOT output a lazy INFLECTION_POINT_WAIT without proving the math first." },
-            distance_to_level_percent: { type: "number", description: "The calculated percentage distance from the current price to the nearest Fib/Structural level. Must be calculated BEFORE invoking INFLECTION_POINT_WAIT." },
+            thought_process: { type: "string", description: "A short summary (1-3 sentences) of why there is no trade." },
+            rejection_math_proof: { type: "string", description: "The key numbers behind the rejection, e.g. the percentage and ATR distance to the nearest level. Numbers only. Distance >= 0.20x ATR (or >= 0.02% on indices) is valid structural room." },
+            distance_to_level_percent: { type: "number", description: "Percentage distance from the current price to the nearest Fib/structural level." },
             reason: { type: "string" }
           },
           required: ["thought_process", "rejection_math_proof", "distance_to_level_percent", "reason"]
