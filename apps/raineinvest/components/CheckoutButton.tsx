@@ -44,7 +44,8 @@ export default function CheckoutButton({
   const dynamicAmountPesewas = exchangeRate ? Math.round(amountUSD * exchangeRate * 100) : 0;
 
   const config = {
-    reference: new Date().getTime().toString(),
+    // SUB- marks a subscription payment for the Paystack webhook (DEP- is a deposit).
+    reference: `SUB-${userId.slice(0, 8)}-${Date.now()}`,
     email,
     amount: dynamicAmountPesewas, 
     currency: 'GHS',
