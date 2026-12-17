@@ -38,7 +38,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Missing request ID' }, { status: 400 });
     }
 
-    const adminSecret = process.env.ADMIN_SECRET_KEY || "SUPER_SECRET_ADMIN_KEY";
+    const adminSecret = process.env.ADMIN_SECRET_KEY;
+    if (!adminSecret) {
+      console.error('ADMIN_SECRET_KEY is not set');
+      return NextResponse.json({ error: 'Server is not configured to approve deposits' }, { status: 500 });
+    }
     
     const edgeFunctionUrl = `${NEXT_PUBLIC_SUPABASE_URL}/functions/v1/agent-treasury`;
     

@@ -562,18 +562,16 @@ Tables in non-public schemas (`net`, `cron`, `vault`) cannot be queried directly
 ## ⚠️ 1T. Database Trigger Webhook Secret Synchronization & Dual-Header Auth (HTTP 401 Prevention)
 
 > [!CAUTION]
-> **Incident (2026-09-11):** 43 consecutive database trigger calls from Postgres (`trigger_trade_executor`, `trigger_telegram_broadcast`, `handle_rejected_signal`) failed with `HTTP 401 Unauthorized`. The triggers retrieved `webhook_secret` from `vault.decrypted_secrets` (`5d8901e4-54e9-4986-a6d7-816c9468dce9`), but the deployed Edge Functions environment (`WEBHOOK_SECRET`) was desynchronized and only permitted `"FALLBACK_SECRET_123"`. This silently silenced automated Telegram broadcasts and auto-eject hooks.
+> **Incident (2026-09-11):** 43 consecutive database trigger calls from Postgres (`trigger_trade_executor`, `trigger_telegram_broadcast`, `handle_rejected_signal`) failed with `HTTP 401 Unauthorized`. The triggers retrieved `webhook_secret` from `vault.decrypted_secrets`, but the deployed Edge Functions environment (`WEBHOOK_SECRET`) was desynchronized and only permitted an old hardcoded value. This silently silenced automated Telegram broadcasts and auto-eject hooks.
 
 ### Standard Architecture Rules:
 1. **Dual-Header Authentication Standard:**
    All database triggers invoking Edge Functions via `net.http_post` MUST pass BOTH:
    - `x-webhook-secret`: Retrieved from `vault.decrypted_secrets WHERE name = 'webhook_secret'`.
    - `Authorization`: `Bearer <service_role_key>` retrieved from `vault.decrypted_secrets WHERE name = 'service_role_key'`.
-2. **Canonical Secret Fallback in Edge Functions:**
-   `agent-trade` and `telegram-broadcast` must accept:
-   - Matching `Deno.env.get("WEBHOOK_SECRET")`
-   - Canonical vault UUID `5d8901e4-54e9-4986-a6d7-816c9468dce9`
-   - `FALLBACK_SECRET_123`
+2. **No Hardcoded Secrets in Edge Functions:**
+   The repository is public, so a secret written in code is a public password. `agent-trade` and `telegram-broadcast` accept only:
+   - Matching `Deno.env.get("WEBHOOK_SECRET")`, which must equal the vault secret `invest_webhook_secret`
    - Valid Supabase Service Role Key Bearer Token
 3. **Autonomous SRE Auditing (Probe 2C):**
    `agent-sre` invokes `public.check_vault_secrets_health()` RPC hourly to verify that both `webhook_secret` and `service_role_key` are present and valid in `vault.decrypted_secrets`.
