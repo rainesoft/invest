@@ -14,6 +14,7 @@ on:
       - "supabase/config.toml"
       - "scripts/ci/sync-function-secrets.sh"
       - "scripts/ci/sync-vault-secrets.sh"
+      - "scripts/ci/analyst-mcp-token.sh"
       - ".github/workflows/deploy-functions.yml"
   workflow_dispatch:
     inputs:
@@ -75,6 +76,21 @@ jobs:
           echo "::add-mask::$value"
           echo "TELEGRAM_WEBHOOK_SECRET=$value" >> "$GITHUB_ENV"
 
+      # analyst-mcp checks this bearer token; the managed-agents workflow puts
+      # the same value in the Anthropic vault. Masked in the log.
+      - name: Analyst MCP token
+        if: github.event_name == 'push' || inputs.sync_secrets
+        env:
+          ANALYST_MCP_TOKEN: ${{ secrets.ANALYST_MCP_TOKEN }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: |
+          if ! value=$(bash scripts/ci/analyst-mcp-token.sh); then
+            echo "No analyst-mcp token; analyst-mcp will refuse all requests."
+            exit 0
+          fi
+          echo "::add-mask::$value"
+          echo "ANALYST_MCP_TOKEN=$value" >> "$GITHUB_ENV"
+
       - name: Sync function secrets
         if: github.event_name == 'push' || inputs.sync_secrets
         env:
@@ -119,7 +135,8 @@ jobs:
             AZURE_OPENAI_ENDPOINT AZURE_OPENAI_DEPLOYMENT AZURE_OPENAI_API_VERSION \
             META_API_BASE_URL METAAPI_REGION \
             RESEARCH_SYMBOLS SWING_SYMBOLS \
-            SCOUT_RISK_USD SCOUT_DRY_RUN WEEKEND_DEFENSE_DRY_RUN
+            SCOUT_RISK_USD SCOUT_DRY_RUN WEEKEND_DEFENSE_DRY_RUN \
+            ANALYST_MCP_TOKEN
 
       # The database's cron jobs and triggers read these from Vault, so they
       # must match the function secrets above: invest_cron_secret and
