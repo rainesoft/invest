@@ -135,6 +135,17 @@ jobs:
       - name: Deploy edge functions
         run: supabase functions deploy --project-ref "$SUPABASE_PROJECT_REF"
 
+      # Functions removed from the repo stay deployed until deleted here.
+      # Add a name when you delete its folder; a name already gone is skipped.
+      - name: Delete retired edge functions
+        env:
+          RETIRED_FUNCTIONS: agent-sniper
+        run: |
+          for f in $RETIRED_FUNCTIONS; do
+            supabase functions delete "$f" --project-ref "$SUPABASE_PROJECT_REF" --yes \
+              || echo "::notice::Retired function $f was not deleted (probably already gone)."
+          done
+
       # Point the bot at telegram-webhook with the secret it checks. Runs on
       # the GitHub runner, never from a workstation. Skipped until both
       # TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET are set.
