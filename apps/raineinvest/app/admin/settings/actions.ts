@@ -1,6 +1,7 @@
 'use server';
 
 import { createClient } from '@supabase/supabase-js';
+import { isAdminSession } from '@lib/require-admin';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -8,6 +9,8 @@ const supabase = createClient(
 , { db: { schema: 'invest' } });
 
 export async function getTradingSymbolsAction(): Promise<string[]> {
+  if (!(await isAdminSession())) return [];
+
   try {
     const { data, error } = await supabase
       .from('system_settings')
@@ -26,6 +29,8 @@ export async function getTradingSymbolsAction(): Promise<string[]> {
 }
 
 export async function updateTradingSymbolsAction(symbols: string[]): Promise<{ success: boolean; error?: string }> {
+  if (!(await isAdminSession())) return { success: false, error: 'Forbidden' };
+
   try {
     const { error } = await supabase
       .from('system_settings')
