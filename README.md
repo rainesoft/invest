@@ -48,6 +48,20 @@ its performance to scale a retail and institutional subscriber base.
 - **Treasury Management (`agent-treasury`):** Continuously calculates and monitors the aggregate Solvency Ratio (Assets / Liability), syncs Exness master balances, clears deposits, and executes PAMM internal transfers.
 - **Site Reliability Engineering (`agent-sre`):** Autonomous hourly watchdog auditing 7 core diagnostic probes, auto-reconciling desynced trades, garbage-collecting stale orders, and managing emergency global circuit breakers.
 
+#### Execution provider
+
+The `EXECUTION_PROVIDER` function secret decides where `agent-trade` sends live orders:
+
+| Value | Route | Needs |
+|---|---|---|
+| `metaapi` (default) | Straight to the broker through MetaApi | `META_API_TOKEN`, `META_API_ACCOUNT_ID`, `META_API_BASE_URL` |
+| `vps` | Queued for the MT5 EA on a VPS | `VPS_SECRET_KEY`, and the EA running with the same secret |
+
+- MetaApi orders are only sent for accounts with live execution enabled. Other accounts get paper trades.
+- Orders are never resent automatically. If a response is unclear, the order is looked up by its client ID, and Telegram is alerted if it can't be found.
+- Switch only when there are no open or queued trades: each provider only picks up its own queue.
+- The flash-fill breaker (15-minute lockout after 2 fills in 60 seconds) runs in `vps-callback`, so it applies to `vps` only.
+
 ### 5. Validation & Statistical Risk (Pre-Live)
 
 - **Backtest harness (`packages/backtest`):** Replays history from `market_data_pti` through a rule with no look-ahead, using the same fill/exit model as `resolve-outcomes` (with conservative same-bar handling and costs). It can also replay the agents' recorded `trade_opportunities`. A rule only goes live once it passes the out-of-sample **go-live gate**. See [Backtesting](docs/Backtesting.md).
