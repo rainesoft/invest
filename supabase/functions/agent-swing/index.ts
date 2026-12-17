@@ -153,7 +153,7 @@ export function findNearestFibLevels(fib: FibLevels, current_price: number, coun
 // ============================================================
 const SwingTradeSchema = z.object({
   thought_process: z.string().describe(
-    "Step-by-step: (1) Identify swing high/low, (2) Map Fib levels, (3) Identify current price position relative to key Fib levels, (4) Determine entry zone, (5) Set SL below/above next Fib level, (6) Set TP1 at first Fib target, TP2 at second, TP3 at third, (7) Verify R:R for each target.",
+    "Short summary of the setup: swing range, the Fib level used for entry, SL and TP placement, and R:R to each target.",
   ),
   calculated_rr_to_tp1: z.number().nullable(),
   calculated_rr_to_tp2: z.number().nullable(),
@@ -248,7 +248,7 @@ async function evaluateSwingOpportunity(
     ? `\nCRITICAL WEEKEND CRYPTO DIRECTIVE: Weekend crypto markets suffer from low liquidity, retail chop, and widened market-maker spreads due to TradFi settlement closures. Only originate swing trades on H4/D1 that possess confirmed multi-day Market Structure Breaks (BOS) and an ADX >= 25. Stops must be wide (> 2.5x ATR) to withstand noise. If the market is chopping in a tight range without clear institutional expansion, strictly REJECT.` 
     : "";
 
-  const userContent = `Analyze ${symbol} on the ${timeframe} timeframe. Identify the highest-probability swing trade setup if one exists. Calculate your R:R for all three TP levels in your thought_process before filling in the execution_parameters. Return the required execution profile using the provided tools.
+  const userContent = `Analyze ${symbol} on the ${timeframe} timeframe. Identify the highest-probability swing trade setup if one exists. Check the R:R for all three TP levels before choosing the execution parameters. Return the required execution profile using the provided tools.
 ${weekendCryptoDirective}
 [HISTORICAL PERFORMANCE FOR ${symbol}]
 ${historicalMemory || "No historical data available for this asset yet."}
@@ -389,7 +389,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
         input_schema: {
           type: "object",
           properties: {
-            thought_process: { type: "string", description: "Step-by-step reasoning for the approval. You MUST calculate the exact R:R for TP1, TP2, and TP3 here before filling in the execution parameters. You MUST verify that the suggested_entry_price exactly matches the chosen Fib level or SMC zone." },
+            thought_process: { type: "string", description: "A short summary (2-4 sentences) of why this setup qualifies: the level, the confirmation and the R:R to each target. A summary only, not a reasoning transcript." },
             confidence_score: { type: "number", description: "Score 0-95 (Max 95, S-Tier = 90-95. A confidence of 100 is statistically impossible in trading)" },
             recommended_direction: { type: "string", enum: ["LONG", "SHORT", "REQUIRE_LTF_DRILLDOWN"] },
             fib_entry_level: { type: "string", description: "e.g. 61.8% or 78.6%" },
@@ -421,9 +421,9 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
         input_schema: {
           type: "object",
           properties: {
-            thought_process: { type: "string", description: "Step-by-step reasoning for the rejection, including whether the Rule 3 and Rule 4 conditions were present." },
-            rejection_math_proof: { type: "string", description: "You MUST calculate the boundary percentage distance step-by-step here BEFORE outputting the reason. Do NOT output a lazy INFLECTION_POINT_WAIT without proving the math first." },
-            distance_to_level_percent: { type: "number", description: "The calculated percentage distance from the current price to the nearest Fib/Structural level. Must be calculated BEFORE invoking INFLECTION_POINT_WAIT." },
+            thought_process: { type: "string", description: "A short summary (1-3 sentences) of why there is no trade, noting whether the Rule 3 and Rule 4 conditions were present." },
+            rejection_math_proof: { type: "string", description: "The key numbers behind the rejection, e.g. the percentage and ATR distance to the nearest level. Numbers only." },
+            distance_to_level_percent: { type: "number", description: "Percentage distance from the current price to the nearest Fib/structural level." },
             reason: { type: "string" }
           },
           required: ["thought_process", "rejection_math_proof", "distance_to_level_percent", "reason"]
