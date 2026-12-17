@@ -16,14 +16,24 @@ serve(async (req) => {
   const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, { db: { schema: 'invest' } });
 
   try {
-    // 1. Fetch live USD -> GHS rate
-    let exchangeRate = 15.0; // Fallback
+    // 1. Fetch live USD -> GHS rate. Without one, charge nobody this run:
+    // a guessed rate would over- or under-charge every subscriber. The next
+    // run tries again.
+    let exchangeRate: number;
     try {
-      const res = await fetch('https://api.exchangerate-api.com/v4/latest/USD');
+      const res = await fetch('https://api.exchangerate-api.com/v4/latest/USD', {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (data?.rates?.GHS) exchangeRate = data.rates.GHS;
+      exchangeRate = Number(data?.rates?.GHS);
+      if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) throw new Error('No GHS rate in response');
     } catch (e) {
-      console.error("Failed to fetch exchange rate, using fallback.", e);
+      console.error('No USD to GHS exchange rate; skipping this billing run.', e);
+      return new Response(JSON.stringify({ skipped: true, reason: 'exchange rate unavailable' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
 
     // 2. Query due subscriptions
