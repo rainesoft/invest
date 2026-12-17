@@ -11,7 +11,7 @@
 // --- HARDCODED MASTER NODE CONFIGURATION ---
 string InpSupabaseURL = "https://gllwpzoiiqajxqznwago.supabase.co"; 
 string InpUserID = "912d249b-9be8-4691-a11b-5b00f386a804"; 
-string InpVPSSecret = "REDACTED_GENERIC_API_KEY"; 
+input string InpVPSSecret = ""; // Must match VPS_SECRET_KEY. Set it in the EA inputs, never here.
 // -----------------------------------------
 #define MAGIC_PAMM 410673
 #define MAGIC_HFT  410674

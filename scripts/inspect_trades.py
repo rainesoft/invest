@@ -21,8 +21,9 @@ supabase_url = os.environ.get("SUPABASE_URL") or env_vars.get("SUPABASE_URL") or
 service_role_key = (
     os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
     or env_vars.get("SUPABASE_SERVICE_ROLE_KEY")
-    or "REDACTED_JWT"
 )
+if not service_role_key:
+    raise SystemExit("Set SUPABASE_SERVICE_ROLE_KEY in the environment or in .env")
 
 headers = {
     "apikey": service_role_key,
