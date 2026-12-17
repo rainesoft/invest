@@ -48,7 +48,26 @@ async function sendEmail(to: string, subject: string, html: string) {
   }
 }
 
+// Only the database (signup trigger, x-webhook-secret), pg_cron
+// (x-cron-secret) or a service-role caller may start a campaign.
+function isAuthorized(req: Request): boolean {
+  const matches = (header: string | null, expected: string | undefined) =>
+    Boolean(header && expected && header === expected);
+  return (
+    matches(req.headers.get("x-webhook-secret"), Deno.env.get("WEBHOOK_SECRET")) ||
+    matches(req.headers.get("x-cron-secret"), Deno.env.get("CRON_SECRET")) ||
+    matches(req.headers.get("Authorization"), SUPABASE_SERVICE_ROLE_KEY ? `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` : undefined)
+  );
+}
+
 serve(async (req) => {
+  if (!isAuthorized(req)) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   try {
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { db: { schema: 'invest' } });
 
