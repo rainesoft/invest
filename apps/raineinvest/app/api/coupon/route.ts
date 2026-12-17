@@ -24,40 +24,46 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid coupon code' }, { status: 400 });
     }
 
-    // One redemption per account: any existing subscription row means the user
-    // already subscribed or already used the coupon.
-    const { data: existing, error: existingError } = await supabaseAdmin
-      .from('user_subscriptions')
-      .select('id')
-      .eq('user_id', user.id)
-      .maybeSingle();
-    if (existingError) {
-      console.error('Coupon lookup error:', existingError.message);
-      return NextResponse.json({ error: 'Could not check your subscription' }, { status: 500 });
-    }
-    if (existing) {
-      return NextResponse.json({ error: 'This account has already used a coupon or has a subscription' }, { status: 409 });
-    }
-
     const nextBillingDate = new Date();
     nextBillingDate.setDate(nextBillingDate.getDate() + 90);
+    const proTrial = {
+      status: 'active',
+      plan_tier: 'pro',
+      billing_amount_usd: 100, // Standard fee, billed after the 90 free days
+      next_billing_date: nextBillingDate.toISOString(),
+      cancel_at_period_end: false,
+      updated_at: new Date().toISOString(),
+    };
 
-    const { error: insertError } = await supabaseAdmin
+    // Every user gets a free-tier row at signup (migration 12). Redeem only on a
+    // row that has never been on a paid plan or trial (no next_billing_date).
+    // The conditional update is atomic, so two concurrent requests can't both win.
+    const { data: redeemed, error: updateError } = await supabaseAdmin
       .from('user_subscriptions')
-      .insert({
-        user_id: user.id,
-        status: 'active',
-        plan_tier: 'pro',
-        billing_amount_usd: 100, // Standard fee, billed after the 90 free days
-        next_billing_date: nextBillingDate.toISOString(),
-        cancel_at_period_end: false,
-      });
+      .update(proTrial)
+      .eq('user_id', user.id)
+      .eq('plan_tier', 'free')
+      .is('next_billing_date', null)
+      .select('id');
+    if (updateError) {
+      console.error('Coupon update error:', updateError.message);
+      return NextResponse.json({ error: 'Failed to activate subscription' }, { status: 500 });
+    }
 
-    if (insertError) {
-      // A unique violation means a concurrent request already redeemed it.
-      const status = insertError.code === '23505' ? 409 : 500;
-      console.error('Coupon insert error:', insertError.message);
-      return NextResponse.json({ error: status === 409 ? 'Coupon already used' : 'Failed to activate subscription' }, { status });
+    if (!redeemed || redeemed.length === 0) {
+      // Either the user already had a plan or trial, or (accounts created before
+      // migration 12) has no row yet: insert one, which fails if a row exists.
+      const { error: insertError } = await supabaseAdmin
+        .from('user_subscriptions')
+        .insert({ user_id: user.id, ...proTrial });
+      if (insertError) {
+        const status = insertError.code === '23505' ? 409 : 500;
+        if (status === 500) console.error('Coupon insert error:', insertError.message);
+        return NextResponse.json(
+          { error: status === 409 ? 'This account has already used a coupon or has a subscription' : 'Failed to activate subscription' },
+          { status },
+        );
+      }
     }
 
     return NextResponse.json({ success: true, message: '3 months free applied!' }, { status: 200 });

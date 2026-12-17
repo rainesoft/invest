@@ -159,3 +159,17 @@ SELECT cron.schedule('invest-weekend-defense', '30 20 * * 5', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
+
+-- Daily at 06:17 UTC: charge Pro subscriptions that are due (reference SUB-<id>-<YYYY-MM>
+-- makes a repeat run in the same month a no-op at Paystack).
+SELECT cron.schedule('invest-recurring-billing', '17 6 * * *', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/process-recurring-billing',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
