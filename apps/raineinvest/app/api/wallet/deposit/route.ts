@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
+import { chargeAmountMinor, chargeRate, paystackChargeCurrency } from '@lib/fx';
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY!;
 const NEXT_PUBLIC_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -22,9 +23,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { amount, currency } = await req.json();
-    if (!amount || !currency) {
-      return NextResponse.json({ error: 'Amount and currency are required' }, { status: 400 });
+    const body = await req.json();
+    const currency = typeof body.currency === 'string' ? body.currency.toUpperCase() : '';
+    // Wallet amount, rounded to cents.
+    const amount = Math.round(Number(body.amount) * 100) / 100;
+    const minDeposit = Number(process.env.DEPOSIT_MIN_USD ?? '1');
+    if (!currency || !Number.isFinite(amount) || amount < minDeposit) {
+      return NextResponse.json(
+        { error: `Enter an amount of at least ${minDeposit} ${currency || 'USD'}` },
+        { status: 400 },
+      );
     }
 
     // Generate unique reference code for ledger constraints
@@ -42,7 +50,22 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Wallet not found for specified currency' }, { status: 400 });
     }
 
-    // 2. Insert into deposit_requests table as PENDING_PAYMENT
+    // 2. Work out the charge. Paystack charges in cedis; the wallet is
+    // credited `amount` in its own currency. No rate, no deposit.
+    const chargeCurrency = paystackChargeCurrency();
+    let fxRate: number;
+    try {
+      fxRate = await chargeRate(currency, chargeCurrency);
+    } catch (fxError) {
+      console.error('Exchange rate unavailable:', fxError);
+      return NextResponse.json(
+        { error: 'We could not get today\'s exchange rate. Please try again in a few minutes.' },
+        { status: 503 },
+      );
+    }
+    const chargeMinor = chargeAmountMinor(amount, fxRate);
+
+    // 3. Insert into deposit_requests table as PENDING_PAYMENT
     const { error: insertError } = await supabase
       .from('deposit_requests')
       .insert({
@@ -50,6 +73,9 @@ export async function POST(req: Request) {
         wallet_id: wallet.id,
         amount: amount,
         currency: currency,
+        charge_currency: chargeCurrency,
+        charge_amount_minor: chargeMinor,
+        fx_rate: fxRate,
         reference_code: reference,
         status: 'PENDING_PAYMENT',
         payment_gateway: 'paystack'
@@ -69,8 +95,8 @@ export async function POST(req: Request) {
       },
       body: JSON.stringify({
         email: user.email,
-        amount: Math.round(amount * 100), // Paystack requires smallest currency unit
-        currency: currency,
+        amount: chargeMinor, // smallest unit of the charge currency (pesewas)
+        currency: chargeCurrency,
         reference: reference,
         metadata: {
           custom_fields: [
@@ -78,6 +104,16 @@ export async function POST(req: Request) {
               display_name: "User ID",
               variable_name: "user_id",
               value: user.id
+            },
+            {
+              display_name: `Wallet credit (${currency})`,
+              variable_name: "wallet_credit",
+              value: amount.toFixed(2)
+            },
+            {
+              display_name: "Exchange rate",
+              variable_name: "fx_rate",
+              value: String(fxRate)
             }
           ]
         }
@@ -90,9 +126,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: data.message }, { status: 400 });
     }
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       authorization_url: data.data.authorization_url,
-      reference: reference
+      reference: reference,
+      charge_currency: chargeCurrency,
+      charge_amount: chargeMinor / 100,
+      fx_rate: fxRate
     });
     
   } catch (error: any) {

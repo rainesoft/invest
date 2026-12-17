@@ -62,43 +62,34 @@ serve(async (req) => {
       const reference = event.data.reference;
       console.log(`Processing successful deposit for reference: ${reference}`);
       
-      // 1. Get deposit request
-      const { data: request, error: reqError } = await supabase
-        .from('deposit_requests')
-        .select('*')
-        .eq('reference_code', reference)
-        .single();
-        
-      if (reqError || !request) {
+      // Check the payment against the recorded charge and credit the
+      // wallet's ledger balance, all in one database transaction. Paystack
+      // retries webhooks, so a repeat is answered 200 and changes nothing.
+      // requested_amount is what we asked for, before any fee the customer
+      // pays on top.
+      const paidMinor = Number(event.data.requested_amount ?? event.data.amount);
+      const { data: outcome, error: rpcError } = await supabase.rpc('mark_deposit_paid', {
+        p_reference: reference,
+        p_paid_currency: String(event.data.currency ?? ''),
+        p_paid_amount_minor: Number.isSafeInteger(paidMinor) ? paidMinor : null,
+      });
+
+      if (rpcError) {
+        console.error(`Could not record deposit ${reference}:`, rpcError.message);
+        return new Response('Could not record deposit', { status: 500 });
+      }
+      if (outcome === 'not_found') {
         console.error(`Deposit request not found for reference: ${reference}`);
         return new Response('Deposit request not found', { status: 404 });
       }
-      
-      if (request.status !== 'PENDING_PAYMENT') {
-        console.log(`Deposit ${reference} already processed. Current status: ${request.status}`);
-        return new Response('Already processed', { status: 200 });
+      if (outcome === 'mismatch') {
+        console.error(
+          `Deposit ${reference}: paid ${event.data.currency} ${paidMinor} does not match the recorded charge. Marked PAYMENT_MISMATCH for review.`,
+        );
+      } else {
+        console.log(`Deposit ${reference}: ${outcome}`);
       }
 
-      // 2. Update status to PENDING_CLEARANCE
-      await supabase
-        .from('deposit_requests')
-        .update({ status: 'PENDING_CLEARANCE' })
-        .eq('id', request.id);
-        
-      // 3. Update the wallet's ledger_balance
-      const { data: wallet, error: walletError } = await supabase
-        .from('wallets')
-        .select('ledger_balance')
-        .eq('id', request.wallet_id)
-        .single();
-        
-      if (!walletError && wallet) {
-        await supabase
-          .from('wallets')
-          .update({ ledger_balance: Number(wallet.ledger_balance) + Number(request.amount) })
-          .eq('id', request.wallet_id);
-      }
-      
       return new Response(JSON.stringify({ received: true }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' }
