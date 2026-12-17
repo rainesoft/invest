@@ -679,8 +679,18 @@ serve(async (req) => {
         return new Response("Unauthorized JWT", { status: 401 });
       }
       
-      if (payload.action === "MANUAL_EXECUTION" && payload.user_id !== user.id) {
+      // A signed-in user may only run a manual trade for themselves, and only if
+      // they are an admin. Every other action, and any database webhook payload,
+      // needs the cron secret, the webhook secret or the service role key.
+      if (payload.action !== "MANUAL_EXECUTION" || payload.type || payload.record) {
+        return new Response("Forbidden: action not allowed for user sessions", { status: 403 });
+      }
+      if (payload.user_id !== user.id) {
         return new Response("Forbidden: JWT does not match payload user_id", { status: 403 });
+      }
+      const { data: caller } = await supabase.from("users").select("is_admin").eq("id", user.id).maybeSingle();
+      if (caller?.is_admin !== true) {
+        return new Response("Forbidden: admin only", { status: 403 });
       }
     } else {
       return new Response("Unauthorized: Missing credentials", { status: 401 });
