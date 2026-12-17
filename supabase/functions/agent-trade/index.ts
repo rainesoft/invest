@@ -400,11 +400,12 @@ async function evaluateNewsDefenseShield(
             if (affectedSymbols.includes(ord.symbol)) {
               console.log(`[News Shield] Cancelling resting order ${ordId} (${ord.symbol}) ahead of ${event.title}...`);
               try {
-                await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
+                const cancelRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
                   method: "POST",
                   headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
                   body: JSON.stringify({ actionType: "ORDER_CANCEL", orderId: ordId })
                 });
+                if (!cancelRes.ok) throw new Error(`HTTP ${cancelRes.status}`);
                 await supabase.from("user_trades")
                   .update({ status: "CLOSED", error_message: `Pre-News Shield: Cancelled ahead of ${event.title}` })
                   .eq("meta_api_order_id", ordId);
@@ -1116,6 +1117,23 @@ serve(async (req) => {
          console.warn("[Position Manager] WARNING: VPS Heartbeat is DEAD. Failing over to MetaAPI for all modifications.");
       }
 
+      // Broker orders and positions the platform placed: every meta_api_order_id it
+      // has ever recorded, whatever the status. Anything else on the account was
+      // opened by hand and is never cancelled, closed or modified from here.
+      const platformOrderIds = new Set<string>();
+      {
+        const { data: ownRows, error: ownErr } = await supabase
+          .from("user_trades")
+          .select("meta_api_order_id")
+          .not("meta_api_order_id", "is", null);
+        if (ownErr) {
+          // Without this list a manual order could look like an orphan, so skip the sweep.
+          console.error("[Position Manager] Could not load platform order IDs; skipping broker sweep:", ownErr.message);
+          return new Response(JSON.stringify({ error: "could not load platform order ids" }), { status: 500 });
+        }
+        for (const r of ownRows ?? []) platformOrderIds.add(String(r.meta_api_order_id));
+      }
+
       // --- REVERSE SYNC: ORPHAN RECOVERY & PENDING ORDERS ---
       const pendingOrdersMap = new Map<string, any>();
       try {
@@ -1155,18 +1173,24 @@ serve(async (req) => {
         if (allOrdRes.ok) {
            const allOrders = await allOrdRes.json();
            for (const ord of allOrders) {
+              // Manual orders (not placed by the platform) are left alone.
+              if (!platformOrderIds.has(String(ord.id))) continue;
               pendingOrdersMap.set(ord.id, ord);
 
-              // Auto-clean any broker pending order not recognized in active DB trades AND > 8h old
+              // Cancel a platform pending order that no active trade tracks any more and is > 8h old.
               if (!knownMap.has(ord.id)) {
                  const orderTime = ord.time ? new Date(ord.time).getTime() : 0;
                  const ageHours = (Date.now() - orderTime) / (1000 * 60 * 60);
                  if (ageHours >= 8) {
                     console.log(`[Position Manager] Garbage Collection: Cancelling orphaned broker pending order ${ord.id} (${ord.symbol}, ${ageHours.toFixed(1)}h old)...`);
-                    await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
+                    const cancelRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/trade`, {
                       method: "POST", headers: { "auth-token": META_API_TOKEN, "Content-Type": "application/json" },
                       body: JSON.stringify({ actionType: "ORDER_CANCEL", orderId: ord.id })
                     });
+                    if (!cancelRes.ok) {
+                      console.error(`[Position Manager] Cancel of ${ord.id} failed: HTTP ${cancelRes.status}`);
+                      continue;
+                    }
                     const { data: cancelledTrades } = await supabase
                        .from("user_trades")
                        .update({ status: "CLOSED", error_message: "Order cancelled (orphaned stale limit order > 8h)", closed_at: new Date().toISOString() })
