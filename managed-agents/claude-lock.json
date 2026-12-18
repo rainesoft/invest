@@ -9,21 +9,21 @@
     "./agents/raine-analyst.md": {
       "kind": "agent",
       "id": "agent_01MdVvgnm3Lj1PBRWn9QDFAF",
-      "version": "1",
-      "hash": "00b134a4f5e93b01afcdbc6513451379",
-      "stamp": "1"
+      "version": "2",
+      "hash": "ec62c0442654ef49b4c472379eea6443",
+      "stamp": "2"
     },
     "./deployments/analyst-intraday.yaml": {
       "kind": "deployment",
       "id": "depl_013QZToGGzzKPr7meUzqrsjo",
-      "hash": "923dd515587339ec3d10033b11dee1dc",
-      "stamp": "2026-12-18T03:24:43.125835Z"
+      "hash": "788c32e316df405e4778894be3176343",
+      "stamp": "2026-12-18T17:24:09.155622Z"
     },
     "./deployments/analyst-swing.yaml": {
       "kind": "deployment",
       "id": "depl_014ZX4dU8hByfsJ1qDPyHsEN",
-      "hash": "948cda532610f72cc5449e1f86836ad5",
-      "stamp": "2026-12-18T03:24:43.628595Z"
+      "hash": "3232ccc243bb7eee6d499355addeed24",
+      "stamp": "2026-12-18T17:24:09.562979Z"
     },
     "./environments/analyst.yaml": {
       "kind": "environment",
