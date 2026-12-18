@@ -2,6 +2,10 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { getLlmProvider } from "../../../packages/core/llm/index.ts";
 import { parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
+import {
+  analystGapIssue, isDailyDigestRun, pipelineStarvation, telegramWebhookIssue,
+  undeliveredSignals, unconfirmedSignupsIssue, type WebhookInfo,
+} from "../../../packages/core/health-checks.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -198,6 +202,16 @@ serve(async (req) => {
     }
 
     // 4B. Orphaned APPROVED Signals (Missing user_trades > 5 mins)
+    // In signal-only mode (no account trades live) a signal never gets user_trades
+    // legs. It is not orphaned: it stays APPROVED so resolve-outcomes can score it
+    // over its own horizon, and paying members keep seeing it as active.
+    const { count: liveAccounts } = await supabase
+      .from("user_risk_settings")
+      .select("user_id", { count: "exact", head: true })
+      .eq("is_live_execution_enabled", true);
+    const { data: autoTradingSetting } = await supabase
+      .from("system_settings").select("value").eq("key", "auto_trading_enabled").maybeSingle();
+    const signalOnlyMode = (liveAccounts ?? 0) === 0 || String(autoTradingSetting?.value ?? "false") !== "true";
     const { data: approvedOpps } = await supabase
       .from("trade_opportunities")
       .select("id, symbol, side, created_at, ai_risks, ai_summary")
@@ -211,7 +225,8 @@ serve(async (req) => {
           // If execution was skipped or blocked by risk manager, or stale > 1h, auto-reconcile
           const isSkipped = (opp.ai_risks && (opp.ai_risks.includes("Execution Skipped") || opp.ai_risks.includes("Rejected by Execution Desk") || opp.ai_risks.includes("REJECTED"))) ||
                             (opp.ai_summary && (opp.ai_summary.includes("[Execution Desk] Execution Skipped") || opp.ai_summary.includes("Rejected by Execution Desk")));
-          const isStale = opp.created_at <= oneHourAgoIso;
+          const isStale = !signalOnlyMode && opp.created_at <= oneHourAgoIso;
+          if (signalOnlyMode && !isSkipped) continue;
           if (isSkipped || isStale) {
             const finalStatus = isSkipped ? "REJECTED" : "EXPIRED";
             const reason = isSkipped ? (opp.ai_risks || "Execution Skipped by Desk") : "Aged APPROVED signal expired with 0 trades after 1h";
@@ -896,6 +911,114 @@ serve(async (req) => {
     }
 
     // ─────────────────────────────────────────────────────────────
+    // PROBE 10: Product health (rules in packages/core/health-checks.ts)
+    // Things that broke silently before: a filter rejecting everything, signals
+    // reaching no one, signup emails not arriving, the managed analyst stopping.
+    // `notices` are worth knowing but do not make the system unhealthy.
+    // ─────────────────────────────────────────────────────────────
+    const notices: string[] = [];
+    const sixHoursAgoIso = new Date(Date.now() - 6 * 3_600_000).toISOString();
+    const dayAgoIso = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    try {
+      const { data: funnel } = await supabase
+        .from("audit_log")
+        .select("action, payload_json")
+        .gte("created_at", sixHoursAgoIso)
+        .in("action", ["RESEARCH_RUN", "TRADE_SIGNAL_APPROVED", "REJECTED_BY_AI", "REJECTED_BY_DETERMINISTIC_FILTER",
+          "REJECTED_BY_RISK_PRE_AI", "REJECTED_BY_HTF_ALIGNMENT_GATE", "REJECTED_BY_WEEKEND_PROXIMITY_GATE"])
+        .limit(2000);
+      const rows = funnel ?? [];
+      const starved = pipelineStarvation({
+        runs: rows.filter((r: any) => r.action === "RESEARCH_RUN").length,
+        aiReached: rows.filter((r: any) => r.action === "TRADE_SIGNAL_APPROVED" || r.action === "REJECTED_BY_AI").length,
+        preAiReasons: rows.filter((r: any) => r.action.startsWith("REJECTED_BY_") && r.action !== "REJECTED_BY_AI")
+          .map((r: any) => String(r.payload_json?.reason ?? r.action)),
+        windowHours: 6,
+      });
+      if (starved) issues.push(starved);
+    } catch (e: any) {
+      console.error("[Agent SRE] pipeline check failed:", e?.message);
+    }
+
+    try {
+      const { data: recentSignals } = await supabase
+        .from("trade_opportunities")
+        .select("ai_summary")
+        .gte("created_at", dayAgoIso)
+        .neq("status", "REJECTED");
+      const broadcastable = (recentSignals ?? []).filter((r: any) => /\[(S|A)-Tier\]/.test(r.ai_summary ?? "")).length;
+      const { count: chats } = await supabase
+        .from("user_risk_settings")
+        .select("user_id", { count: "exact", head: true })
+        .not("telegram_chat_id", "is", null);
+      const undelivered = undeliveredSignals(broadcastable, chats ?? 0);
+      if (undelivered) issues.push(undelivered);
+
+      const { data: proSubs } = await supabase
+        .from("user_subscriptions").select("user_id").eq("plan_tier", "pro").eq("status", "active");
+      const proIds = (proSubs ?? []).map((r: any) => r.user_id);
+      if (proIds.length > 0) {
+        const { count: proChats } = await supabase
+          .from("user_risk_settings")
+          .select("user_id", { count: "exact", head: true })
+          .in("user_id", proIds)
+          .not("telegram_chat_id", "is", null);
+        if ((proChats ?? 0) < proIds.length) {
+          notices.push(`ℹ️ ${proIds.length - (proChats ?? 0)} of ${proIds.length} Alpha member(s) have not connected Telegram.`);
+        }
+      }
+    } catch (e: any) {
+      console.error("[Agent SRE] delivery check failed:", e?.message);
+    }
+
+    if (TG_TOKEN) {
+      let info: WebhookInfo | null = null;
+      try {
+        const res = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/getWebhookInfo`, { signal: AbortSignal.timeout(8000) });
+        const body = await res.json();
+        info = body?.ok ? body.result : null;
+      } catch (_) { info = null; }
+      const webhookIssue = telegramWebhookIssue(info, now);
+      if (webhookIssue) issues.push(webhookIssue);
+    }
+
+    try {
+      const { data: signupStats, error: signupError } = await supabase.rpc("sre_signup_email_stats");
+      if (!signupError && signupStats?.[0]) {
+        const signupIssue = unconfirmedSignupsIssue(Number(signupStats[0].unconfirmed_over_24h ?? 0));
+        if (signupIssue) issues.push(signupIssue);
+        else if (Number(signupStats[0].unconfirmed_over_24h ?? 0) > 0) {
+          notices.push(`ℹ️ ${signupStats[0].unconfirmed_over_24h} recent signup(s) still unconfirmed after 24h.`);
+        }
+      }
+    } catch (e: any) {
+      console.error("[Agent SRE] signup check failed:", e?.message);
+    }
+
+    try {
+      const latest = async (profile: string) => {
+        const { data } = await supabase.from("analyst_proposals").select("created_at")
+          .eq("profile", profile).order("created_at", { ascending: false }).limit(1).maybeSingle();
+        return data?.created_at ? new Date(data.created_at) : null;
+      };
+      const analystIssue = analystGapIssue(now, await latest("intraday"), await latest("swing"));
+      if (analystIssue) issues.push(analystIssue);
+    } catch (e: any) {
+      console.error("[Agent SRE] analyst check failed:", e?.message);
+    }
+
+    try {
+      const { count: masters } = await supabase
+        .from("user_risk_settings")
+        .select("user_id", { count: "exact", head: true })
+        .eq("is_master_account", true);
+      if ((masters ?? 0) === 0) {
+        notices.push(`ℹ️ No master account: the agents size risk on the default $5,000 balance.`);
+      }
+    } catch (_) { /* notice only */ }
+    if (signalOnlyMode) notices.push(`ℹ️ Signal-only mode: live trading is off, signals are scored by resolve-outcomes.`);
+
+    // ─────────────────────────────────────────────────────────────
     // TELEMETRY SUMMARY & INCIDENT ALERTING
     // ─────────────────────────────────────────────────────────────
     const isHealthy = issues.length === 0;
@@ -914,6 +1037,8 @@ serve(async (req) => {
       pending_approval_count: pendingApprovalCount,
       issues_count: issues.length,
       issues,
+      notices,
+      signal_only_mode: signalOnlyMode,
       remediations_count: autoRemediations.length,
       autoRemediations,
     };
@@ -956,7 +1081,9 @@ serve(async (req) => {
 
     // 3. Intelligent Alert Throttling (Suppress identical recurring errors within 4 hours)
     let shouldNotifyTelegram = false;
-    if (!isHealthy || autoRemediations.length > 0) {
+    const dailyDigest = isDailyDigestRun(now);
+    if (dailyDigest) shouldNotifyTelegram = true;
+    if (!dailyDigest && (!isHealthy || autoRemediations.length > 0)) {
       if (autoRemediations.length > 0) {
         shouldNotifyTelegram = true;
       } else {
@@ -988,7 +1115,9 @@ serve(async (req) => {
         `🤖 <b>AGENT SRE | SYSTEM HEALTH REPORT</b>`,
         `⏱ <i>${now.toUTCString()}</i>`,
         `━━━━━━━━━━━━━━━━━━━━━`,
-        isHealthy ? `🟢 <b>Status:</b> Healthy (Self-Healing Executed)` : `🔴 <b>Status:</b> Action Required (${issues.length} Anomal${issues.length > 1 ? "ies" : "y"})`,
+        isHealthy
+          ? (autoRemediations.length > 0 ? `🟢 <b>Status:</b> Healthy (Self-Healing Executed)` : `🟢 <b>Status:</b> Healthy (daily check-in: if this stops arriving, agent-sre is down)`)
+          : `🔴 <b>Status:</b> Action Required (${issues.length} Anomal${issues.length > 1 ? "ies" : "y"})`,
         ``,
       ];
 
@@ -1003,6 +1132,12 @@ serve(async (req) => {
         for (const rem of autoRemediations) {
           tgLines.push(`• ✅ <i>${rem}</i>`);
         }
+        tgLines.push(``);
+      }
+
+      if (notices.length > 0) {
+        tgLines.push(`<b>Notices:</b>`);
+        tgLines.push(...notices);
         tgLines.push(``);
       }
 
