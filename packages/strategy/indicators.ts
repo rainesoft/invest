@@ -1988,8 +1988,8 @@ export function detectPriceGaps(
 
 // ============================================================
 // TRADING CENTRAL RISK/REWARD & SCENARIO ENGINE
-// Enforces minimum 1:1.70 R:R against Target 2 (TP2).
-// Solves for the optimal pullback entry zone if market R:R < 1.70.
+// Enforces minimum 1:1.50 R:R against Target 2 (TP2).
+// Solves for the optimal pullback entry zone if market R:R < 1.50.
 // Generates the bifurcated alternative scenario beyond the Pivot.
 // ============================================================
 export interface TradingCentralLevels {
@@ -2015,7 +2015,7 @@ export function calculateInstitutionalTradingCentralLevels(
   tp1: number,
   tp2: number,
   direction: "LONG" | "SHORT",
-  minRr = 1.70,
+  minRr = 1.50,
   atr?: number,
   isHighMomentum = false,
   symbol?: string
@@ -2033,7 +2033,7 @@ export function calculateInstitutionalTradingCentralLevels(
 
   if (!minRrSatisfied && Math.abs(tp2 - pivotSl) > 0) {
     const totalSpan = Math.abs(tp2 - pivotSl);
-    const requiredRiskDist = totalSpan / (1 + minRr + 0.05); // 1.75 factor
+    const requiredRiskDist = totalSpan / (1 + minRr + 0.05); // floor + 0.05 buffer
     let calculatedLimit = isLong
       ? Number((pivotSl + requiredRiskDist).toFixed(5))
       : Number((pivotSl - requiredRiskDist).toFixed(5));
@@ -2047,7 +2047,7 @@ export function calculateInstitutionalTradingCentralLevels(
 
     // Adaptive Momentum & Fill Optimization:
     // If the calculated pullback limit is too distant (> maxOffset), do NOT pull entry unreachable distances away.
-    // Instead, clamp entry tight to market price (<= maxOffset) and adaptively expand TP2 to satisfy >= 1.75 R:R!
+    // Instead, clamp entry tight to market price (<= maxOffset) and adaptively expand TP2 to satisfy >= 1.55 R:R!
     if (offsetFromCurrent > maxOffset || isHighMomentum) {
       const actualOffset = isHighMomentum ? Math.min(offsetFromCurrent, maxOffset) : maxOffset;
       suggestedEntry = isLong
