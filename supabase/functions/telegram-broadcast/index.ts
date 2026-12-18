@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { FREE_SIGNAL_DELAY_HOURS, splitSignalRecipients } from "../../../packages/core/signal-access.ts";
 
 const CENTRAL_TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN");
 
@@ -271,25 +272,34 @@ serve(async (req) => {
         return new Response("Throttled duplicate signal", { status: 200 });
       }
 
-      let subscribedUsers: { chatId: string }[] = [];
-
-      // Fetch all users who have configured Telegram credentials
+      // Full trade levels go only to paying Alpha subscribers, admins and the master
+      // account. Everyone else with Telegram connected gets a teaser with no levels.
       const { data: settings, error } = await supabase
         .from('user_risk_settings')
-        .select('telegram_chat_id')
+        .select('user_id, telegram_chat_id, is_admin, is_master_account')
         .not('telegram_chat_id', 'is', null);
-
-      if (!error && settings) {
-        settings.forEach(user => {
-          if (user.telegram_chat_id?.trim()) {
-            subscribedUsers.push({
-              chatId: user.telegram_chat_id.trim()
-            });
-          }
-        });
+      if (error) {
+        console.error("[Telegram Broadcast] Could not load recipients:", error.message);
+        return new Response("Could not load recipients", { status: 500 });
       }
-
-      if (subscribedUsers.length === 0) {
+      const recipientIds = (settings ?? []).map((u) => u.user_id);
+      if (recipientIds.length === 0) {
+        console.log("No active telegram subscriptions found.");
+        return new Response("No active telegram subscriptions", { status: 200 });
+      }
+      const [{ data: subs, error: subsError }, { data: admins, error: adminsError }] = await Promise.all([
+        supabase.from('user_subscriptions').select('user_id, plan_tier, status').in('user_id', recipientIds),
+        supabase.from('users').select('id').eq('is_admin', true).in('id', recipientIds),
+      ]);
+      if (subsError || adminsError) {
+        // Fail closed: without subscription data nobody can be shown full levels.
+        console.error("[Telegram Broadcast] Could not load subscriptions:", subsError?.message ?? adminsError?.message);
+        return new Response("Could not load subscriptions", { status: 500 });
+      }
+      const { full: fullChatIds, teaser: teaserChatIds } = splitSignalRecipients(
+        settings ?? [], subs ?? [], (admins ?? []).map((a) => a.id),
+      );
+      if (fullChatIds.length + teaserChatIds.length === 0) {
         console.log("No active telegram subscriptions found.");
         return new Response("No active telegram subscriptions", { status: 200 });
       }
@@ -441,25 +451,43 @@ ${headerTitle} \\| ${sideEmoji} *${side} ${symbol}* ${flagEmoji} \\(${tier}\\)
         ]
       };
 
+      // Teaser for free users: no direction, entry, stop or targets.
+      const teaserMessage = `
+🔒 *New ${tier} signal* \\| *${symbol}* ${flagEmoji}
+━━━━━━━━━━━━━━━━━━━━━
+RaineInvest Alpha members just received the direction, entry, stop loss and targets\\.
+
+Free accounts see signals ${escapeMd(String(FREE_SIGNAL_DELAY_HOURS))}\\+ hours later on the dashboard\\. Upgrade to get them live\\.
+      `.trim();
+      const teaserMarkup = {
+        inline_keyboard: [[{ text: "🔓 Upgrade to Alpha", url: "https://raineinvest.com/dashboard" }]]
+      };
+
+      const sends = [
+        ...fullChatIds.map((chatId) => ({ chatId, text: message, markup: replyMarkup })),
+        ...teaserChatIds.map((chatId) => ({ chatId, text: teaserMessage, markup: teaserMarkup })),
+      ];
+      const subscribedUsers = sends;
+
       const telegramUrl = `https://api.telegram.org/bot${CENTRAL_TELEGRAM_BOT_TOKEN}/sendMessage`;
-      const broadcastPromises = subscribedUsers.map(async (user) => {
+      const broadcastPromises = sends.map(async (send) => {
         const response = await fetch(telegramUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            chat_id: user.chatId,
-            text: message,
+            chat_id: send.chatId,
+            text: send.text,
             parse_mode: "MarkdownV2",
-            reply_markup: replyMarkup,
+            reply_markup: send.markup,
             disable_web_page_preview: true,
           }),
         });
 
         if (!response.ok) {
           const errorData = await response.text();
-          throw new Error(`ChatID ${user.chatId} failed: ${errorData}`);
+          throw new Error(`ChatID ${send.chatId} failed: ${errorData}`);
         }
-        return user.chatId;
+        return send.chatId;
       });
 
       const results = await Promise.allSettled(broadcastPromises);
@@ -485,7 +513,7 @@ ${headerTitle} \\| ${sideEmoji} *${side} ${symbol}* ${flagEmoji} \\(${tier}\\)
           });
         } catch (_) { /* non-blocking */ }
       }
-      console.log(`Broadcast complete. Success: ${successes}, Failures: ${failures}`);
+      console.log(`Broadcast complete. Full: ${fullChatIds.length}, teaser: ${teaserChatIds.length}. Success: ${successes}, Failures: ${failures}`);
 
       return new Response(JSON.stringify({ success: true, successes, failures }), {
         headers: { "Content-Type": "application/json" },
