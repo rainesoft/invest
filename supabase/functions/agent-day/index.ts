@@ -128,7 +128,7 @@ CRITICAL RULES:
 1. PIVOT DIRECTIONAL BIAS & RANGE TRADING:
    - For TREND-FOLLOWING setups: You MUST align direction with the Pivot Regime (Long only if Price > Pivot; Short only if Price < Pivot).
    - For RANGE-BOUND / MEAN-REVERSION setups (Rule 9): You are explicitly authorized to fade the range boundaries (Long at Support 1 / Value Area Low with Target at POC/Pivot; Short at Resistance 1 / Value Area High with Target at POC/Pivot).
-2. TARGETS (ASYMMETRIC RISK): If originating a LONG trade, target the second liquidity pool (Resistance 2 or VWAP Upper 2) or POC/VAH for range trades to ensure high R:R (>= 1.70 on Target 2). If originating a SHORT trade, target Support 2 or VWAP Lower 2 or POC/VAL.
+2. TARGETS (ASYMMETRIC RISK): If originating a LONG trade, target the second liquidity pool (Resistance 2 or VWAP Upper 2) or POC/VAH for range trades to ensure high R:R (>= 1.50 on Target 2). If originating a SHORT trade, target Support 2 or VWAP Lower 2 or POC/VAL.
 3. INVALIDATION (BAR-CLOSE STOP LOSS & SAFE STOPS):
    - Trading Central Methodology: Invalidation / Stop Loss is managed at the confirmed CLOSE of a 30-minute bar. Price may temporarily wick beyond the pivot/stop without invalidating the preferred scenario.
    - Stop loss MUST be placed safely outside the ATR buffer (>= 1.0x ATR) and behind major HTF structural pivots/range wicks.
@@ -136,13 +136,13 @@ CRITICAL RULES:
 5. PIVOT BREAKS: A sharp high-volume break through the pivot is a trend transition, not a pullback.
 6. REQUIRED PARAMETERS: You MUST provide a numeric suggested_entry_price, suggested_stop_loss, and suggested_take_profit for ANY trade setup. Do not return nulls for these fields.
 7. ASYMMETRIC R:R & ADAPTIVE LIMIT ORDERS:
-   - Trading Central requires a minimum Risk/Reward ratio of 1:1.70 calculated using Target 2 (TP2).
-   - If market structure and directional bias are strong but current market price yields R:R < 1.70 at market, you may instead issue a BUY LIMIT (at snapshot.bullish_fvg_50pct / 50 EMA / Session VWAP) or SELL LIMIT (at snapshot.bearish_fvg_50pct / 50 EMA / Session VWAP) that gives R:R >= 1.75, when that level is a realistic pullback. Otherwise reject.
+   - Trading Central requires a minimum Risk/Reward ratio of 1:1.50 calculated using Target 2 (TP2).
+   - If market structure and directional bias are strong but current market price yields R:R < 1.50 at market, you may instead issue a BUY LIMIT (at snapshot.bullish_fvg_50pct / 50 EMA / Session VWAP) or SELL LIMIT (at snapshot.bearish_fvg_50pct / 50 EMA / Session VWAP) that gives R:R >= 1.55, when that level is a realistic pullback. Otherwise reject.
 8. HIGH-LEVERAGE ASSETS (VOLATILITY): Indices (US30, NAS100, SPX500, GER30) and Metals (XAGUSD, XAUUSD) have massive volatility wicks. You MUST use wider structural stops for these assets to survive normal market noise.
 9. REGIME-ADAPTIVE STRATEGY ROUTING (RANGE-BOUND MEAN-REVERSION PLAYBOOK):
    - When trend_alignment is 'CHOP', ADX < 20, or volume_regime === 'ANEMIC': MOMENTUM_BREAKOUT is strictly forbidden. You MUST switch to the Institutional Range-Bound Playbook:
-     * RANGE LONG (Mean-Reversion): When price tests Support 1, Value Area Low (val_price), or sweeps Session Low with a rejection candle, originate a 'RANGE_BOUNDARY_FADE' or 'MEAN_REVERSION' BUY LIMIT/MARKET. Stop loss placed safely below the swing low wick (>= 1.0x ATR or below S1), Target 1 at POC (poc_price) / Session VWAP, Target 2 at VAH (vah_price) / Resistance 1 (R:R >= 1.75).
-     * RANGE SHORT (Mean-Reversion): When price tests Resistance 1, Value Area High (vah_price), or sweeps Session High with a rejection candle, originate a 'RANGE_BOUNDARY_FADE' or 'MEAN_REVERSION' SELL LIMIT/MARKET. Stop loss placed safely above the swing high wick (>= 1.0x ATR or above R1), Target 1 at POC (poc_price) / Session VWAP, Target 2 at VAL (val_price) / Support 1 (R:R >= 1.75).
+     * RANGE LONG (Mean-Reversion): When price tests Support 1, Value Area Low (val_price), or sweeps Session Low with a rejection candle, originate a 'RANGE_BOUNDARY_FADE' or 'MEAN_REVERSION' BUY LIMIT/MARKET. Stop loss placed safely below the swing low wick (>= 1.0x ATR or below S1), Target 1 at POC (poc_price) / Session VWAP, Target 2 at VAH (vah_price) / Resistance 1 (R:R >= 1.55).
+     * RANGE SHORT (Mean-Reversion): When price tests Resistance 1, Value Area High (vah_price), or sweeps Session High with a rejection candle, originate a 'RANGE_BOUNDARY_FADE' or 'MEAN_REVERSION' SELL LIMIT/MARKET. Stop loss placed safely above the swing high wick (>= 1.0x ATR or above R1), Target 1 at POC (poc_price) / Session VWAP, Target 2 at VAL (val_price) / Support 1 (R:R >= 1.55).
 10. PROXIMITY & BOUNDARY REJECTION SCALPS: Being close to resistance/support is not by itself a reason to reject if a clear candlestick rejection pinbar, engulfing, harami, or piercing pattern is present. Originate a 'BOUNDARY_REJECTION_SCALP' with tight SL behind the boundary wick and target at Pivot / VWAP.
 11. VOLATILITY-NORMALIZED DISTANCE CHECKS (DYNAMIC ATR SCALING):
     - For ALL asset classes (Forex, Indices, Crypto, Commodities, Equities): Minimum structural breathing room is calculated dynamically against ATR as: Distance >= 0.20x ATR(14) (or >= 0.02% on indices).
@@ -163,7 +163,7 @@ CRITICAL RULES:
     - If snapshot.has_unfilled_gap is true, prioritize the unfilled gap level (snapshot.unfilled_gap_target) as a primary institutional liquidity magnet (Target 1).
 15. 20-BAR ANTICIPATION HORIZON & TIME-TO-LIVE (TTL):
     - All 30m intraday setups are strictly valid for a maximum horizon of 20 periods (10 hours).
-    - If current market price gives R:R < 1.70 to Target 2, you may propose a pullback Limit Order at the nearest structural level that gives >= 1:1.75 R:R, or reject.
+    - If current market price gives R:R < 1.50 to Target 2, you may propose a pullback Limit Order at the nearest structural level that gives >= 1:1.55 R:R, or reject.
 16. INTERMARKET DOLLAR & COMMODITY DIRECTIVE (GOLD & METALS MACRO MANDATE):
     - Gold (XAUUSD) and Silver (XAGUSD) are strongly inversely correlated with US 10-Year Real Yields and the US Dollar Index (DXY).
     - If snapshot.agent_context, macro headlines, or HTF trend reflect a strong USD or hawkish Fed speeches, LONG setups on XAUUSD/XAGUSD are STRICTLY FORBIDDEN. You MUST evaluate Resistance Pullback SELL LIMITS (at bearish_fvg_50pct / 50 EMA / VWAP Upper) or stay flat.
@@ -1365,7 +1365,7 @@ serve(async (req) => {
                 }
               }
 
-              // Pre-AI Geometric Risk:Reward Hard Gate (1:1.75 Minimum Floor)
+              // Pre-AI Geometric Risk:Reward Hard Gate (1:1.50 Minimum Floor)
               // Pure TypeScript calculation before calling LLM. Eliminates sub-1.0 R:R anomalies (like 0.56:1 or 0.65:1).
               if (snapshot.current_price) {
                 const p = snapshot.current_price;
@@ -1417,10 +1417,10 @@ serve(async (req) => {
                   const rewardDist = isBullish ? (candidateTarget - candidateEntry) : (candidateEntry - candidateTarget);
                   if (rewardDist > 0 && riskDist > 0) {
                     const plannedRR = rewardDist / riskDist;
-                    if (plannedRR < 1.75) {
-                      const rejectReason = `Zero-Token Pre-Filter: Structural R:R hurdle insufficient (1:${plannedRR.toFixed(2)} < 1:1.75 institutional floor). Immediate opposing hurdle at $${candidateTarget.toFixed(3)} suffocates target headroom. LLM skipped.`;
+                    if (plannedRR < 1.50) {
+                      const rejectReason = `Zero-Token Pre-Filter: Structural R:R hurdle insufficient (1:${plannedRR.toFixed(2)} < 1:1.50 institutional floor). Immediate opposing hurdle at $${candidateTarget.toFixed(3)} suffocates target headroom. LLM skipped.`;
                       console.log(`[Deterministic Filter] Discarding ${symbol}: ${rejectReason}`);
-                      sendEvent({ type: 'progress', message: `[Deterministic Filter] ${symbol}: Structural R:R (1:${plannedRR.toFixed(2)}) < 1:1.75. Skipped LLM.` });
+                      sendEvent({ type: 'progress', message: `[Deterministic Filter] ${symbol}: Structural R:R (1:${plannedRR.toFixed(2)}) < 1:1.50. Skipped LLM.` });
                       await insertAuditLog(supabase, {
                         actor_type: "SYSTEM",
                         action: "REJECTED_BY_DETERMINISTIC_FILTER",
@@ -1826,8 +1826,8 @@ serve(async (req) => {
                return;
             }
 
-            // Volatility-Normalized Minimum Take Profit Target (1.75x Risk Floor)
-            const minReward = Math.max(risk * 1.75, (snapshot.atr_14 || 0) * 1.0);
+            // Volatility-Normalized Minimum Take Profit Target (1.55x Risk Floor)
+            const minReward = Math.max(risk * 1.55, (snapshot.atr_14 || 0) * 1.0);
             if (dbSide === "LONG" && take_profit < entry_price + minReward) {
                take_profit = Number((entry_price + minReward).toFixed(3));
             } else if (dbSide === "SHORT" && take_profit > entry_price - minReward) {
@@ -1970,14 +1970,14 @@ serve(async (req) => {
             const initialTp1 = evaluation.execution_parameters?.take_profit_1 || Number((entry_price + (take_profit - entry_price) * tp1Ratio).toFixed(5));
             const initialTp2 = take_profit;
 
-            // Apply institutional Trading Central levels: Solves entry pullback and adaptively expands TP2 to guarantee >= 1.75 R:R
+            // Apply institutional Trading Central levels: Solves entry pullback and adaptively expands TP2 to guarantee >= 1.55 R:R
             const tcLevels = calculateInstitutionalTradingCentralLevels(
               snapshot.current_price,
               stop_loss,
               initialTp1,
               initialTp2,
               dbSide as "LONG" | "SHORT",
-              1.70,
+              1.50,
               snapshot.atr_14 || undefined,
               isHighMomentum,
               symbol
@@ -1994,7 +1994,7 @@ serve(async (req) => {
             const rewardPoints = Math.abs(finalTp2 - entry_price);
             const riskRewardRatio = riskPoints > 0 ? (rewardPoints / riskPoints) : 0;
             
-            let deskRequiredRR = 1.70;
+            let deskRequiredRR = 1.50;
 
             // --- Regime Enforcement ---
             if (snapshot.trend_alignment === "CHOP") {
