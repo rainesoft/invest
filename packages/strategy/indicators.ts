@@ -554,47 +554,8 @@ export function calculateVolumeProfile(
   return { poc, vah, val, hvns, lvns, in_value_area, nearest_hvn };
 }
 
-export interface VolumeSurgeResult {
-  volume_ratio: number | null;
-  volume_surge: boolean;
-  volume_regime: 'VERY_HIGH' | 'HIGH' | 'NORMAL' | 'LOW' | 'ANEMIC';
-}
-
-export function detectVolumeSurge(volume?: number[], period = 20): VolumeSurgeResult {
-  const n = volume ? volume.length : 0;
-  if (n === 0 || !volume || !volume.some(v => v > 0)) {
-    return { volume_ratio: 1.0, volume_surge: false, volume_regime: 'NORMAL' };
-  }
-
-  const currentVol = volume[n - 1] || 0;
-  const lookback = Math.min(period, n - 1);
-  if (lookback === 0) {
-    return { volume_ratio: 1.0, volume_surge: false, volume_regime: 'NORMAL' };
-  }
-
-  let sum = 0;
-  for (let i = n - 1 - lookback; i < n - 1; i++) {
-    sum += volume[i] || 0;
-  }
-  const avgVol = sum / lookback;
-
-  if (avgVol <= 0) {
-    return { volume_ratio: 1.0, volume_surge: false, volume_regime: 'NORMAL' };
-  }
-
-  const ratio = Number((currentVol / avgVol).toFixed(2));
-  let volume_regime: VolumeSurgeResult['volume_regime'] = 'NORMAL';
-
-  if (ratio >= 2.0) volume_regime = 'VERY_HIGH';
-  else if (ratio >= 1.4) volume_regime = 'HIGH';
-  else if (ratio >= 0.7) volume_regime = 'NORMAL';
-  else if (ratio >= 0.4) volume_regime = 'LOW';
-  else volume_regime = 'ANEMIC';
-
-  const volume_surge = ratio >= 1.5;
-
-  return { volume_ratio: ratio, volume_surge, volume_regime };
-}
+export { detectVolumeSurge, type VolumeSurgeResult } from "./volume.ts";
+import { detectVolumeSurge } from "./volume.ts";
 
 export function detectLiquiditySweeps(
   high: number[], low: number[], close: number[], open: number[],
@@ -822,7 +783,7 @@ export function getContextSnapshot(
   // Smart Money Order Flow & Volume Calculations
   const vwapResult = calculateVWAP(timestamps, high, low, close, volume);
   const volProfile = calculateVolumeProfile(high, low, close, volume);
-  const volSurge = detectVolumeSurge(volume);
+  const volSurge = detectVolumeSurge(volume, 20, timestamps);
 
   // Calculate indicators
   const ema50 = EMA.calculate({ period: 50, values: close });
