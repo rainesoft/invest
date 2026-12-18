@@ -303,7 +303,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
    - LOCAL REACTION PIVOT ANCHORING (CRITICAL FOR COMMODITIES & METALS):
      For high-point value assets (XAUUSD, UKOIL, USOIL, XAGUSD), NEVER set your Stop Loss at the macro cycle extreme (e.g. $4,626 - $4,728) when current price is hundreds of points away. Doing so generates a $300+ stop distance that violates the account capital risk cap ($45.00 on $1,500 capital at 0.01 lot).
      Instead, anchor your Stop Loss to the IMMEDIATE LOCAL STRUCTURAL REACTION PIVOT (e.g. just above/below the local 50% or 61.8% Fib level, local D1/H4 Order Block, or recent breakdown pivot + 1.0x ATR buffer), keeping stop distance strictly within the asset's allowable cap (e.g. <= $41.00 for XAUUSD, <= $3.30 for UKOIL).
-   - CRITICAL REQUIREMENT: Calculate your R:R mathematically before returning your parameters. Your TP2 MUST be at least 1.70x your Stop Loss distance. If current market price gives R:R < 1.70, calculate an optimal pullback Limit Order at the nearest Fib discount level to enforce an institutional >= 1:1.75 R:R.
+   - CRITICAL REQUIREMENT: Calculate your R:R mathematically before returning your parameters. Your TP2 MUST be at least 1.50x your Stop Loss distance. If current market price gives R:R < 1.50, calculate an optimal pullback Limit Order at the nearest Fib discount level to enforce an institutional >= 1:1.55 R:R.
    - EXACT PRICE FORMAT REQUIRED: Output suggested_entry_price, suggested_stop_loss, take_profit_1, take_profit_2, and take_profit_3.
 
 3. MACRO-BACKED MOMENTUM BREAKOUT STRATEGIES (IGNORING FIBS):
@@ -322,7 +322,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
 
 5. KELLY CRITERION & ASYMMETRIC EXPECTED VALUE:
    - Provide your honest 'probability_estimate' (1-99) of the trade hitting TP2.
-   - Standard requirement is minimum 1:1.70 R:R against Target 2 (TP2).
+   - Standard requirement is minimum 1:1.50 R:R against Target 2 (TP2).
    - If the trade has high conviction and Win Probability, verify that Expected Value remains positive: EV = (Probability * Reward) - (LossProb * Risk).
 
 6. DIRECTIONAL BIAS FILTERING (CONTRARIAN VALUE OVERRIDE & INTERMARKET DOLLAR MANDATE):
@@ -333,7 +333,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
 
 7. TAKE PROFIT STRUCTURE — THREE TARGETS:
    - TP1 (Conservative): First Fib retracement/structure zone (50% target)
-   - TP2 (Primary): Second major Fib level (minimum 1:1.70 R:R benchmark)
+   - TP2 (Primary): Second major Fib level (minimum 1:1.50 R:R benchmark)
    - TP3 (Runner): Major Fib extension (127.2% / 161.8%) or psychological round number
 
 8. INFLECTION POINT AMBIGUITY GUARD (CRITICAL):
@@ -373,9 +373,9 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
     - If snapshot.rsi_divergence or snapshot.macd_divergence is 'REGULAR_BULLISH' or 'REGULAR_BEARISH', treat it as institutional macro reversal confirmation (+10 confidence).
     - If snapshot.rsi_divergence or snapshot.macd_divergence is 'HIDDEN_BULLISH' or 'HIDDEN_BEARISH', treat it as trend continuation confirmation (+5 confidence).
     - If snapshot.has_unfilled_gap is true, prioritize the unfilled gap level (snapshot.unfilled_gap_target) as an institutional magnetic target.
-15. 20-BAR SWING HORIZON & ASYMMETRIC R:R (TARGET 2 >= 1:1.70):
+15. 20-BAR SWING HORIZON & ASYMMETRIC R:R (TARGET 2 >= 1:1.50):
     - Daily swing setups operate on a maximum horizon of 20 bars (20 trading days).
-    - Target 2 (TP2) is your primary benchmark for institutional R:R (minimum 1:1.70). If current price yields < 1.70 R:R, calculate an optimal pullback Limit Order at the nearest Fib level.
+    - Target 2 (TP2) is your primary benchmark for institutional R:R (minimum 1:1.50). If current price yields < 1.50 R:R, calculate an optimal pullback Limit Order at the nearest Fib level.
 16. SUPPORT / RESISTANCE (S/R) FLIP CONFLUENCE:
     - If snapshot.sr_flip is present with type === 'BULLISH_SR_FLIP' and holding_confirmed === true: A prior resistance level has broken out and is now holding as institutional support. Anchor Buy Limit / Pullback entries to snapshot.sr_flip.flip_level (+10 confidence bonus).
     - If snapshot.sr_flip is present with type === 'BEARISH_SR_FLIP' and holding_confirmed === true: A prior support level has broken down and is now acting as institutional resistance. Anchor Sell Limit / Pullback entries to snapshot.sr_flip.flip_level (+10 confidence bonus).`;
@@ -527,12 +527,12 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
         
         const prob = (args.probability_estimate || 50) / 100;
 
-        // Trading Central Minimum R:R 1:1.70 on Target 2 (TP2)
-        let requiredRR = 1.70;
+        // Trading Central Minimum R:R 1:1.50 on Target 2 (TP2)
+        let requiredRR = 1.50;
 
-        // 1. Adaptive Limit Solver for Swings when R:R < 1.70 (Decoupled from 'Market' only)
+        // 1. Adaptive Limit Solver for Swings when R:R < 1.50 (Decoupled from 'Market' only)
         if (rr < requiredRR && data.execution_parameters.entry_type) {
-          const targetRR = 1.75;
+          const targetRR = 1.55;
           const solvedEntry = (tp2 + (targetRR * sl)) / (1 + targetRR);
           const isIndexOrCrypto = ['US30', 'NAS100', 'GER30', 'SPX500', 'JP225', 'BTCUSD', 'ETHUSD'].includes(symbol);
           const decimals = isIndexOrCrypto ? 2 : 5;
@@ -564,10 +564,10 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
             data.recommended_direction = "REQUIRE_LTF_DRILLDOWN";
             data.fibonacci_rationale += ` [System Guard: R:R too low (1:${rr.toFixed(2)}), requesting LTF entry compression]`;
           } else {
-            console.warn(`[Swing Guard] AI approved but R:R of 1:${rr.toFixed(2)} fails minimum 1:1.70 requirement. Rejecting.`);
+            console.warn(`[Swing Guard] AI approved but R:R of 1:${rr.toFixed(2)} fails minimum 1:1.50 requirement. Rejecting.`);
             return {
               recommended_direction: "NONE",
-              fibonacci_rationale: `Rejected post-AI: TP2 R:R of 1:${rr.toFixed(2)} does not meet the institutional 1:1.70 requirement`,
+              fibonacci_rationale: `Rejected post-AI: TP2 R:R of 1:${rr.toFixed(2)} does not meet the institutional 1:1.50 requirement`,
               confidence_score: 0
             } as any;
           }
@@ -1482,10 +1482,10 @@ serve(async (req) => {
 
               if (swingRisk > 0 && swingReward > 0) {
                 const plannedRR = swingReward / swingRisk;
-                if (plannedRR < 1.75) {
-                  const rejectReason = `Zero-Token Pre-Filter: Structural R:R hurdle insufficient (1:${plannedRR.toFixed(2)} < 1:1.75 institutional floor). Invalidation distance (${swingRisk.toFixed(3)}) too wide for target (${swingReward.toFixed(3)}). LLM skipped.`;
+                if (plannedRR < 1.50) {
+                  const rejectReason = `Zero-Token Pre-Filter: Structural R:R hurdle insufficient (1:${plannedRR.toFixed(2)} < 1:1.50 institutional floor). Invalidation distance (${swingRisk.toFixed(3)}) too wide for target (${swingReward.toFixed(3)}). LLM skipped.`;
                   console.log(`[Deterministic Filter] Discarding ${symbol}: ${rejectReason}`);
-                  sendEvent({ type: 'progress', message: `[Deterministic Filter] ${symbol}: Structural R:R (1:${plannedRR.toFixed(2)}) < 1:1.75. Skipped LLM.` });
+                  sendEvent({ type: 'progress', message: `[Deterministic Filter] ${symbol}: Structural R:R (1:${plannedRR.toFixed(2)}) < 1:1.50. Skipped LLM.` });
                   await insertAuditLog(supabase, {
                     actor_type: "SYSTEM",
                     action: "REJECTED_BY_DETERMINISTIC_FILTER",
@@ -2088,7 +2088,7 @@ serve(async (req) => {
           const swingRisk = Math.abs(entry - sl);
           const rewardTp2 = tp2 ? Math.abs(tp2 - entry) : 0;
           const rrToTp2 = swingRisk > 0 ? Number((rewardTp2 / swingRisk).toFixed(2)) : 0;
-          const requiredRR = 1.70;
+          const requiredRR = 1.50;
 
           const isHighMomentum = Boolean(
             (snapshot.adx_14 && snapshot.adx_14 >= 25) ||
@@ -2102,13 +2102,13 @@ serve(async (req) => {
             tp1 || Number((entry + (isLong ? swingRisk : -swingRisk)).toFixed(5)),
             tp2 || Number((entry + (isLong ? swingRisk * 2.0 : -swingRisk * 2.0)).toFixed(5)),
             isLong ? "LONG" : "SHORT",
-            1.70,
+            1.50,
             snapshot.atr_14 || undefined,
             isHighMomentum,
             symbol as string
           );
 
-          // Apply adaptive Trading Central levels (clamped entry + expanded TP2 to enforce institutional 1:1.75 R:R)
+          // Apply adaptive Trading Central levels (clamped entry + expanded TP2 to enforce institutional 1:1.55 R:R)
           entry = tcLevels.suggested_entry_price;
           sl = tcLevels.pivot_point;
           order_type = tcLevels.order_type;
@@ -2133,9 +2133,9 @@ serve(async (req) => {
             evaluation.execution_parameters.suggested_stop_loss = sl;
           }
 
-          // Post-Stop Floor R:R Re-Expansion: Maintain >= 1.75 R:R on Target 2 after SL widening
+          // Post-Stop Floor R:R Re-Expansion: Maintain >= 1.55 R:R on Target 2 after SL widening
           const finalSwingRisk = Math.abs(entry - sl);
-          const minRequiredSwingReward = finalSwingRisk * 1.75;
+          const minRequiredSwingReward = finalSwingRisk * 1.55;
           if (isLong && (!tp2 || (tp2 - entry) < minRequiredSwingReward)) {
             tp2 = Number((entry + minRequiredSwingReward).toFixed(5));
             evaluation.execution_parameters.take_profit_2 = tp2;
@@ -2169,7 +2169,7 @@ serve(async (req) => {
 
               // Recalculate TP targets for expanded R:R from the new discount entry
               const newRisk = Math.abs(entry - sl);
-              const minReward = newRisk * 1.75;
+              const minReward = newRisk * 1.55;
               if (isLong) {
                 if (!tp1 || tp1 <= entry) tp1 = Number((entry + newRisk * 1.20).toFixed(5));
                 if (!tp2 || (tp2 - entry) < minReward) tp2 = Number((entry + minReward).toFixed(5));
@@ -2183,7 +2183,7 @@ serve(async (req) => {
               evaluation.execution_parameters.take_profit_2 = tp2;
               evaluation.execution_parameters.take_profit_3 = tp3;
 
-              const recalculatedRr = newRisk > 0 ? (Math.abs((tp2 || 0) - entry) / newRisk).toFixed(2) : "1.75";
+              const recalculatedRr = newRisk > 0 ? (Math.abs((tp2 || 0) - entry) / newRisk).toFixed(2) : "1.55";
               safeRationale += ` [Autonomous Limit Solver: Entry anchored to Limit @ $${entry} (SL distance $${solverResult.maxAllowableStopDistance.toFixed(3)}) ensuring 100% compliance with ${(liveRiskPerTradePct * 100).toFixed(1)}% risk cap ($${solverResult.maxDollarLoss.toFixed(2)}) with expanded R:R 1:${recalculatedRr}]`;
 
               finalStopBoundCheck = validateAccountStopBounds(symbol as string, entry, sl, livePortfolioCapital, liveRiskPerTradePct);
