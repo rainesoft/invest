@@ -3,14 +3,14 @@
 # Two-pass setup (see managed-agents/README.md):
 #   1. Apply the agent, environment and vault; run rotate_mcp_token.
 #   2. Put the vault's vlt_... ID from claude-lock.json in vault_ids below, then apply this file.
-# The schedule stays commented out until a manual run has been checked.
+# Scheduled; pause with `ant beta:deployments pause` or in the Console.
 name: raine-analyst-swing
 agent: ../agents/raine-analyst.md
 environment_id: ../environments/analyst.yaml
-vault_ids: []
+vault_ids: [vlt_011Ci89r5L4GNUe5p3BdTnMQ]
 # Hard cap per run, in US cents at list price.
 budget: {type: limit, max_list_cost: {amount: "400", currency: USD}}
-# schedule: {type: cron, expression: "40 22 * * 0-4", timezone: UTC}
+schedule: {type: cron, expression: "40 22 * * 0-4", timezone: UTC}
 initial_events:
   - type: user.message
     content:
