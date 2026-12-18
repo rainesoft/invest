@@ -11,6 +11,8 @@ export const MAX_CONFIDENCE = 95;
 export const MIN_RR = 1.2;
 /** How far the entry may sit from the current price, in ATRs. */
 export const MAX_ENTRY_ATR = 3;
+/** Below this the analyst is guessing: on 18 Dec, 40-52% BTCUSD shorts lost 9 of 9. */
+export const MIN_TRADE_CONFIDENCE = 55;
 
 export interface AssessmentInput {
   decision: "TRADE" | "NO_TRADE";
@@ -46,6 +48,9 @@ export function checkAssessment(a: AssessmentInput, market: MarketRef): CheckedA
   if (a.decision === "NO_TRADE") return { ok: true, error: null, confidence, rr: null };
 
   const fail = (error: string, rr: number | null = null): CheckedAssessment => ({ ok: false, error, confidence, rr });
+  if (confidence < MIN_TRADE_CONFIDENCE) {
+    return fail(`confidence ${confidence} is below ${MIN_TRADE_CONFIDENCE}; submit NO_TRADE when the evidence is this mixed`);
+  }
   if (a.direction !== "LONG" && a.direction !== "SHORT") return fail("a TRADE needs direction LONG or SHORT");
   const entry = Number(a.entry_price);
   const stop = Number(a.stop_loss);

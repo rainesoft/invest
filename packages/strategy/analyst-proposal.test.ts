@@ -60,3 +60,12 @@ test("clampConfidence handles junk and rounds", () => {
 test("barStart floors to the bar boundary", () => {
   assert.equal(barStart(new Date("2026-12-14T10:47:13Z"), 30 * 60_000).toISOString(), "2026-12-14T10:30:00.000Z");
 });
+
+test("a TRADE below the minimum confidence is refused", () => {
+  const r = checkAssessment(
+    { decision: "TRADE", direction: "SHORT", entry_price: 2005, stop_loss: 2015, take_profit_2: 1980, confidence: 52 },
+    market,
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.error!, /below 55/);
+});
