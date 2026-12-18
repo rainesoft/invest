@@ -77,12 +77,15 @@ export const ASSET_CONTRACT_SIZES: Record<string, number> = {
   GBPJPY: 100000,
 };
 
+/** Account size the agents assume until a master account row exists in user_risk_settings. */
+export const DEFAULT_PORTFOLIO_CAPITAL = 5000;
+
 // Validates that stop loss distance on candidate trades does not exceed the account blowout cap at 0.01 lot
 export function validateAccountStopBounds(
   symbol: string,
   entryPrice: number,
   stopLoss: number,
-  portfolioCapital: number = 1026.31,
+  portfolioCapital: number = DEFAULT_PORTFOLIO_CAPITAL,
   maxRiskPct: number = 0.02
 ): RiskValidationResult {
   const contractSize = ASSET_CONTRACT_SIZES[symbol] || 1;
@@ -129,7 +132,7 @@ export function solveAccountCompliantEntry(
   direction: "LONG" | "SHORT" | "BUY" | "SELL",
   currentPrice: number,
   atr: number,
-  portfolioCapital: number = 1026.31,
+  portfolioCapital: number = DEFAULT_PORTFOLIO_CAPITAL,
   maxRiskPct: number = 0.02,
   maxAtrMultipleOffset: number = 1.25
 ): CompliantEntryResult {
@@ -186,16 +189,16 @@ export async function fetchMasterRiskSettings(supabase: SupabaseClient): Promise
       .maybeSingle();
 
     if (error || !data) {
-      return { portfolioCapital: 1026.31, riskPerTradePct: 0.02, highWaterMark: 1118.80 };
+      return { portfolioCapital: DEFAULT_PORTFOLIO_CAPITAL, riskPerTradePct: 0.02, highWaterMark: DEFAULT_PORTFOLIO_CAPITAL };
     }
 
     return {
-      portfolioCapital: Number(data.portfolio_capital) || 1026.31,
+      portfolioCapital: Number(data.portfolio_capital) || DEFAULT_PORTFOLIO_CAPITAL,
       riskPerTradePct: Number(data.risk_per_trade_pct) || 0.02,
-      highWaterMark: Number(data.high_water_mark_equity) || 1118.80
+      highWaterMark: Number(data.high_water_mark_equity) || DEFAULT_PORTFOLIO_CAPITAL
     };
   } catch (_e) {
-    return { portfolioCapital: 1026.31, riskPerTradePct: 0.02, highWaterMark: 1118.80 };
+    return { portfolioCapital: DEFAULT_PORTFOLIO_CAPITAL, riskPerTradePct: 0.02, highWaterMark: DEFAULT_PORTFOLIO_CAPITAL };
   }
 }
 
@@ -335,7 +338,7 @@ export async function validateGlobalSignal(
       ? (currentSnapshot.safe_long_stop_loss || currentSnapshot.recent_swing_low)
       : (currentSnapshot.safe_short_stop_loss || currentSnapshot.recent_swing_high);
     if (candidateSl) {
-      const stopBoundCheck = validateAccountStopBounds(symbol, currentSnapshot.current_price, candidateSl, 1020.0);
+      const stopBoundCheck = validateAccountStopBounds(symbol, currentSnapshot.current_price, candidateSl, DEFAULT_PORTFOLIO_CAPITAL);
       if (!stopBoundCheck.valid) {
         return stopBoundCheck;
       }
