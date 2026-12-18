@@ -11,6 +11,7 @@
  * market data or LLM call and are unit-tested in analyst-gates.test.ts.
  */
 import { isAsianOrPacificAsset, isCrypto, isMarketOpen, isUsEquity } from "../core/market.ts";
+import { activeNewsWindow, NEWS_WINDOW_MIN } from "./news-windows.ts";
 
 export type AnalystProfile = "intraday" | "swing";
 
@@ -43,8 +44,8 @@ export function correlationGroup(symbol: string): string[] | undefined {
 
 const EQUITY_INDICES = ["US30", "NAS100", "SPX500", "GER30"];
 const OIL = ["UKOIL", "USOIL"];
-/** Symbols halted within ±30 min of a high-impact USD event. */
-export const MACRO_BLACKOUT_SYMBOLS = ["XAUUSD", "XAGUSD", "BTCUSD", "UKOIL"];
+// Symbols halted around high-impact USD events (and crypto around the US cash open).
+export { MACRO_BLACKOUT_SYMBOLS } from "./news-windows.ts";
 
 const minutesOfDay = (d: Date) => d.getUTCHours() * 60 + d.getUTCMinutes();
 const hhmm = (d: Date) =>
@@ -139,23 +140,22 @@ export function timeGate(
   return null;
 }
 
-/** Halt the macro-sensitive symbols within ±30 min of a high-impact USD event. */
+/**
+ * Halt new entries within ±30 min of a high-impact USD event (macro-sensitive symbols)
+ * and, for crypto, within ±30 min of the US cash open.
+ */
 export function macroBlackoutGate(
   symbol: string,
   events: any[] | null | undefined,
   now: Date = new Date(),
 ): GateRejection | null {
-  if (!MACRO_BLACKOUT_SYMBOLS.includes(symbol) || !events) return null;
-  const nowMs = now.getTime();
-  const hits = events.filter((e: any) =>
-    e?.impact === "High" && e?.country === "USD" && Math.abs(new Date(e.date).getTime() - nowMs) <= 30 * 60_000
-  );
-  if (hits.length === 0) return null;
-  const names = hits.map((e: any) => e.title).join(", ");
+  const w = activeNewsWindow(symbol, now, events);
+  if (!w) return null;
+  const what = w.label === "US cash open" ? "the US cash open" : `a High-Impact USD event (${w.label})`;
   return {
     layer: "Layer 0",
-    reason: `Macro Blackout Window: Halting origination due to High-Impact USD event within ±30m (${names})`,
-    progress: `[Layer 0] Macro Blackout Window Active: Halting ${symbol} due to High-Impact USD event within ±30m.`,
+    reason: `Macro Blackout Window: Halting origination within ±${NEWS_WINDOW_MIN}m of ${what}`,
+    progress: `[Layer 0] Macro Blackout Window Active: Halting ${symbol} within ±${NEWS_WINDOW_MIN}m of ${what}.`,
   };
 }
 

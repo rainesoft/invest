@@ -3,6 +3,65 @@ import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { isMarketOpen } from "../../../packages/core/market.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
+import { resolveProposal, type OutcomeBar } from "../../../packages/strategy/analyst-outcome.ts";
+
+/**
+ * Scores open managed-analyst proposals (invest.analyst_proposals) against the cached
+ * 30m bars. Shadow only: nothing here touches trade_opportunities or the broker.
+ */
+async function resolveAnalystProposals(supabase: any): Promise<{ resolved: number; filled: number; error?: string }> {
+  const { data: rows, error } = await supabase
+    .from("analyst_proposals")
+    .select("id, profile, symbol, direction, entry_price, stop_loss, take_profit_1, take_profit_2, created_at, expires_at, filled_at")
+    .eq("decision", "TRADE").eq("check_status", "ACCEPTED").is("outcome", null)
+    .order("created_at", { ascending: true }).limit(200);
+  if (error) return { resolved: 0, filled: 0, error: error.message };
+
+  const bySymbol = new Map<string, any[]>();
+  for (const r of rows ?? []) bySymbol.set(r.symbol, [...(bySymbol.get(r.symbol) ?? []), r]);
+
+  let resolved = 0;
+  let filled = 0;
+  const now = new Date();
+  for (const [symbol, props] of bySymbol) {
+    const { data: raw, error: barsError } = await supabase
+      .from("market_data_pti")
+      .select("ts, h, l, c, revision")
+      .eq("symbol", symbol).eq("timeframe", "30m")
+      .gte("ts", props[0].created_at)
+      .order("ts", { ascending: true }).order("revision", { ascending: false })
+      .limit(1000);
+    if (barsError) {
+      console.error(`[Analyst Outcomes] bars for ${symbol}: ${barsError.message}`);
+      continue;
+    }
+    // Latest revision of each bar only.
+    const bars: OutcomeBar[] = [];
+    let lastTs = "";
+    for (const b of raw ?? []) {
+      if (b.ts === lastTs) continue;
+      lastTs = b.ts;
+      bars.push({ ts: b.ts, h: Number(b.h), l: Number(b.l), c: Number(b.c) });
+    }
+    for (const p of props) {
+      const res = resolveProposal(p, bars, now);
+      const patch: Record<string, unknown> = {};
+      if (res.outcome) Object.assign(patch, { outcome: res.outcome, outcome_at: res.outcome_at, r_multiple: res.r_multiple });
+      if (res.filled_at && res.filled_at !== p.filled_at) patch.filled_at = res.filled_at;
+      if (Object.keys(patch).length === 0) continue;
+      const { error: upError } = await supabase.from("analyst_proposals").update(patch).eq("id", p.id).is("outcome", null);
+      if (upError) {
+        console.error(`[Analyst Outcomes] update ${p.id}: ${upError.message}`);
+        continue;
+      }
+      if (res.outcome) resolved++;
+      else filled++;
+    }
+  }
+  if (resolved + filled > 0) console.log(`[Analyst Outcomes] resolved ${resolved}, newly filled ${filled}`);
+  return { resolved, filled };
+}
+
 serve(async (req) => {
 
   const url = Deno.env.get("SUPABASE_URL");
@@ -25,6 +84,9 @@ serve(async (req) => {
   
   const supabase = createClient(url, key, { db: { schema: 'invest' } });
 
+  // Managed-analyst proposals are scored first, independently of the signals below.
+  const analyst = await resolveAnalystProposals(supabase).catch((e: any) => ({ resolved: 0, filled: 0, error: String(e?.message ?? e) }));
+
   // 1. Fetch active signals
   const { data: openSignals, error: fetchError } = await supabase
     .from("trade_opportunities")
@@ -32,7 +94,7 @@ serve(async (req) => {
     .eq("status", "APPROVED");
 
   if (fetchError || !openSignals || openSignals.length === 0) {
-    return new Response(JSON.stringify({ ok: true, message: "No active signals to evaluate" }), { status: 200 });
+    return new Response(JSON.stringify({ ok: true, message: "No active signals to evaluate", analyst }), { status: 200 });
   }
 
   const results = [];
@@ -215,5 +277,5 @@ Provide a concise, 1-2 sentence post-mortem explanation. Do not use markdown.`;
     }
   }
 
-  return new Response(JSON.stringify({ ok: true, resolved: results }), { headers: { "content-type": "application/json" } });
+  return new Response(JSON.stringify({ ok: true, resolved: results, analyst }), { headers: { "content-type": "application/json" } });
 });
