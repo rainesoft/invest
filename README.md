@@ -188,7 +188,7 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `RESEARCH_SYMBOLS`, `SWING_SYMBOLS` | built-in lists | Comma-separated symbols the agents scan. |
 | `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | none | Paystack public key (`pk_live_...`). **Required** for checkout. |
 | `NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE` | none | Plan code of the Alpha subscription in Paystack (step 5). |
-| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | none | Bot username (without `@`) for the "connect Telegram" link. |
+| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | `RaineBankBot` | Bot username (without `@`) for the "connect Telegram" link. |
 | `NEXT_PUBLIC_SITE_URL` | `https://raineinvest.com` | Public site URL. |
 | `VERCEL_SCOPE` | `rainesoft` | Vercel team slug. |
 | `VERCEL_PROJECT_NAME` | `invest` | Vercel project name. |

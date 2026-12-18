@@ -75,7 +75,7 @@ export default function OnboardingPage() {
       }
 
       setWaitingForBot(true);
-      const botUsername = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || 'raineinvest_bot';
+      const botUsername = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || 'RaineBankBot';
       window.open(`https://t.me/${botUsername}?start=${token}`, '_blank');
 
     } catch (err: any) {
