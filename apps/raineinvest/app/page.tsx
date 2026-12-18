@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import Logo from '@components/Logo';
 import { createClient } from '@supabase/supabase-js';
+import { FREE_SIGNAL_DELAY_HOURS } from '@core/signal-access';
 import LandingNavbar from '@components/LandingNavbar';
 import PricingSlider from '@components/PricingSlider';
 import { supabaseServer } from '@lib/supabase-server';
@@ -99,12 +100,15 @@ export default async function LandingPage() {
 
   let latestSignals = wonSignals;
 
-  // 2. If no WON signals exist, fallback to any non-LOST S or A tier signal
+  // 2. If no WON signals exist, fall back to a non-LOST S or A tier signal that is
+  //    old enough to be public: live levels are for paying subscribers only.
   if (!latestSignals || latestSignals.length === 0) {
+    const publicBefore = new Date(Date.now() - FREE_SIGNAL_DELAY_HOURS * 3_600_000).toISOString();
     const { data: fallbackSignals } = await supabaseAdmin
       .from('trade_opportunities')
       .select('*')
       .not('status', 'eq', 'LOST')
+      .lte('created_at', publicBefore)
       .or('ai_summary.ilike.%[S-Tier]%,ai_summary.ilike.%[A-Tier]%')
       .order('created_at', { ascending: false })
       .limit(1);
