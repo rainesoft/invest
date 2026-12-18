@@ -25,6 +25,11 @@ import { getContextSnapshot } from "../../../packages/strategy/indicators.ts";
 import { type AnalystProfile, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { buildAnalystSnapshot, PROFILE_TIMEFRAME } from "../../../packages/strategy/analyst-snapshot.ts";
 import { barStart, checkAssessment } from "../../../packages/strategy/analyst-proposal.ts";
+import { ORDER_TTL_MS } from "../../../packages/strategy/analyst-outcome.ts";
+import { orderDeadline } from "../../../packages/strategy/news-windows.ts";
+
+/** An order that would be pulled sooner than this is not worth placing. */
+const MIN_ORDER_LIFE_MS = 15 * 60_000;
 
 const DEFAULT_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "XAGUSD", "USOIL", "UKOIL", "US30"];
 const MAX_SYMBOLS = 20;
@@ -100,9 +105,9 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
       const snap = await buildAnalystSnapshot(supabase, symbol, profile as AnalystProfile);
       const { data: recent } = await supabase
         .from("analyst_proposals")
-        .select("created_at, decision, direction, entry_price, confidence, check_status")
+        .select("created_at, decision, direction, entry_price, stop_loss, take_profit_1, confidence, check_status, check_error, expires_at, filled_at, outcome, r_multiple")
         .eq("symbol", symbol).eq("profile", profile)
-        .order("created_at", { ascending: false }).limit(3);
+        .order("created_at", { ascending: false }).limit(5);
       return text({ ...snap, your_recent_assessments: recent ?? [] });
     } catch (e: any) {
       return text(`Snapshot unavailable for ${symbol}: ${e?.message ?? e}. Skip this symbol.`, true);
@@ -113,7 +118,10 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
     description:
       "Record your assessment of one symbol. Submit exactly one per symbol you analysed, including NO_TRADE. " +
       "The server re-runs the gates and checks the levels (correct side of entry, reward to risk of at least 1.2 " +
-      "to take_profit_2, entry within 3 ATR of price); the result says whether it was accepted. " +
+      "to take_profit_2, entry within 3 ATR of price, confidence of at least 55). It refuses a TRADE while an " +
+      "earlier idea for the same symbol and direction is still pending or open, and when the order would be " +
+      "pulled within 15 minutes for US news. An unfilled order lives 2 hours (intraday) or 48 hours (swing), " +
+      "less if US news comes first; the result gives the deadline. " +
       "Assessments are stored for review and are never executed automatically.",
     inputSchema: {
       symbol: SYMBOL,
@@ -149,12 +157,37 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
     }
 
     let check = checkAssessment(a, market);
+    let deadline: { at: Date; reason: string } | null = null;
     if (check.ok && a.decision === "TRADE") {
+      const events = await fetchAllMacroEvents().catch(() => null);
       if (!Number.isFinite(market.current_price)) {
         check = { ...check, ok: false, error: "no live price to check the levels against" };
       } else {
-        const gate = await runPreAiGates({ profile, symbol: a.symbol, isManual: false, supabase, now });
+        const gate = await runPreAiGates({ profile, symbol: a.symbol, isManual: false, supabase, events, now });
         if (gate) check = { ...check, ok: false, error: `gate closed at submission: ${gate.layer}: ${gate.reason}` };
+      }
+      if (check.ok) {
+        // One live idea per symbol and direction: re-proposing the same trade every
+        // hour turned one wrong call into nine stops on 18 Dec.
+        const { data: live, error: liveError } = await supabase
+          .from("analyst_proposals")
+          .select("id, created_at")
+          .eq("symbol", a.symbol).eq("profile", profile).eq("direction", a.direction ?? "")
+          .eq("decision", "TRADE").eq("check_status", "ACCEPTED").is("outcome", null)
+          .order("created_at", { ascending: false }).limit(1);
+        if (liveError) {
+          check = { ...check, ok: false, error: `could not check for a live idea: ${liveError.message}` };
+        } else if (live && live.length > 0) {
+          check = { ...check, ok: false, error: `an earlier ${a.direction} idea from ${live[0].created_at} is still pending or open` };
+        }
+      }
+      if (check.ok) {
+        deadline = orderDeadline(a.symbol, now, ORDER_TTL_MS[profile], events);
+        const life = deadline.at.getTime() - now.getTime();
+        if (life < MIN_ORDER_LIFE_MS) {
+          check = { ...check, ok: false, error: `the order would be ${deadline.reason} in ${Math.round(life / 60_000)} minutes` };
+          deadline = null;
+        }
       }
     }
 
@@ -178,6 +211,7 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
       check_error: check.error,
       market_ref: market,
       run_label: a.run_label ?? null,
+      expires_at: deadline ? deadline.at.toISOString() : null,
     };
     // One row per symbol, profile and bar: a retried call stores nothing new.
     const { data, error } = await supabase
@@ -191,6 +225,8 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
       check_status: row.check_status,
       check_error: check.error,
       reward_risk: check.rr,
+      order_deadline: row.expires_at,
+      deadline_reason: deadline?.reason ?? null,
     });
   });
 

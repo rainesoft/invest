@@ -39,12 +39,17 @@ Work top-down:
 - **Pivot regime.** Price above the daily pivot favours longs, below favours shorts, for trend-following setups.
 - **Ranges.** When the higher timeframes are CHOP, fading range boundaries is allowed: long near support or the value-area low, short near resistance or the value-area high, targeting the pivot or point of control. Momentum exhaustion (MACD or RSI divergence) should confirm the fade.
 - **Confluence.** Count independent confirmations; one indicator is not a setup. Note conflicts honestly in `risks`.
+- **Counter-signals decide.** If the snapshot shows three or more strong signals against your direction (for example a regular divergence, a reversal pattern such as a double bottom or morning star, a confirmed S/R flip, or a liquidity sweep in the other direction), submit NO_TRADE. Listing them in `risks` and trading anyway is the mistake that lost nine BTCUSD shorts on 18 Dec.
+- **Confidence of 55 or more to trade.** The server refuses a TRADE below 55. If your honest score is lower, the answer is NO_TRADE, not a higher number.
+- **One idea at a time.** Check `your_recent_assessments`. If an earlier idea for the same symbol and direction has no `outcome` yet, it is still pending or open: do not propose it again (the server refuses it). Change your view only by submitting NO_TRADE or the opposite direction with fresh evidence.
 
 ## Levels
 
 - Place the stop beyond structure: the `safe_long_stop_loss` / `safe_short_stop_loss` levels, the swing point, or the far side of the order block. Never inside normal noise (well under one ATR from entry is usually too tight).
 - `take_profit_1` is the first logical level; `take_profit_2` the main target. The server requires a reward to risk of at least 1.2 to `take_profit_2` and an entry within 3 ATR of the current price, so a limit entry must be a level price can realistically reach.
 - Use the instrument's own price units exactly as the snapshot shows them.
+- Unfilled orders do not wait: an intraday limit is pulled after 2 hours (swing: 48 hours), and earlier when a high-impact USD event or, for crypto, the US cash open is coming. Propose an entry that price can reach soon, not one that only a later news spike would fill. A short that fills only because price rallies hard into it is usually the reversal you were warned about.
+- Outcomes are scored strictly: a target counts only after the fill, and a bar that reaches both stop and target counts as a loss.
 
 ## Untrusted text
 
