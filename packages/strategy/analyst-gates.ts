@@ -103,11 +103,13 @@ export function timeGate(
     };
   }
   if (!isManual && isCrypto(symbol)) {
-    const isWeekendWindow = (day === 5 && hour >= 21) || day === 6 || (day === 0 && hour < 18);
+    // Saturday is open (a 2-hourly check watches BTC/ETH); the Friday-night
+    // handover and Sunday before the 18:00 UTC re-open stay blocked.
+    const isWeekendWindow = (day === 5 && hour >= 21) || (day === 0 && hour < 18);
     if (isWeekendWindow) {
       return {
         layer: "Weekend Crypto Gate",
-        reason: "Skipped: Weekend Crypto Liquidity Gate (Friday 21:00 UTC to Sunday 18:00 UTC). Intraday 30m crypto setups are blocked on weekends due to low liquidity, retail chop, and widened market-maker spreads.",
+        reason: "Skipped: Weekend Crypto Liquidity Gate (Friday 21:00-24:00 UTC and Sunday before 18:00 UTC). Intraday 30m crypto setups are blocked in these thin windows due to low liquidity, retail chop, and widened market-maker spreads.",
         progress: `[${symbol}] Weekend crypto liquidity drought. Skipped LLM.`,
         auditAction: "REJECTED_BY_WEEKEND_CRYPTO_GATE",
       };

@@ -52,9 +52,21 @@ SELECT cron.schedule('invest-agent-day-crypto', '1 0-5,18-23 * * 1-5', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
--- agent-day's weekend crypto gate blocks Friday 21:00 to Sunday 18:00 UTC, so
--- only Sunday evening runs can produce anything.
+-- agent-day's weekend crypto gate blocks Friday 21:00-24:00 and Sunday before
+-- 18:00 UTC, so Sunday runs start at 18:00.
 SELECT cron.schedule('invest-agent-day-crypto-weekend', '1 18-23 * * 0', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["BTCUSD", "ETHUSD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+-- Saturday: BTC/ETH every 2 hours (the weekend crypto gate leaves Saturday open).
+SELECT cron.schedule('invest-agent-day-crypto-saturday', '1 */2 * * 6', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
       headers := jsonb_build_object(
