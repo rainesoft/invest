@@ -1,7 +1,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
-import { isMarketOpen } from "../../../packages/core/market.ts";
+import { barsFromPtiRows } from "../../../packages/backtest/data.ts";
+import { scoreOpportunity, timeframeMs, type LiveScore } from "../../../packages/backtest/live-scoring.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 import { resolveProposal, type OutcomeBar } from "../../../packages/strategy/analyst-outcome.ts";
 
@@ -62,6 +63,129 @@ async function resolveAnalystProposals(supabase: any): Promise<{ resolved: numbe
   return { resolved, filled };
 }
 
+const SCORE_WINDOW_DAYS = 60;
+const MAX_BARS = 5000;
+
+/**
+ * Scores published signals (invest.trade_opportunities) once each with the backtest harness's
+ * fill and exit model and per-symbol costs (packages/backtest/live-scoring.ts). Every signal that
+ * was published (published_at set) is scored, whatever its status became later: agents mark
+ * their own signals EXPIRED, REJECTED or WON during revalidation, and those still get a real
+ * outcome. Signals with live broker legs are left to the position manager.
+ */
+async function scoreSignals(supabase: any): Promise<{ scored: number; pending: number; errors: number }> {
+  const since = new Date(Date.now() - SCORE_WINDOW_DAYS * 86_400_000).toISOString();
+  const { data: rows, error } = await supabase
+    .from("trade_opportunities")
+    .select("id, symbol, side, timeframe, created_at, entry_plan_json, stop_plan_json, take_profit_json, confidence, ai_summary, status")
+    .is("scored_at", null)
+    .or("published_at.not.is.null,edge_shadow.eq.true")
+    .gte("created_at", since)
+    .order("created_at", { ascending: true })
+    .limit(500);
+  if (error) throw new Error(error.message);
+
+  const groups = new Map<string, any[]>();
+  for (const r of rows ?? []) {
+    const key = `${r.symbol}|${(r.timeframe ?? "30m").toLowerCase()}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+
+  let scored = 0;
+  let pending = 0;
+  let errors = 0;
+  const now = new Date();
+  for (const [key, group] of groups) {
+    const [symbol, tf] = key.split("|");
+    // One bar before the first signal so the replay can find the bar it was created in.
+    const from = new Date(Date.parse(group[0].created_at) - timeframeMs(tf)).toISOString();
+    const { data: raw, error: barsError } = await supabase
+      .from("market_data_pti")
+      .select("ts, o, h, l, c, revision")
+      .eq("symbol", symbol).eq("timeframe", tf)
+      .gte("ts", from)
+      .order("ts", { ascending: true })
+      .limit(MAX_BARS);
+    if (barsError) {
+      console.error(`[Outcomes] bars for ${key}: ${barsError.message}`);
+      errors++;
+      continue;
+    }
+    // FIRST revision: the bars as the agents saw them.
+    const bars = barsFromPtiRows(raw ?? [], "FIRST");
+
+    for (const sig of group) {
+      const { data: legs } = await supabase
+        .from("user_trades").select("id")
+        .eq("opportunity_id", sig.id)
+        .in("status", ["OPEN", "PENDING", "VPS_PENDING", "VPS_PROCESSING"])
+        .limit(1);
+      if (legs && legs.length > 0) {
+        pending++;
+        continue;
+      }
+
+      const score = scoreOpportunity(sig, bars, now);
+      if (!score) {
+        pending++;
+        continue;
+      }
+
+      let aiSummary = sig.ai_summary;
+      if (score.status === "LOST" && score.filled_at && hasLlmKey()) aiSummary = await postMortem(sig, score, bars).catch(() => sig.ai_summary);
+
+      const { error: upError } = await supabase.from("trade_opportunities").update({
+        status: score.status,
+        r_multiple: score.r_multiple,
+        gross_r: score.gross_r,
+        cost_r: score.cost_r,
+        filled_at: score.filled_at,
+        fill_price: score.fill_price,
+        exit_price: score.exit_price,
+        exit_reason: score.exit_reason,
+        closed_at: score.closed_at,
+        scored_at: now.toISOString(),
+        ai_summary: aiSummary,
+      }).eq("id", sig.id).is("scored_at", null);
+      if (upError) {
+        console.error(`[Outcomes] update ${sig.id}: ${upError.message}`);
+        errors++;
+        continue;
+      }
+      scored++;
+      await insertAuditLog(supabase, {
+        actor_type: "SYSTEM",
+        action: "OUTCOME_RESOLVED",
+        entity_type: "trade_opportunity",
+        entity_id: sig.id,
+        payload_json: { symbol, timeframe: tf, ...score },
+      });
+    }
+  }
+  if (scored > 0) console.log(`[Outcomes] scored ${scored} signal(s), ${pending} pending`);
+  return { scored, pending, errors };
+}
+
+/** One- or two-sentence reflection on a losing trade, appended to its summary. */
+async function postMortem(sig: any, score: LiveScore, bars: { t: string }[]): Promise<string> {
+  const exitIdx = bars.findIndex((b) => b.t === score.closed_at);
+  const recent = bars.slice(Math.max(0, exitIdx - 9), exitIdx + 1);
+  const prompt = `You are a Post-Mortem AI for an algorithmic trading desk.
+A ${sig.side} trade on ${sig.symbol} lost ${score.r_multiple}R (exit: ${score.exit_reason}).
+
+[ORIGINAL AI REASONING]:
+${sig.ai_summary}
+
+[TRADE]: entry ${score.fill_price}, stop ${sig.stop_plan_json?.stop}, target ${sig.take_profit_json?.tp}, exit ${score.exit_price}
+
+[LAST BARS UP TO THE EXIT]:
+${JSON.stringify(recent)}
+
+Was the original reasoning flawed, the stop too tight for normal noise, or was it ordinary variance? Answer in 1-2 sentences, no markdown.`;
+  const reflection = await llmText({ prompt, effort: "low", maxTokens: 1024 });
+  return reflection ? `${sig.ai_summary}\n\n[POST-MORTEM]: ${reflection}` : sig.ai_summary;
+}
+
 serve(async (req) => {
 
   const url = Deno.env.get("SUPABASE_URL");
@@ -87,195 +211,6 @@ serve(async (req) => {
   // Managed-analyst proposals are scored first, independently of the signals below.
   const analyst = await resolveAnalystProposals(supabase).catch((e: any) => ({ resolved: 0, filled: 0, error: String(e?.message ?? e) }));
 
-  // 1. Fetch active signals
-  const { data: openSignals, error: fetchError } = await supabase
-    .from("trade_opportunities")
-    .select("*")
-    .eq("status", "APPROVED");
-
-  if (fetchError || !openSignals || openSignals.length === 0) {
-    return new Response(JSON.stringify({ ok: true, message: "No active signals to evaluate", analyst }), { status: 200 });
-  }
-
-  const results = [];
-
-  // 2. The Price Action Check (The Simulator)
-  for (const signal of openSignals) {
-    const { symbol, side, timeframe, created_at, entry_plan_json, stop_plan_json, take_profit_json } = signal;
-    
-    if (req.method === "POST" && !isMarketOpen(symbol)) {
-      continue;
-    }
-    
-    const entryPrice = entry_plan_json?.price ?? entry_plan_json?.limit_price ?? entry_plan_json?.entry_price;
-    // Safety check
-    if (entryPrice === undefined || entryPrice === null || !stop_plan_json?.stop || !take_profit_json?.tp) {
-      continue;
-    }
-    
-    const stopLoss = stop_plan_json.stop;
-    const takeProfit = take_profit_json.tp;
-
-    // Check if this opportunity has live open trades on the broker
-    const { data: openLegs } = await supabase
-      .from("user_trades")
-      .select("id, status")
-      .eq("opportunity_id", signal.id)
-      .in("status", ["OPEN", "PENDING", "VPS_PENDING", "VPS_PROCESSING"]);
-
-    if (openLegs && openLegs.length > 0) {
-      // Live broker trade is actively managed by MT5 VPS EA / Position Manager.
-      // Do not simulate or prematurely expire active broker positions.
-      continue;
-    }
-
-    // Fetch subsequent candles for this symbol from market_data_pti
-    const { data: candles } = await supabase
-      .from("market_data_pti")
-      .select("ts, o, h, l, c")
-      .eq("symbol", symbol)
-      .eq("timeframe", timeframe)
-      .gt("ts", created_at)
-      .order("ts", { ascending: true });
-
-    if (!candles || candles.length === 0) {
-      continue; // No new market data yet
-    }
-
-    let outcome: 'WON' | 'LOST' | 'EXPIRED' | null = null;
-    let rMultiple = 0;
-    let closedAt = null;
-    let state: 'PENDING' | 'ACTIVE' = 'PENDING';
-
-    // Calculate actual risk in price units to compute real R-multiple
-    const riskPerUnit = Math.abs(entryPrice - stopLoss);
-    const catastrophicBuffer = riskPerUnit * 2.0;
-
-    for (let i = 0; i < candles.length; i++) {
-      const candle = candles[i];
-
-      // Enforce 20-Period Anticipation Horizon: Expire setup if 20 bars elapsed without conclusion
-      if (i >= 20 && outcome === null) {
-        outcome = 'EXPIRED';
-        closedAt = candle.ts;
-        break;
-      }
-
-      if (side === 'BULLISH' || side === 'LONG') {
-        if (state === 'PENDING') {
-          // Has price reached our Entry?
-          if ((candle.l <= entryPrice && candle.h >= entryPrice) || 
-              (entry_plan_json.type?.includes("Limit") ? candle.l <= entryPrice : candle.h >= entryPrice)) {
-            state = 'ACTIVE';
-          }
-        }
-
-        if (state === 'ACTIVE') {
-          // 1. Did the candle hit TP? (Take Profit is a limit order -> wick touch triggers WON)
-          if (candle.h >= takeProfit) {
-            outcome = 'WON';
-            rMultiple = riskPerUnit > 0 ? (takeProfit - entryPrice) / riskPerUnit : 2.0;
-            closedAt = candle.ts;
-            break;
-          }
-          // 2. Bar-Close Stop Loss (Trading Central Institutional Rule):
-          // Evaluated strictly on confirmed bar close (candle.c), allowing intra-bar wicks to breathe
-          // Catastrophic safety threshold (2x ATR beyond stop) also triggers
-          else if (candle.c <= stopLoss || (candle.l <= stopLoss - catastrophicBuffer)) {
-            outcome = 'LOST';
-            rMultiple = riskPerUnit > 0 ? -((entryPrice - stopLoss) / riskPerUnit) : -1.0;
-            closedAt = candle.ts;
-            break;
-          }
-        }
-      } else if (side === 'BEARISH' || side === 'SHORT') {
-        if (state === 'PENDING') {
-          // Has price reached our Entry?
-          if ((candle.h >= entryPrice && candle.l <= entryPrice) ||
-              (entry_plan_json.type?.includes("Limit") ? candle.h >= entryPrice : candle.l <= entryPrice)) {
-            state = 'ACTIVE';
-          }
-        }
-
-        if (state === 'ACTIVE') {
-          // 1. Did the candle hit TP? (Take Profit is a limit order -> wick touch triggers WON)
-          if (candle.l <= takeProfit) {
-            outcome = 'WON';
-            rMultiple = riskPerUnit > 0 ? (entryPrice - takeProfit) / riskPerUnit : 2.0;
-            closedAt = candle.ts;
-            break;
-          }
-          // 2. Bar-Close Stop Loss (Trading Central Institutional Rule):
-          // Evaluated strictly on confirmed bar close (candle.c), allowing intra-bar wicks to breathe
-          // Catastrophic safety threshold (2x ATR beyond stop) also triggers
-          else if (candle.c >= stopLoss || (candle.h >= stopLoss + catastrophicBuffer)) {
-            outcome = 'LOST';
-            rMultiple = riskPerUnit > 0 ? -((stopLoss - entryPrice) / riskPerUnit) : -1.0;
-            closedAt = candle.ts;
-            break;
-          }
-        }
-      }
-    }
-
-    // 3. Real-Time AI Post-Mortem (Feedback Loop)
-    let finalAiSummary = signal.ai_summary;
-    if (outcome === 'LOST' && hasLlmKey()) {
-      try {
-        console.log(`[Post-Mortem] Triggering real-time reflection for ${symbol}...`);
-        const recentCandles = candles.slice(-10); // Last 10 candles leading to the stop loss
-        const prompt = `You are a Post-Mortem AI for an algorithmic trading desk.
-A recent ${side} trade on ${symbol} just hit its Stop Loss.
-
-[ORIGINAL AI REASONING]:
-${signal.ai_summary}
-
-[TRADE PARAMETERS]:
-Entry: ${entryPrice}
-Stop Loss: ${stopLoss}
-Take Profit: ${takeProfit}
-
-[LAST 10 CANDLES BEFORE STOP LOSS]:
-${JSON.stringify(recentCandles)}
-
-Analyze the failure. Was the original reasoning flawed? Did we buy into resistance? Was it just market noise?
-Provide a concise, 1-2 sentence post-mortem explanation. Do not use markdown.`;
-
-        const reflection = await llmText({ prompt, effort: "low", maxTokens: 2048 });
-        if (reflection) {
-          finalAiSummary = `${signal.ai_summary}\n\n[POST-MORTEM]: ${reflection}`;
-          console.log(`[Post-Mortem] Generated reflection: ${reflection}`);
-        }
-      } catch (err: any) {
-        console.error(`[Post-Mortem] Error generating reflection for ${symbol}: ${err.message}`);
-      }
-    }
-
-    // 4. The Ledger Update
-    if (outcome) {
-      const { error: updateError } = await supabase
-        .from("trade_opportunities")
-        .update({
-          status: outcome,
-          r_multiple: rMultiple,
-          ai_summary: finalAiSummary,
-          closed_at: closedAt
-        })
-        .eq("id", signal.id);
-
-      if (!updateError) {
-        results.push({ id: signal.id, outcome, rMultiple });
-        
-        await insertAuditLog(supabase, {
-          actor_type: "SYSTEM",
-          action: "OUTCOME_RESOLVED",
-          entity_type: "trade_opportunity",
-          entity_id: signal.id,
-          payload_json: { outcome, r_multiple: rMultiple, closed_at: closedAt }
-        });
-      }
-    }
-  }
-
-  return new Response(JSON.stringify({ ok: true, resolved: results, analyst }), { headers: { "content-type": "application/json" } });
+  const signals = await scoreSignals(supabase).catch((e: any) => ({ scored: 0, pending: 0, error: String(e?.message ?? e) }));
+  return new Response(JSON.stringify({ ok: true, signals, analyst }), { headers: { "content-type": "application/json" } });
 });

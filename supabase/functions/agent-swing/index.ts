@@ -10,6 +10,7 @@ import { runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
 import { validateLevels } from "../../../packages/strategy/levels.ts";
+import { edgeDecision, fetchSegmentStats } from "../../../packages/strategy/edge-gate.ts";
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
@@ -2256,11 +2257,18 @@ serve(async (req) => {
             `R:R to TP2: 1:${finalRrToTp2.toFixed(1)} | Fib Swing: $${fib.swing_low.toLocaleString()} → $${fib.swing_high.toLocaleString()}`,
           ].filter(Boolean).join(" | ");
 
+          // Edge gate: see packages/strategy/edge-gate.ts.
+          const edge = isManual ? null : edgeDecision(
+            await fetchSegmentStats(supabase, { source: "agent-swing", symbol: symbol as string, timeframe, side: dbSide }).catch(() => null),
+          );
+          const edgeShadow = edge ? !edge.publish : false;
+
           const approvedObj = {
               symbol: symbol as string,
               side: dbSide,
               timeframe: timeframe.toLowerCase(),
-              status: isManual ? "PENDING_APPROVAL" : "APPROVED",
+              status: isManual || edgeShadow ? "PENDING_APPROVAL" : "APPROVED",
+              edge_shadow: edgeShadow,
               source: "agent-swing",
               entry_plan_json: {
                 price: entry,
@@ -2285,7 +2293,7 @@ serve(async (req) => {
               risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''} | ATR ${snapshot.atr_14}`,
               confidence: adjustedConfidence,
               ai_summary: aiSummary,
-              ai_risks: "Managed by agent-risk",
+              ai_risks: edgeShadow ? edge!.reason : "Managed by agent-risk",
               trace_id: traceId,
             };
 
@@ -2296,6 +2304,20 @@ serve(async (req) => {
           if (dbError || !dbData) {
             console.error(`[DB Error] [Trace: ${traceId}] ${symbol}: ${dbError?.message}`);
             rejections.push({ symbol: symbol as string, reason: dbError?.message || "Failed to insert approved opportunity", layer: "Database" });
+            return;
+          }
+
+          if (edgeShadow) {
+            console.log(`[Edge Gate] ${symbol} ${dbSide} kept in shadow: ${edge!.reason}`);
+            sendEvent({ type: "progress", message: `[${symbol as string}] Shadow only: ${edge!.reason}` });
+            rejections.push({ symbol: symbol as string, reason: edge!.reason, layer: "Edge Gate" });
+            await insertAuditLog(supabase, {
+              actor_type: "SYSTEM",
+              action: "SIGNAL_SHADOWED_BY_EDGE_GATE",
+              entity_type: "research",
+              entity_id: dbData.id,
+              payload_json: { symbol, side: dbSide, timeframe, reason: edge!.reason },
+            });
             return;
           }
 

@@ -38,7 +38,7 @@ export function fromOpportunityRow(row: OpportunityRow, ttlBars?: number): Recor
   const stop = num(row.stop_plan_json?.stop ?? row.stop_plan_json?.stop_price);
   const tp = num(row.take_profit_json?.tp ?? row.take_profit_json?.tp1);
   const side = String(row.side).toUpperCase();
-  const s: Side | null = side === "LONG" || side === "BULLISH" ? "LONG" : side === "SHORT" || side === "BEARISH" ? "SHORT" : null;
+  const s: Side | null = side === "LONG" || side === "BULLISH" || side === "BUY" ? "LONG" : side === "SHORT" || side === "BEARISH" || side === "SELL" ? "SHORT" : null;
   if (!s || ![entry, stop, tp].every(Number.isFinite)) return null;
   const type = String(ep.type ?? ep.order_type ?? "").toLowerCase();
   const entryType: EntryType = type.includes("limit") ? "LIMIT" : type.includes("stop") ? "STOP" : "MARKET";

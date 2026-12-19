@@ -7,6 +7,7 @@ import { isMarketOpen, isCrypto } from "../../../packages/core/market.ts";
 import { correlationGroup, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
+import { edgeDecision, fetchSegmentStats } from "../../../packages/strategy/edge-gate.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fetchAllMacroEvents, generateMacroContext, fetchRealtimeNews, detectCentralBankEvent, detectUpcomingFedEvent, computeMacroConfidenceBoost, fetchETFFlowSentiment } from "../../../packages/core/news.ts";
@@ -2123,6 +2124,13 @@ serve(async (req) => {
               return;
             }
 
+            // Edge gate: segments with a reliably negative scored record stay in shadow (stored and
+            // scored, not published) until they recover. See packages/strategy/edge-gate.ts.
+            const edge = isManual ? null : edgeDecision(
+              await fetchSegmentStats(supabase, { source: "agent-day", symbol, timeframe, side: dbSide }).catch(() => null),
+            );
+            const edgeShadow = edge ? !edge.publish : false;
+
             const { data, error } = await supabase
               .from("trade_opportunities")
               .insert({
@@ -2130,7 +2138,8 @@ serve(async (req) => {
                 side: dbSide,
                 timeframe: timeframe.toLowerCase(),
                 // Manual runs are analysis only: keep them out of the execution trigger.
-                status: isManual ? "PENDING_APPROVAL" : "APPROVED",
+                status: isManual || edgeShadow ? "PENDING_APPROVAL" : "APPROVED",
+                edge_shadow: edgeShadow,
                 source: "agent-day",
                 entry_plan_json: {
                   price: entry_price,
@@ -2145,14 +2154,25 @@ serve(async (req) => {
                 risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''}`,
                 confidence: Math.max(0, Math.min(95, Number(confidence_score) || 0)),
                 ai_summary: `${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]`,
-                ai_risks: "Managed by AI Risk Officer",
+                ai_risks: edgeShadow ? edge!.reason : "Managed by AI Risk Officer",
                 model_id: modelId,
                 model_version: modelVersion,
               })
               .select("id")
               .single();
 
-            if (!error && data) {
+            if (!error && data && edgeShadow) {
+              console.log(`[Edge Gate] ${symbol} ${dbSide} kept in shadow: ${edge!.reason}`);
+              sendEvent({ type: 'progress', message: `[${symbol}] Shadow only: ${edge!.reason}` });
+              rejections.push({ symbol, reason: edge!.reason, layer: "Edge Gate" });
+              await insertAuditLog(supabase, {
+                actor_type: "SYSTEM",
+                action: "SIGNAL_SHADOWED_BY_EDGE_GATE",
+                entity_type: "research",
+                entity_id: data.id,
+                payload_json: { symbol, side: dbSide, timeframe, reason: edge!.reason },
+              });
+            } else if (!error && data) {
               console.log(`[Success] Opportunity generated for ${symbol}: ID ${data.id}`);
               sendEvent({ type: 'progress', message: `[Success] Opportunity generated for ${symbol}` });
               
