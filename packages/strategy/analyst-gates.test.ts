@@ -44,7 +44,7 @@ test("intraday: index session gate 22:00-06:00", () => {
   assert.equal(timeGate("intraday", "US30", false, at("2026-12-15T06:00:00Z")), null);
 });
 
-test("intraday: weekend crypto gate Friday 21:00 to Sunday 18:00", () => {
+test("intraday: weekend crypto gate Friday 21:00-24:00 and Sunday before 18:00, Saturday open", () => {
   assert.equal(timeGate("intraday", "BTCUSD", false, at("2026-12-18T20:59:00Z")), null);
   const fri = timeGate("intraday", "BTCUSD", false, at("2026-12-18T21:00:00Z"));
   assert.equal(fri?.layer, "Weekend Crypto Gate");
@@ -52,6 +52,9 @@ test("intraday: weekend crypto gate Friday 21:00 to Sunday 18:00", () => {
   assert.equal(timeGate("intraday", "ETHUSD", false, at("2026-12-20T17:59:00Z"))?.layer, "Weekend Crypto Gate");
   assert.equal(timeGate("intraday", "ETHUSD", false, at("2026-12-20T18:01:00Z")), null);
   assert.equal(timeGate("intraday", "BTCUSD", true, at("2026-12-19T12:00:00Z")), null);
+  assert.equal(timeGate("intraday", "BTCUSD", false, at("2026-12-19T00:01:00Z")), null);
+  assert.equal(timeGate("intraday", "ETHUSD", false, at("2026-12-19T14:01:00Z")), null);
+  assert.equal(timeGate("intraday", "BTCUSD", false, at("2026-12-20T00:01:00Z"))?.layer, "Weekend Crypto Gate");
 });
 
 test("intraday: late-session cutoff 18:30-22:00, crypto and US equities exempt", () => {
