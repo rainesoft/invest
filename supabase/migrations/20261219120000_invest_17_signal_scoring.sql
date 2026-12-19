@@ -74,7 +74,7 @@ select
   round(stddev_samp(r_multiple) filter (where filled_at is not null), 3) as stddev_r,
   round(
     avg(r_multiple) filter (where filled_at is not null)
-    / nullif(stddev_samp(r_multiple) filter (where filled_at is not null) / sqrt(count(*) filter (where filled_at is not null)), 0),
+    / nullif(stddev_samp(r_multiple) filter (where filled_at is not null) / sqrt(count(*) filter (where filled_at is not null))::numeric, 0),
     2
   ) as t_stat,
   round(sum(r_multiple) filter (where filled_at is not null), 2) as total_r,
