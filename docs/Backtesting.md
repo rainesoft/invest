@@ -19,7 +19,9 @@ history (market_data_pti, FIRST revision)          recorded signals (trade_oppor
  runBacktest / runInOutOfSample / walkForward          replaySignals
   - strategy sees bars up to the just-closed bar        - each signal fills from the first bar
     only (no look-ahead), orders fill next bar            that opens after created_at
-  - same fill/exit rules as resolve-outcomes           - same fill model and costs
+  - same fill/exit rules as resolve-outcomes           - limits/stops are validated against the
+                                                          last bar CLOSED at created_at
+                                                        - same fill model and costs
           │                                                     │
           └──────────────────────────┬──────────────────────────┘
                                      ▼

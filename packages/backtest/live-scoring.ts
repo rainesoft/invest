@@ -13,7 +13,7 @@
  * Pure: no I/O. resolve-outcomes loads the bars and writes the result.
  */
 import type { Bar, TradeRecord } from "./types.ts";
-import { fromOpportunityRow, replaySignals, type OpportunityRow } from "./replay.ts";
+import { fromOpportunityRow, replaySignals, timeframeMs, type OpportunityRow } from "./replay.ts";
 
 export interface SymbolCost {
   /** Typical round-trip spread in price units on a standard (non-raw) account. */
@@ -62,20 +62,7 @@ export function costFor(symbol: string, price: number): SymbolCost {
   return { spread: (price * DEFAULT_COST_BPS) / 10_000, slippageBps: 1 };
 }
 
-const TIMEFRAME_MS: Record<string, number> = {
-  "1m": 60_000,
-  "5m": 300_000,
-  "15m": 900_000,
-  "30m": 1_800_000,
-  "1h": 3_600_000,
-  "4h": 14_400_000,
-  "1d": 86_400_000,
-  "1w": 604_800_000,
-};
-
-export function timeframeMs(tf: string): number {
-  return TIMEFRAME_MS[tf.toLowerCase()] ?? TIMEFRAME_MS["30m"];
-}
+export { timeframeMs };
 
 /** Default bars a signal stays valid, pending or open (the "20-period horizon"). */
 export const DEFAULT_TTL_BARS = 20;
