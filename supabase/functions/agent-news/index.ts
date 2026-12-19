@@ -28,7 +28,7 @@ const DRY_RUN                  = Deno.env.get("SCOUT_DRY_RUN") === "true";
 const TAVILY_API_KEY           = Deno.env.get("TAVILY_API_KEY") ?? "";
 
 const T1_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "XAGUSD", "UKOIL", "USOIL", "US30", "NONE"];
-const T2_SYMBOLS = ["EURJPY", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "NZDUSD", "AUDJPY", "CADJPY", "EURGBP", "BTCUSD", "XAUUSD", "XAGUSD", "UKOIL", "USOIL", "US30", "NAS100", "NONE"];
+const T2_SYMBOLS = ["EURJPY", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "NZDUSD", "AUDJPY", "CADJPY", "EURGBP", "BTCUSD", "ETHUSD", "XAUUSD", "XAGUSD", "UKOIL", "USOIL", "US30", "NAS100", "NONE"];
 const SENTIMENT_SCHEMA = (symbols: string[], withVerification: boolean) => ({
   type: "object",
   properties: {
@@ -694,8 +694,10 @@ CRITICAL RULES:
 - If news indicates US economic growth, corporate earnings strength, or soft landing optimism: Map symbol to "US30" with BULLISH sentiment. If recession fears or tariff panic: Map to "US30" with BEARISH sentiment.
 - If news indicates Middle East / geopolitical escalation, Red Sea tanker disruption, or crude oil supply disruption / OPEC+ output cuts, map symbol to "UKOIL" or "USOIL" with BULLISH sentiment with Confidence >= 85.
 - If news indicates crude oil demand weakness, OPEC+ quota increases / supply glut, or Middle East peace / ceasefire deals reducing risk premiums, map symbol to "UKOIL" or "USOIL" with BEARISH sentiment with Confidence >= 85.
-- If news indicates surging crypto/Bitcoin ETF inflows, crypto regulatory approval, institutional Bitcoin treasury adoption, or halving supply dynamics: Map symbol to "BTCUSD" with BULLISH sentiment with Confidence >= 85.
+- If news indicates surging crypto/Bitcoin ETF inflows, crypto regulatory approval, institutional Bitcoin treasury adoption, or halving supply dynamics: Map symbol to "BTCUSD" (or "ETHUSD" when the news is about Ethereum) with BULLISH sentiment with Confidence >= 85.
 - If news indicates crypto exchange regulatory bans, major crypto exchange insolvency/hack, or heavy Bitcoin ETF outflows: Map symbol to "BTCUSD" with BEARISH sentiment with Confidence >= 85.
+- Tag crypto news to the coin it is about: Ethereum/ETH news maps to "ETHUSD", Bitcoin/BTC news to "BTCUSD". Map to "BTCUSD" for broad crypto-market news only when it names no single coin.
+- A recap of a price move that already happened (e.g. "rebounds 20% from weekly low", "falls to 3-week low", "can X break $Y next?") is not a catalyst: set sentiment to NEUTRAL, confidence to 0 and symbol to NONE. A catalyst is a new event that can move price from here (policy, data, flows, regulation, supply, hacks).
 - If the news is ambiguous, a rumor, or confidence is below 85, set requires_verification to true.
 - If the headline is a generic homepage index title (e.g. "Bitcoin News Today", "Latest Updates", "Live News"), you MUST set sentiment to NEUTRAL, confidence to 0, and symbol to NONE. Only process specific, actionable macroeconomic catalysts.
 Headline: "${title}"`;
@@ -749,7 +751,7 @@ Based on this additional context, provide a final evaluation as a JSON object.
 Format: { 
   "sentiment": "BULLISH" | "BEARISH" | "NEUTRAL", 
   "confidence": 0-100, 
-  "symbol": "EURJPY" | "EURUSD" | "GBPUSD" | "USDJPY" | "AUDUSD" | "NZDUSD" | "AUDJPY" | "CADJPY" | "EURGBP" | "BTCUSD" | "XAUUSD" | "XAGUSD" | "UKOIL" | "USOIL" | "US30" | "NAS100" | "NONE" 
+  "symbol": "EURJPY" | "EURUSD" | "GBPUSD" | "USDJPY" | "AUDUSD" | "NZDUSD" | "AUDJPY" | "CADJPY" | "EURGBP" | "BTCUSD" | "ETHUSD" | "XAUUSD" | "XAGUSD" | "UKOIL" | "USOIL" | "US30" | "NAS100" | "NONE" 
 }
 CRITICAL RULES:
 - If news indicates Hawkish Fed commentary, sticky inflation, higher yields, or USD strength: Map symbol to "XAUUSD" with BEARISH sentiment (Gold falls) or "USDJPY" with BULLISH sentiment (USD rises).
@@ -757,6 +759,8 @@ CRITICAL RULES:
 - If news indicates Middle East / geopolitical escalation or crude oil supply disruption / OPEC+ output cuts, map symbol to "UKOIL" or "USOIL" with BULLISH sentiment with Confidence >= 85.
 - If news indicates crude oil demand weakness or OPEC+ supply glut, map symbol to "UKOIL" or "USOIL" with BEARISH sentiment with Confidence >= 85.
 - If news indicates surging crypto/Bitcoin ETF inflows, crypto regulatory approval, or institutional Bitcoin adoption: Map symbol to "BTCUSD" with BULLISH sentiment with Confidence >= 85.
+- Tag crypto news to the coin it is about: Ethereum/ETH news maps to "ETHUSD", Bitcoin/BTC news to "BTCUSD". Map to "BTCUSD" for broad crypto-market news only when it names no single coin.
+- A recap of a price move that already happened (e.g. "rebounds 20% from weekly low", "falls to 3-week low", "can X break $Y next?") is not a catalyst: set sentiment to NEUTRAL, confidence to 0 and symbol to NONE. A catalyst is a new event that can move price from here (policy, data, flows, regulation, supply, hacks).
 - If the headline and context refer to a generic homepage index without a specific underlying catalyst, set sentiment to NEUTRAL, confidence to 0, and symbol to NONE.`;
 
                try {
@@ -837,8 +841,10 @@ CRITICAL RULES:
                 `🌐 <b>Source:</b> <code>${sourceName}</code>`,
                 ``,
                 `⚡ <b>Strategy Impact:</b>`,
-                `• Swing engine scanning <b>${actionText}</b> setups`,
-                `• Macro Bias: ${finalParsed.sentiment === "BULLISH" ? "Upside Momentum" : "Downside Reversal Risk"}`
+                `• Swing engine re-checking ${finalParsed.symbol} for a <b>${actionText}</b>`,
+                `• Macro Bias: ${finalParsed.sentiment === "BULLISH" ? "Upside Momentum" : "Downside Reversal Risk"}`,
+                ``,
+                `<i>News alert only, not a trade signal. A signal follows only if the chart confirms.</i>`
               ].join("\n");
 
               await notify(macroCard);
