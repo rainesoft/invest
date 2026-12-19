@@ -8,6 +8,7 @@ name: managed-agents
 # - set_mcp_token stores the analyst-mcp bearer token in the vault. The value is
 #   derived the same way deploy-functions derives the Supabase secret, so the two
 #   always match. It is masked and never printed.
+# - status prints the deployments' state, recent runs and session errors (read-only).
 # - Changes to claude-lock.json come back as a pull request; nothing is pushed to main.
 
 on:
@@ -27,6 +28,10 @@ on:
         default: false
       set_mcp_token:
         description: "Store the analyst-mcp bearer token in the vault"
+        type: boolean
+        default: false
+      status:
+        description: "Print deployment state, recent runs and session errors (read-only)"
         type: boolean
         default: false
 
@@ -106,6 +111,10 @@ jobs:
           token=$(bash ../scripts/ci/analyst-mcp-token.sh)
           echo "::add-mask::$token"
           VAULT_ID="$VAULT_ID" ANALYST_MCP_TOKEN="$token" python3 ../scripts/ci/set-analyst-vault-credential.py
+
+      - name: Deployment status
+        if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.status
+        run: python3 ../scripts/ci/managed-agents-status.py claude-lock.json
 
       # ant apply writes the IDs it created to claude-lock.json. Return the change
       # as a pull request so main only changes through review.
