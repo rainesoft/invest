@@ -97,8 +97,9 @@ async function scoreSignals(supabase: any): Promise<{ scored: number; pending: n
   const now = new Date();
   for (const [key, group] of groups) {
     const [symbol, tf] = key.split("|");
-    // One bar before the first signal so the replay can find the bar it was created in.
-    const from = new Date(Date.parse(group[0].created_at) - timeframeMs(tf)).toISOString();
+    // Three bars before the first signal: the replay needs the last bar CLOSED before the signal
+    // (its reference price), and that is two bars back when the signal lands early in a bar.
+    const from = new Date(Date.parse(group[0].created_at) - 3 * timeframeMs(tf)).toISOString();
     const { data: raw, error: barsError } = await supabase
       .from("market_data_pti")
       .select("ts, o, h, l, c, revision")
