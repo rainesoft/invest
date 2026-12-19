@@ -51,20 +51,21 @@ $$\text{Bullish Target} = C + \text{Ratio} \times (B - A)$$
 $$\text{Bearish Target} = C - \text{Ratio} \times (A - B)$$
 Ratios evaluated: $61.8\%$, $100.0\%$ (Measured Move / Wave C equality), $127.2\%$, $161.8\%$ (Extended Wave 3), $200.0\%$, and $261.8\%$.
 
-### 6. Institutional Risk/Reward Standard ($\ge 1:1.70$ on Target 2)
-- All setups require a minimum **$1:1.70$ Risk/Reward ratio calculated against Target 2 (TP2)**.
-- **Adaptive Limit Entry Optimizer:** If current market price yields $\text{R:R} < 1.70$, the agents do not discard the trade. Instead, they mathematically solve for the exact pullback Limit Order entry:
-  $$\text{Entry} = \frac{\text{TP2} + 1.75 \times \text{Pivot}}{2.75}$$
+### 6. Risk/Reward Standard ($\ge 1:1.50$ on Target 2)
+- The desk check requires at least **1:1.50 R:R against Target 2 (TP2)**.
+- **Adaptive limit entry:** if the market price gives R:R < 1.50, the agents may instead issue a pullback limit order at a structural level that gives at least 1:1.55.
+- **Known gap:** when the structural target is too close, agent-day extends TP2 to 1.55 × risk (`calculateInstitutionalTradingCentralLevels`), so the check passes by construction. Live scoring shows whether these extended targets are reached. See [Gap Analysis](Gap%20Analysis.md) (S1).
 
 ### 7. Bar-Close Invalidation & Dual-Layer Stop Protection
 - **Bar-Close Stop Loss:** Invalidation is governed at the confirmed CLOSE of a candle (30m for `agent-day`, 1D for `agent-swing`). Intra-bar wicks are permitted to sweep liquidity without prematurely invalidating the thesis.
 - **Catastrophic Emergency Stop:** A hard MT5 broker-side stop ($2.0\times$ ATR behind the Pivot) safeguards the account against black swan gap events.
+- **Cost of bar-close stops:** a loss exits at the bar's close, not at the stop. Scoring the 18 Dec 2026 signals put stopped-out losses at −1.2R to −2.1R after costs, against −1R for a hard stop. See [Gap Analysis](Gap%20Analysis.md).
 
 ### 8. 20-Period Anticipation Horizon (Time-to-Live Engine)
 Technical setups maintain peak predictive power up to **20 periods**:
 - **Intraday (30m):** Horizon = $20 \times 30\text{m} = \mathbf{10\text{ Hours}}$.
 - **Daily Swing (1D):** Horizon = $20 \times 1\text{D} = \mathbf{20\text{ Trading Days (480 Hours)}}$.
-- Limit orders unfilled after 20 bars are automatically expired. Active positions stagnant after 20 bars are tightened to Breakeven.
+- Limit orders unfilled after 20 bars are automatically expired. Positions open after 20 bars with at least +0.5R profit are tightened to breakeven.
 
 ### 9. Bifurcated Contingent Alternative Scenario Auto-Execution
 Every analysis populates `market_context` with both the **Preferred Scenario** and the **Contingent Alternative Scenario**. If a trade experiences a confirmed candle close beyond the Pivot Point, [`agent-trade`](file:///Users/quagrained/workspace/raine/invest/supabase/functions/agent-trade) immediately closes the position and autonomously stages the inverted Alternative Scenario trade with zero execution lag.
@@ -73,7 +74,7 @@ Every analysis populates `market_context` with both the **Preferred Scenario** a
 To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an asset while `agent-swing` buys it, or opposing concurrent bets on correlated equity indices like `US30` and `SPX500`), the council enforces:
 - **Sibling Agent Conflict Shield (4h Window):** No agent may generate an opposing directional setup on the same symbol or correlated asset cluster within 4 hours.
 - **2-Hour Symbol Generation Debounce:** Prevents burst flooding by locking an asset from repeated generation for 2 hours once an approved/pending setup is created.
-- **Zero-Token Pre-Prompt Geometric Gate:** Evaluates candidate entry, stop, and structural target hurdles in pure TypeScript. If mathematical $\text{R:R} < 1.75$, the setup is discarded immediately without calling the LLM.
+- **Zero-Token Pre-Prompt Geometric Gate:** Evaluates candidate entry, stop, and structural target hurdles in pure TypeScript. If R:R < 1.50, the setup is discarded without calling the LLM.
 - **Price Extension / Anti-Chasing Filter:** Discards candidate setups if $>40\%$ of the projected impulse move has elapsed without a pullback into discount/premium.
 - **Account-Aware Dynamic Maximum Stop Bounds:** Caps stop loss distances to $2.0\%$ of equity at minimum broker lot (0.01 lot), protecting accounts from outsized asset contract sizes.
 
@@ -84,18 +85,25 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
 ### 1. `agent-news` (Fundamental Intelligence)
 *The Macro Scout.*
 - **Timeframe:** Real-time (Scrapes live news via Tavily / Forex Factory / Financial RSS)
-- **Schedule (Cron):** Every Hour (`0 * * * *`)
+- **Schedule (Cron):** `invest-agent-news`, every hour at :55 (`55 * * * *`)
 - **Role:** It monitors global financial news, central bank statements (Fed, ECB, BOJ), and economic events. Calculates sentiment and macro confidence scores.
-- **Action:** If it detects a major macro catalyst (>85% confidence), it queues the bias into `trade_opportunities` under `PUBLISHED` status to prime downstream technical agents.
+- **Action:** Stores scored headlines for the technical agents and sends Telegram alerts marked "News alert only, not a trade signal". Its MACRO_RULES fast path can insert a `trade_opportunities` row with `source = 'agent-news'`. That path never inserted successfully before December 2026, because it wrote a column that doesn't exist.
 
 ### 2. `agent-day` (Intraday Scalper & Momentum Trader)
 *The Day Trader.*
 - **Timeframe:** 30m / 5m (Intraday pivot setups, VWAP Value Areas, and 20-bar 10h horizons)
-- **Schedule (Cron):** Every 30 Minutes (`*/30 * * * *`)
+- **Schedule (Cron):**
+  - `invest-agent-day`: `1,31 6-17 * * 1-5` (weekdays, every 30 minutes from 06:01 to 17:31 UTC).
+  - Crypto only:
+    - `invest-agent-day-crypto`: `1 0-5,18-23 * * 1-5`.
+    - `invest-agent-day-crypto-saturday`: `1 */2 * * 6`.
+    - `invest-agent-day-crypto-weekend`: `1 18-23 * * 0`.
+  - A managed Claude analyst runs in shadow mode alongside it and writes only to `analyst_proposals`.
 - **Coverage Universe:** Focused exclusively on the **Pareto 80/20 High-Conviction Universe**: Crypto (`BTCUSD`, `ETHUSD`), Precious Metals (`XAUUSD`, `XAGUSD`), Energy Commodities (`USOIL`, `UKOIL`), and Prime Equity Index (`US30`). Low-alpha, high-spread-friction Forex pairs (`EURUSD`, `GBPUSD`, `AUDUSD`, etc.) are permanently bypassed to eliminate churn and negative carry.
 - **Role:** Evaluates fast intraday opportunities based on Session VWAP bands, POC/VAH/VAL, RSI/MACD divergences, chart patterns, and HTF Pivot Regimes.
 - **Actions:** 
-  - Enforces minimum 1:1.70 R:R on Target 2 via the Adaptive Limit Solver.
+  - Enforces the 1:1.50 R:R desk check on Target 2.
+  - Applies the **edge gate** before publishing. If the signal's segment (source, symbol, timeframe, side) has at least 30 scored trades with reliably negative expectancy (t ≤ −1), the signal is held in shadow (`edge_shadow`) instead of being published.
   - Enforces 20-bar (10h) Anticipation Horizon TTL.
   - Governs stop losses on confirmed 30m bar closes.
   - **Runner Handoff:** If an `agent-day` scalp reaches +2.0R, it autonomously moves Stop Loss to Breakeven and transfers ownership to `agent-swing`.
@@ -103,23 +111,43 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
 ### 3. `agent-swing` (Technical Confluence & Macro Fibonacci Desk)
 *The Swing Trader.*
 - **Timeframe:** 4H / 1D (Fibonacci structures, Liquidity Sweeps, 20-day 480h horizons)
-- **Schedule (Cron):** Every 4 Hours (`0 */4 * * *`) — Aligned with H4 candle closes for `agent-swing-crypto`, `agent-swing-commodities`, and `agent-swing-indices`. Note: `agent-swing-forex` is permanently deactivated.
+- **Schedule (Cron), UTC:**
+
+  | Job | Schedule |
+  |---|---|
+  | `invest-agent-swing-crypto` | 00:05 and 12:05 daily |
+  | Commodities | 07:11 weekdays (London); 22:26 Sun–Thu (close) |
+  | Indices | 14:35 weekdays (New York); 22:29 Sun–Thu (close) |
+  | FX majors | 07:05 weekdays; 22:20 Sun–Thu |
+  | FX crosses | 07:08 weekdays; 22:23 Sun–Thu |
+  | Stocks | 14:45 weekdays |
 - **Coverage Universe:** Focused strictly on the **Pareto 80/20 Basket**: `BTCUSD`, `ETHUSD`, `XAUUSD`, `XAGUSD`, `USOIL`, `UKOIL`, and `US30`.
 - **Role:** Maps dominant swing ranges, Fibonacci retracements (23.6% to 78.6%) and extensions (127.2% to 200%), trend channels, geometric reversal patterns, and multi-timeframe Fib alignment.
 - **Actions:** 
   - Consumes pending news from `agent-news` (+20 confluence boost on alignment; -30 penalty on conflict).
-  - Enforces 1:1.70 R:R to Target 2 via pullback limit entry anchoring.
+  - Enforces the 1:1.50 R:R desk check to Target 2 and applies the same edge gate as agent-day.
   - Publishes daily macro prime setups and bifurcated scenario trees (Preferred + Alternative Flip) into `market_context`.
 
 ### 4. `agent-trade` (Unified Chief Risk Officer & Execution Desk)
 *The Chief Risk Officer (CRO) & Execution Desk.*
-- **Schedule (Cron):** Fast Event Trigger (instant on `APPROVED` signal) & Polling (`3-59/5 * * * *`), with Position Management every 30m (`*/30 * * * *`) and Weekend Defense every Friday (`30 20 * * 5`).
+- **Schedule (Cron):**
+  - `invest-agent-trade` is **deliberately unscheduled**: live trading is off.
+  - `invest-position-manager` runs every 5 minutes.
+  - `invest-weekend-defense` runs Friday 20:30 UTC.
 - **Role:** The unified execution hub and risk guardian. Enforces portfolio-level risk limits, contract multiplier capital caps ($150 on $1,500 base), calculates individualized PAMM lots, executes orders, and actively manages all live and pending trades.
 - **Actions:** 
   - **Multi-Agent Confluence:** Applies a 3.0x conviction multiplier when multiple agents agree, or a 0.5x penalty when contradicting.
   - **Correlation & Solvency Gates:** Blocks conflicting positions and validates Treasury Solvency $\ge 1.0$.
   - **PAMM Lot Allocation:** Dynamically calculates per-user lot sizes based on `user_risk_settings` and aggregates them into a consolidated master order.
-  - **Institutional Breakeven Engine & Trailing Stop Ladder:** Multi-stage profit protection: Early Breakeven at $\ge +0.35\text{R}$ or Target 1 touch (with dynamic friction buffer $\ge 100\%$ spread + commissions), 1.0R $\rightarrow$ Lock $+0.5\text{R}$, 2.0R $\rightarrow$ Lock $+1.0\text{R}$, 3.0R $\rightarrow$ Lock $+2.0\text{R}$, Runners $\rightarrow 1.5\times$ ATR trail. Companion Scale-Out: when the `QUICK_EXIT` leg cashes out at Target 1, MT5 EA (`RaineInvestEA.mq5`) locks the companion `RUNNER` at Breakeven in 0ms locally, synchronizing `trade_opportunities.stop_plan_json`.
+  - **Breakeven and trailing stop ladder** (as coded in `agent-trade`, with R measured from the initial stop):
+
+    | Trigger | Stop moves to |
+    |---|---|
+    | +1.0R or Target 1 touch | Breakeven, plus a friction buffer |
+    | +1.5R | Locks +0.5R |
+    | +2.0R | Locks +1.0R |
+    | +3.0R | Locks +2.0R |
+    | Runner legs | A chandelier trail | Companion Scale-Out: when the `QUICK_EXIT` leg cashes out at Target 1, MT5 EA (`RaineInvestEA.mq5`) locks the companion `RUNNER` at Breakeven in 0ms locally, synchronizing `trade_opportunities.stop_plan_json`.
   - **Bar-Close Pivot Invalidation:** Closes positions when confirmed bar closes beyond the structural pivot.
   - **20-Bar Horizon TTL Invalidation:** Automatically cancels unfilled limit orders and tightens stagnant positions to Breakeven after 20 bars.
   - **Broker Retry Worker, 24h Asset EOD Protection & Weekend Defense:** Manages exponential backoff retries. 4:00 PM NY EOD liquidation strictly applies to cash-settled equities/index futures; 24-hour assets (Forex/Crypto) are protected from premature dumps (stop moved to Breakeven if profitable, otherwise allowed to run to target/stop). Sweeps losing exposure before Friday market close.
@@ -133,7 +161,19 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
 ### 6. `agent-post-mortem` (Intelligence & CRO Weekly Analytics)
 *The Post-Mortem Auditor & Brand Amplifier.*
 - **Schedule:** Weekly Cron / Executive Invocation.
-- **Role:** Computes 7-day net R-multiples and win-rates, evaluates Shadow Ledger predictive accuracy against historical candles, triggers the configured LLM (`AI_PROVIDER`, Claude by default) for institutional CRO risk reflection, and pushes performance reports to Telegram.
+- **Role:** Reports the week's scored signals: filled trades, unfilled orders, expectancy per trade net of costs, t-stat and total costs. It then triggers the configured LLM (`AI_PROVIDER`, Claude by default) for institutional CRO risk reflection, and pushes performance reports to Telegram.
+
+### 6b. `resolve-outcomes` (Signal Scoring)
+*The Grader.*
+- **Schedule (Cron):** `invest-resolve-outcomes`, every 10 minutes.
+- **Role:** Scores every published or shadowed signal once with the backtest harness (`packages/backtest/live-scoring.ts`).
+  - **Fill model:** limits fill on touch, and only after the signal was created.
+  - **Same-bar rule:** a bar that touches both the stop and the target counts as a loss.
+  - **Exits:** bar-close stops with a 2× risk catastrophic stop; mark-to-market at the 20-bar TTL.
+  - **Costs:** per-symbol spread and slippage, charged in R.
+  - **Stored per signal:** `gross_r`, `cost_r` and the net `r_multiple`.
+  - **Unfilled orders:** EXPIRED with no R.
+- **Track record:** `invest.signal_segment_performance` (service role only) aggregates expectancy and t-stat per segment. The edge gate in agent-day and agent-swing reads it.
 
 ### 7. `agent-sre` (Site Reliability Engineer & Autonomous Watchdog)
 *The Autonomous SRE Watchdog.*
@@ -146,13 +186,14 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
 
 ```mermaid
 graph TD
-    A[agent-news <br> Every 1H] -->|Scrapes Macro & News| B(trade_opportunities <br> status: PUBLISHED)
-    C[agent-swing <br> Every 4H] -->|Fibonacci, Channels & Patterns| D{Trading Central Technical Confluence}
+    A[agent-news <br> Hourly :55] -->|Scrapes Macro & News| B(News context <br> + Telegram alerts)
+    C[agent-swing <br> London / NY / close] -->|Fibonacci, Channels & Patterns| D{Trading Central Technical Confluence}
     B -->|Pending Macro Sentiment| D
-    D -->|Target 2 R:R ≥ 1.70 Confluence| E(trade_opportunities <br> status: APPROVED)
+    D -->|Target 2 R:R ≥ 1.50 + edge gate| E(trade_opportunities <br> status: APPROVED)
+    D -->|Segment reliably losing| S(PENDING_APPROVAL <br> edge_shadow)
     D -->|Fails Confluence / Guardrails| F(trade_opportunities <br> status: REJECTED/EXPIRED)
     
-    J[agent-day <br> Every 30m] -->|Intraday Pivots, VWAP & Divergences| E
+    J[agent-day <br> Every 30m, 06:01-17:31 UTC] -->|Intraday Pivots, VWAP & Divergences| E
     J -.->|+2.0R Runner Handoff| C
     
     E -->|Approved Signal & 20-Bar TTL| G[agent-trade <br> Execution Desk]
@@ -166,6 +207,11 @@ graph TD
     SRE[agent-sre <br> Every 1H :15] -.->|8-Point Diagnostic Watchdog| G
     TREASURY[agent-treasury] -.->|Solvency Gate ≥ 1.0| G
     POSTMORTEM[agent-post-mortem] -.->|Weekly CRO Intelligence| G
+    E --> R[resolve-outcomes <br> Every 10m]
+    S --> R
+    R -->|Net R per signal| V[(signal_segment_performance)]
+    V -.->|Edge gate| D
+    V -.->|Edge gate| J
 ```
 
 ---
@@ -173,7 +219,7 @@ graph TD
 ## Why This Architecture Wins
 
 The single biggest edge of institutional trading desks over retail traders is their **structured disagreement process and rigorous risk/reward discipline**. 
-By integrating Trading Central's 20-period horizon decay, bar-close stop management, structural channel/pattern recognition, and strict 1:1.70 Target 2 R:R optimization, RaineInvest eliminates both sentiment whipsaws and premature liquidity wick stop-outs, protecting portfolio capital while maximizing upside expectancy.
+By integrating Trading Central's 20-period horizon decay, bar-close stop management, structural channel/pattern recognition, a 1:1.50 Target 2 R:R floor, and a cost-aware track record that decides what gets published, RaineInvest aims to avoid sentiment whipsaws and wick stop-outs. Whether it has an edge is decided by the scored track record, not by design. See [Gap Analysis](Gap%20Analysis.md) and [Backtesting](Backtesting.md).
 
 > ⚠️ *This is a live system design blueprint. All automated trading involves risk. Maintain human oversight of all automated algorithms.*
 

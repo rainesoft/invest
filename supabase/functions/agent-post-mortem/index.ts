@@ -78,10 +78,14 @@ serve(async (req) => {
     // ─────────────────────────────────────────────────────────────
     // 1. Fetch Closed Opportunities & User Trades
     // ─────────────────────────────────────────────────────────────
+    // Published signals scored in the window by resolve-outcomes (packages/backtest/live-scoring.ts):
+    // r_multiple is net of spread and slippage, and null for orders that never filled.
     const { data: opportunities, error: oppsError } = await supabase
       .from("trade_opportunities")
-      .select("id, symbol, side, status, r_multiple, ai_summary, ai_risks, created_at, closed_at")
-      .gte("created_at", dateString);
+      .select("id, symbol, side, timeframe, status, r_multiple, cost_r, filled_at, exit_reason, ai_summary, ai_risks, created_at, closed_at")
+      .not("scored_at", "is", null)
+      .not("published_at", "is", null)
+      .gte("closed_at", dateString);
 
     if (oppsError) throw oppsError;
 
@@ -96,20 +100,29 @@ serve(async (req) => {
     // ─────────────────────────────────────────────────────────────
     // 2. Compute Core Financial & Performance Metrics
     // ─────────────────────────────────────────────────────────────
-    const resolvedOpps = opportunities?.filter((o: any) => ["WON", "LOST"].includes(o.status)) || [];
+    // Filled trades only; unfilled orders are reported separately, not as 0R.
+    const resolvedOpps = opportunities?.filter((o: any) => o.filled_at && o.r_multiple !== null) || [];
     const totalResolvedOpps = resolvedOpps.length;
+    const unfilledOpps = (opportunities?.length || 0) - totalResolvedOpps;
     let wonOpps = 0;
     let netR = 0;
+    let costR = 0;
+    const rs: number[] = [];
 
     for (const opp of resolvedOpps) {
-      if (opp.status === "WON") wonOpps++;
-      if (opp.r_multiple != null) {
-        netR += Number(opp.r_multiple);
-      }
+      const r = Number(opp.r_multiple);
+      if (r > 0) wonOpps++;
+      netR += r;
+      costR += Number(opp.cost_r ?? 0);
+      rs.push(r);
     }
 
+    const expectancy = totalResolvedOpps > 0 ? netR / totalResolvedOpps : 0;
+    const sd = rs.length > 1 ? Math.sqrt(rs.reduce((a, r) => a + (r - expectancy) ** 2, 0) / (rs.length - 1)) : 0;
+    const tStat = sd > 0 ? expectancy / (sd / Math.sqrt(rs.length)) : 0;
     const oppWinRate = totalResolvedOpps > 0 ? ((wonOpps / totalResolvedOpps) * 100).toFixed(1) : "0.0";
-    const formattedNetR = netR > 0 ? `+${netR.toFixed(2)}` : netR.toFixed(2);
+    const signed = (x: number) => (x > 0 ? `+${x.toFixed(2)}` : x.toFixed(2));
+    const formattedNetR = signed(netR);
 
     // User Trades PnL metrics
     const stats: Record<string, { wins: number; losses: number; total_pnl: number; count: number }> = {};
@@ -138,12 +151,17 @@ serve(async (req) => {
 
     const summaryPayload = {
       evaluated_days: lookbackDays,
-      total_setups_evaluated: opportunities?.length || 0,
-      total_resolved_opportunities: totalResolvedOpps,
+      signals_closed: opportunities?.length || 0,
+      filled_trades: totalResolvedOpps,
+      unfilled_orders: unfilledOpps,
       won_opportunities: wonOpps,
       lost_opportunities: totalResolvedOpps - wonOpps,
       opportunity_win_rate: `${oppWinRate}%`,
       net_r_multiple: formattedNetR,
+      expectancy_r_per_trade: signed(expectancy),
+      expectancy_t_stat: Number(tStat.toFixed(2)),
+      costs_r_total: costR.toFixed(2),
+      scoring: "Net of spread and slippage; stop-first on ambiguous bars; bar-close stops at the real exit price.",
       total_executed_trades: totalTradeCount,
       realized_pnl_usd: totalPnL.toFixed(2),
       trade_win_rate: tradeWinRate,
@@ -160,14 +178,15 @@ serve(async (req) => {
       const executiveCopy = [
         `📊 <b>RaineInvest Alpha Engine: Weekly Audit</b>`,
         ``,
-        `Another week of autonomous, mathematically verified execution.`,
+        `Every published signal, scored after costs.`,
         ``,
-        `🔹 <b>Net Performance:</b> <code>${formattedNetR} R-Multiple</code>`,
+        `🔹 <b>Net Performance:</b> <code>${formattedNetR}R</code> over <code>${totalResolvedOpps}</code> filled trade(s)`,
+        `🔹 <b>Expectancy:</b> <code>${signed(expectancy)}R per trade</code>`,
         `🔹 <b>Win Rate:</b> <code>${oppWinRate}%</code>`,
-        `🔹 <b>Total Setups Evaluated:</b> <code>${totalResolvedOpps}</code>`,
+        `🔹 <b>Unfilled orders:</b> <code>${unfilledOpps}</code> (not counted as trades)`,
         `🔹 <b>Realized PnL:</b> <code>$${totalPnL.toFixed(2)}</code>`,
         ``,
-        `The risk engine enforced strict 1:2 R/R and asset isolation rules without emotional drift.`,
+        `<i>Scored net of spread and slippage. Past results do not guarantee future returns.</i>`,
         ``,
         `<i>Live ledger and delayed feed are available at https://raineinvest.com.</i>`,
       ].join("\n");
