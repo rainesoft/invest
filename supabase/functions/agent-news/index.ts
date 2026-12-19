@@ -502,10 +502,12 @@ serve(async (req) => {
 
             const opportunityData = {
               symbol: action.symbol,
-              side: action.side,
+              // The rest of the platform (position manager, scorer) uses LONG/SHORT, not BUY/SELL.
+              side: action.side === "BUY" ? "LONG" : "SHORT",
               status: "APPROVED", // Route to agent-trade execution engine
-              source_agent: "agent-news",
-              timeframe: "M1",
+              source: "agent-news",
+              // Scored on the 30m bars the platform stores (there is no 1m history).
+              timeframe: "30m",
               entry_plan_json: { price: entryPx, order_type: action.side === "BUY" ? "Market" : "Market" },
               stop_plan_json: { stop: slPx, stop_price: slPx, initial: slPx },
               // Dummy take profit; agent-trade Quick Exit logic will override this to 1.0R
