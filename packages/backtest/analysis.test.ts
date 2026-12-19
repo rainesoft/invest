@@ -166,4 +166,6 @@ test("replay validates a limit against the last closed bar, not the bar forming 
   assert.equal(t.outcome, "WON");
   assert.equal(t.fillIndex, 2);
   assert.equal(t.signalIndex, 0);
+  // Without a closed bar before the signal there is no honest reference price: not graded.
+  assert.equal(replaySignals("X", "30m", bars.slice(1), [sig]).trades.length, 0);
 });
