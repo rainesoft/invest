@@ -88,7 +88,7 @@ out-of-sample. Use `walkForward` folds or fresh data for the next test.
 
 ## Fill and exit model
 
-Same as `resolve-outcomes`, so backtests and live grading agree:
+Shared with `resolve-outcomes`, so backtests and live grading agree:
 
 - Decisions are made at a bar's close; orders fill from the next bar. Market orders fill at the next open.
 - Limits fill when touched, at the better of the open and the limit; stops at the worse.
@@ -97,21 +97,15 @@ Same as `resolve-outcomes`, so backtests and live grading agree:
   stop at 2 × initial risk beyond the stop. `--stop-mode INTRABAR` exits on any touch instead.
 - 20-bar time-to-live for pending and open setups.
 
-Deliberate differences, all configurable, that remove optimism:
+`resolve-outcomes` now grades every published signal with this harness
+(`packages/backtest/live-scoring.ts`), using the conservative defaults: `--same-bar WORST`, bar-close stop
+with a 2 × risk catastrophic stop, actual loss on stop exits, mark-to-market at the TTL, `INVALID` on gaps,
+and per-symbol round-trip spread plus slippage (`SYMBOL_COSTS`). Each signal stores `gross_r`, `cost_r`
+and the net `r_multiple`. Limit orders that never fill are `EXPIRED` with no R and are not counted as
+trades. Per-segment results are in the `invest.signal_segment_performance` view.
 
-| Situation | resolve-outcomes today | Harness default |
-|---|---|---|
-| One bar touches the target and an intrabar stop level | counts as WON | counts as LOST (`--same-bar WORST`); `BEST` reproduces live |
-| Limit/stop fills intrabar and the same bar touches the target | can count as WON | target only counts from the next bar |
-| Bar-close stop exits beyond the stop | records −1R | records the actual loss (e.g. −1.2R) |
-| Catastrophic stop hit | records −1R | records the actual loss (−3R) |
-| Setup open at TTL | `EXPIRED`, 0R | closed at the next open and marked to market |
-| Gap through stop/target before fill | may activate | `INVALID` (a broker would reject the levels) |
-| Costs | none | round-trip spread + slippage, charged in R |
-
-These differences mean live win rates recorded by `resolve-outcomes` overstate performance. Consider
-aligning `resolve-outcomes` with the harness. Also note that agent-day's own revalidation sets the
-catastrophic stop at 2 × ATR, while resolve-outcomes uses 2 × risk: one of them should change.
+Known remaining difference: agent-day's own Phase 1 revalidation still sets the catastrophic stop at
+2 × ATR and writes its own outcome labels. See [Gap Analysis](Gap%20Analysis.md).
 
 ## The go-live gate
 
