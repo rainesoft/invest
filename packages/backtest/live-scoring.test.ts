@@ -8,9 +8,13 @@ const T0 = Date.parse("2026-12-18T12:00:00Z");
 const STEP = 30 * 60_000;
 const at = (i: number) => new Date(T0 + i * STEP).toISOString();
 
-/** Bars 0..n-1; bar 0 is the one the signal is created in. */
+/**
+ * Bars 0..n-1; bar 0 is the one the signal is created in. A flat closed bar at its open is
+ * prepended: the replay takes its reference price from the last bar closed before the signal.
+ */
 function bars(rows: [number, number, number, number][]): Bar[] {
-  return rows.map(([o, h, l, c], i) => ({ t: at(i), o, h, l, c, v: 1 }));
+  const o0 = rows[0][0];
+  return [{ t: at(-1), o: o0, h: o0, l: o0, c: o0, v: 1 }, ...rows.map(([o, h, l, c], i) => ({ t: at(i), o, h, l, c, v: 1 }))];
 }
 
 // A gold SELL LIMIT above the market, stored the way agent-day stores it (order_type, not type).

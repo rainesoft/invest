@@ -105,7 +105,8 @@ export function replaySignals(
     const created = Date.parse(sig.createdAt);
     const tfMs = timeframeMs(timeframe);
     const closed = Date.parse(bars[forming].t) + tfMs <= created ? forming : forming - 1;
-    const idx = closed >= 0 ? closed : forming;
+    if (closed < 0) continue; // no closed bar before the signal: its reference price is unknown
+    const idx = closed;
     const ttl = sig.ttlBars ?? cfg.ttlBars;
     const after = bars.slice(forming + 1, Math.min(bars.length, forming + 1 + ttl + 2));
     const window = [bars[idx], ...after];
