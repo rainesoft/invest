@@ -150,3 +150,20 @@ test("end to end: random entries on a random walk lose the costs and fail the ga
   const sma = runBacktest({ symbol: "XAUUSD", timeframe: "30m", bars, strategy: smaCrossStrategy(), config });
   assert.ok(sma.trades.length > 0);
 });
+
+test("replay validates a limit against the last closed bar, not the bar forming at creation", () => {
+  const t0 = Date.parse("2026-02-01T00:00:00Z");
+  const mk = (i: number, o: number, h: number, l: number, c: number): Bar => ({ t: new Date(t0 + i * 1_800_000).toISOString(), o, h, l, c, v: 1 });
+  const bars: Bar[] = [
+    mk(0, 100, 100.2, 99.8, 100), // closed when the signal is made: sell limit 100.5 is above it
+    mk(1, 100, 101.2, 99.9, 101), // forming at 00:31: closes above the limit (later knowledge)
+    mk(2, 101, 101.1, 100.4, 100.6), // fills at the open (101, better than the limit)
+    mk(3, 100.6, 100.7, 99.0, 99.1), // target
+    mk(4, 99.1, 99.2, 99.0, 99.1),
+  ];
+  const sig = { createdAt: "2026-02-01T00:31:00Z", side: "SHORT" as const, entryType: "LIMIT" as const, entry: 100.5, stop: 102, takeProfit: 99.2 };
+  const [t] = replaySignals("X", "30m", bars, [sig]).trades;
+  assert.equal(t.outcome, "WON");
+  assert.equal(t.fillIndex, 2);
+  assert.equal(t.signalIndex, 0);
+});

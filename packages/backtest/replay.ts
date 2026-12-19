@@ -10,6 +10,22 @@ import type { BacktestConfig, BacktestResult, Bar, EntryType, Side, Signal, Trad
 import { DEFAULT_CONFIG } from "./types.ts";
 import { runBacktest } from "./engine.ts";
 
+const TIMEFRAME_MS: Record<string, number> = {
+  "1m": 60_000,
+  "5m": 300_000,
+  "15m": 900_000,
+  "30m": 1_800_000,
+  "1h": 3_600_000,
+  "4h": 14_400_000,
+  "1d": 86_400_000,
+  "1w": 604_800_000,
+};
+
+/** Bar length in ms for a timeframe label (30m when unknown). */
+export function timeframeMs(tf: string): number {
+  return TIMEFRAME_MS[tf.toLowerCase()] ?? TIMEFRAME_MS["30m"];
+}
+
 export interface RecordedSignal extends Signal {
   /** When the signal was created (ISO). It can fill from the first bar that OPENS after this. */
   createdAt: string;
@@ -81,10 +97,20 @@ export function replaySignals(
   const cfg: BacktestConfig = { ...DEFAULT_CONFIG, ...config };
   const trades: TradeRecord[] = [];
   for (const sig of signals) {
-    const idx = lastBarAtOrBefore(bars, sig.createdAt);
-    if (idx < 0 || idx >= bars.length - 1) continue; // no data before the signal, or nothing after it
+    // The signal was decided on the last CLOSED bar (its close is the reference price for limit and
+    // stop validation). The bar still forming at creation is skipped: part of it happened before the
+    // signal and its close was not yet known. Fills start from the first bar opening after creation.
+    const forming = lastBarAtOrBefore(bars, sig.createdAt);
+    if (forming < 0 || forming >= bars.length - 1) continue; // no data before the signal, or nothing after it
+    const created = Date.parse(sig.createdAt);
+    const tfMs = timeframeMs(timeframe);
+    const closed = Date.parse(bars[forming].t) + tfMs <= created ? forming : forming - 1;
+    const idx = closed >= 0 ? closed : forming;
     const ttl = sig.ttlBars ?? cfg.ttlBars;
-    const window = bars.slice(idx, Math.min(bars.length, idx + ttl + 3));
+    const after = bars.slice(forming + 1, Math.min(bars.length, forming + 1 + ttl + 2));
+    const window = [bars[idx], ...after];
+    // Window index k >= 1 is bars[forming + k].
+    const toFull = (k: number | undefined) => (k === undefined ? undefined : k === 0 ? idx : forming + k);
     const one = runBacktest({
       symbol,
       timeframe,
@@ -96,9 +122,9 @@ export function replaySignals(
       // Re-index from the window back to the full series.
       trades.push({
         ...t,
-        signalIndex: t.signalIndex + idx,
-        fillIndex: t.fillIndex === undefined ? undefined : t.fillIndex + idx,
-        exitIndex: t.exitIndex === undefined ? undefined : t.exitIndex + idx,
+        signalIndex: idx,
+        fillIndex: toFull(t.fillIndex),
+        exitIndex: toFull(t.exitIndex),
       });
     }
   }
