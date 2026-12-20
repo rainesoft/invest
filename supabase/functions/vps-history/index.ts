@@ -37,6 +37,9 @@ serve(async (req) => {
 
     const trade = trades[0];
     const profitUsd = Number(profit);
+    if (!Number.isFinite(profitUsd) || !Number.isFinite(Number(closePrice)) || Number(closePrice) <= 0) {
+      return new Response("Invalid profit or close_price", { status: 400 });
+    }
     const isWin = profitUsd > 0;
     const finalStatus = isWin ? "WON" : "LOST";
     const closedAt = new Date().toISOString();
@@ -50,12 +53,21 @@ serve(async (req) => {
     };
 
     // 2. Update user_trades
-    const { error: updateError } = await supabase
+    // Close once: a retried or concurrent EA callback must not apply the same P&L again.
+    const { data: closedRows, error: updateError } = await supabase
       .from("user_trades")
       .update(updatePayload)
-      .eq("id", trade.id);
+      .eq("id", trade.id)
+      .not("status", "in", "(WON,LOST)")
+      .select("id");
 
     if (updateError) throw updateError;
+    if (!closedRows || closedRows.length === 0) {
+      return new Response(JSON.stringify({ ok: true, status: "ALREADY_CLOSED", message: `Trade ${trade.id} was already closed.` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
     // 2b. Companion Breakeven Trigger
     if (finalStatus === "WON" && trade.trade_type === "QUICK_EXIT" && trade.opportunity_id) {
