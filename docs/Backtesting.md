@@ -61,6 +61,32 @@ deno run -A packages/backtest/cli.ts --csv data/XAUUSD_M30.csv --symbol XAUUSD -
 Crypto trades every day: pass `--periods 365` so Sharpe is annualised correctly.
 Supabase access is read-only and uses `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`.
 
+## Setup research on long history
+
+The live cache holds only days of 30m bars, too few for the gate. The `backtest-research` workflow
+(Actions → backtest-research → Run workflow) downloads 1–2 years of candles from MetaApi with the
+repository's `META_API_TOKEN` / `META_API_ACCOUNT_ID` secrets, then backtests every rule in
+`packages/backtest/setups.ts` on every symbol and timeframe:
+
+- hard stops (INTRABAR), stop first when a bar touches both levels, `SYMBOL_COSTS`, 20-bar TTL, 2% risk;
+- first 70% of bars in-sample, last 30% graded by the go-live gate, plus a 4-fold walk-forward;
+- a seeded random-entry baseline with the same costs, which every setup must clearly beat;
+- results pooled per setup across symbols, and per market.
+
+The report appears in the run summary and as the `backtest-research` artifact (with the CSVs).
+Nothing is written to the database unless `upsert_bars` is ticked; that inserts only missing bars
+into `invest.market_data_pti` and never changes existing rows.
+
+Locally, with the same variables set in your shell:
+
+```bash
+node --experimental-strip-types scripts/research/fetch-history.ts --symbols XAUUSD --timeframes 30m --years 2 --out data/history
+node --experimental-strip-types scripts/research/run-setups.ts --data data/history --out out/research
+```
+
+The setup parameters were fixed before the first run. Changing them after reading out-of-sample
+results turns that period into in-sample data: re-test on fresh data instead.
+
 ## Writing a rule
 
 A rule is a pure function of the bars it is shown:

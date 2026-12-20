@@ -233,9 +233,13 @@ of this proves a positive edge: Step 2 (history backfill and per-setup backtests
    signals.
 10. ~~Hard stops, wrong-side limits (V1), analyst cooldown (V2)~~ Done. Still to do: grade analyst
     proposals with `live-scoring.ts`, and add a market-data cron (V3).
-11. **Step 2:** backfill 1–2 years of 30m and 1h bars. Write the main setups as fixed rules and backtest each
-    one per symbol with costs, on data the rules were not tuned on. Keep only those that pass the go-live
-    gate.
+11. **Step 2 (tooling built, first run pending):** `packages/backtest/setups.ts` writes the four setups the
+    agents describe (trend pullback, S/R flip retest, range fade, liquidity sweep, plus trend-filtered
+    variants) as fixed rules with structural stops and targets and the 1.5 net R:R floor. The
+    `backtest-research` workflow downloads 1–2 years of MetaApi 30m and 1h history and runs every setup per
+    symbol: hard stops, SYMBOL_COSTS, 70/30 in-/out-of-sample split, 4-fold walk-forward and a seeded
+    random-entry baseline. Keep only setups that pass the go-live gate; Claude then filters and ranks those
+    (Step 3).
 
 Go live only once a segment passes the out-of-sample gate in `docs/Backtesting.md`: at least 100 trades,
 expectancy of at least 0.10R and t ≥ 2. Past results do not guarantee future returns.
