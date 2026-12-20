@@ -57,7 +57,12 @@ export function edgeDecision(stats: SegmentStats | null | undefined): EdgeDecisi
   return { verdict: "PUBLISH", publish: true, reason: `Segment expectancy ${fmt(e)}R over ${n} trades (t ${fmt(t)}).` };
 }
 
-/** Reads one segment from invest.signal_segment_performance (summed over setup types). */
+/**
+ * Reads one segment from invest.signal_segment_performance (summed over setup types).
+ * Returns null when the segment has no rows yet. Throws when the read fails, so a caller can tell
+ * "no record" from "could not read the record" (agent callers catch and treat both as no record,
+ * which keeps them in shadow; rule-signals fails closed).
+ */
 export async function fetchSegmentStats(
   supabase: any,
   seg: { source: string; symbol: string; timeframe: string; side: string },
@@ -69,7 +74,8 @@ export async function fetchSegmentStats(
     .eq("symbol", seg.symbol)
     .eq("timeframe", seg.timeframe.toLowerCase())
     .eq("side", seg.side);
-  if (error || !data || data.length === 0) return null;
+  if (error) throw new Error(`signal_segment_performance read failed: ${error.message}`);
+  if (!data || data.length === 0) return null;
   // Pool setup types: n-weighted mean and pooled variance.
   let n = 0, sum = 0, ss = 0;
   for (const r of data) {

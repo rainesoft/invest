@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { edgeDecision, MIN_TRADES } from "./edge-gate.ts";
+import { edgeDecision, fetchSegmentStats, MIN_TRADES } from "./edge-gate.ts";
 
 test("too few trades: publish on probation", () => {
   const d = edgeDecision({ trades: MIN_TRADES - 1, expectancy_r: -0.9, t_stat: -5 });
@@ -113,4 +113,18 @@ test("SIGNAL_PUBLISH_MODE=off shadows everything, including the rule", async () 
   assert.equal(d.publish, false);
   assert.match(d.reason, /Publishing is off/);
   assert.equal(publishDecision({ trades: 500, expectancy_r: 0.4, t_stat: 5 }, "OFF").publish, false);
+});
+
+/** Minimal stand-in for supabase.from(...).select(...).eq(...) chains. */
+function fakeSupabase(result: { data: any; error: any }) {
+  const q: any = { select: () => q, eq: () => q, then: (ok: any, bad: any) => Promise.resolve(result).then(ok, bad) };
+  return { from: () => q };
+}
+const SEG = { source: "rule-donchian", symbol: "XAUUSD", timeframe: "1d", side: "LONG" };
+
+test("fetchSegmentStats: no rows is null, a failed read throws (so rule-signals can fail closed)", async () => {
+  assert.equal(await fetchSegmentStats(fakeSupabase({ data: [], error: null }), SEG), null);
+  await assert.rejects(fetchSegmentStats(fakeSupabase({ data: null, error: { message: "timeout" } }), SEG), /read failed: timeout/);
+  const s = await fetchSegmentStats(fakeSupabase({ data: [{ trades: 4, expectancy_r: 0.5, stddev_r: 1 }], error: null }), SEG);
+  assert.equal(s?.trades, 4);
 });

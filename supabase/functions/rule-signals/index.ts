@@ -79,6 +79,10 @@ serve(async (req) => {
       }
 
       const last = bars[bars.length - 1];
+      // Exactly the backtested variant (docs/Gap Analysis.md, Step 2, "1d Donchian breakout": 108
+      // trades, +0.57R, t 3.2 pooled): 55-day channel, 2 ATR stop, 3R target, 60-bar time limit, no
+      // trend filter. Keep these in step with packages/backtest/setups.ts so the live record
+      // measures the rule that was tested.
       const signal = donchianBreakout({ symbol, timeframe: "1d", index: bars.length - 1, bars }, 55, 2, 3, TTL_BARS);
       if (!signal) {
         results[symbol] = `no signal (close ${last.c} on ${last.t.slice(0, 10)})`;
@@ -87,11 +91,18 @@ serve(async (req) => {
 
       // Publication policy, then concentration: one published idea per symbol and per
       // correlated group and side, from any agent. Fails closed (shadow) if the check errors.
-      const edge = publishDecision(
-        await fetchSegmentStats(supabase, { source: SOURCE, symbol, timeframe: "1d", side: signal.side }).catch(() => null),
+      // A failed read of the live record is not "no record": it keeps the signal in shadow.
+      let statsError: string | null = null;
+      const stats = await fetchSegmentStats(supabase, { source: SOURCE, symbol, timeframe: "1d", side: signal.side })
+        .catch((e) => { statsError = (e as Error).message; return null; });
+      const gate = publishDecision(
+        stats,
         publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
         { source: SOURCE, symbol, timeframe: "1d" },
       );
+      const edge = statsError
+        ? { ...gate, publish: false, reason: `Live record could not be read (${statsError}); kept in shadow.` }
+        : gate;
       let concentration: string | null = null;
       if (edge.publish) {
         concentration = await fetchLiveSignals(supabase, concentrationSymbols(symbol))
