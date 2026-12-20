@@ -88,7 +88,7 @@ Supabase edge function news-mcp                                     official sit
 3. Run the **managed-agents** workflow with `apply` checked. This creates the raine-news agent, environment and vault (and updates the analyst ones only if their files changed), and opens a PR with `claude-lock.json`. Merge that PR. Check the plan first: the web tools' domain lists are validated when the agent is created, and a site the search provider will not serve is a 400; drop it from both lists and retry. The sites that block Claude were removed on 20 Dec 2026 (see the comment in `environments/news.yaml`); their stories still reach the agent through get_headlines.
 4. Run **managed-agents** with `set_mcp_token` checked. It stores each token in its own vault (analyst-mcp and news-mcp), skipping a vault that is not in the lock file yet.
 5. Copy the raine-news vault's `vlt_…` ID from `claude-lock.json` into `vault_ids` in `deployments/news-hourly.yaml`. Merge, then run **managed-agents** with `apply_deployments` checked. (Deployment files without a `vlt_` ID are left out of plans and applies.)
-6. Start one run by hand (`ant beta:deployments run --deployment-id …`, or **Run** in the Console). Check the transcript, the session's list cost, and the new rows (`select * from invest.market_context where agent_persona = 'NEWS_ANALYST_SHADOW' order by created_at desc`).
+6. Start one run by hand: run **managed-agents** with `run_news_once` checked (or **Run** in the Console). Check the transcript, the session's list cost, and the new rows (`select * from invest.market_context where agent_persona = 'NEWS_ANALYST_SHADOW' order by created_at desc`).
 7. Uncomment `schedule:` in `deployments/news-hourly.yaml` and apply again.
 
 ## Cost controls
