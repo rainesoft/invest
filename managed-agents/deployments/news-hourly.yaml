@@ -4,7 +4,7 @@
 #   1. Apply the agent, environment and vault; run set_mcp_token.
 #   2. Put the raine-news vault's vlt_... ID from claude-lock.json in vault_ids below, then apply this file.
 # Until vault_ids holds a vlt_ ID the managed-agents workflow leaves this file out.
-# The schedule stays commented out until a manual run has been checked.
+# Schedule turned on 20 Dec 2026 after the first manual run was checked.
 # Pause with `ant beta:deployments pause` or in the Console.
 name: raine-news-hourly
 agent: ../agents/raine-news.md
@@ -12,7 +12,7 @@ environment_id: ../environments/news.yaml
 vault_ids: [vlt_011CiDgGZRgqbbCeDfCmHWia]
 # Hard cap per run, in US cents at list price.
 budget: {type: limit, max_list_cost: {amount: "200", currency: USD}}
-# schedule: {type: cron, expression: "7 6-20 * * 1-5", timezone: UTC}
+schedule: {type: cron, expression: "7 6-20 * * 1-5", timezone: UTC}
 initial_events:
   - type: user.message
     content:
