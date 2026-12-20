@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { isVpsActive, modifyPosition, parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
 import { withBrokerMargin } from "../../../packages/core/treasury.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
@@ -59,8 +60,8 @@ serve(async (req) => {
     const cronSecretEnv = Deno.env.get("CRON_SECRET");
     
     const isAuthorized = 
-      authHeader === `Bearer ${supabaseKey}` || 
-      (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv);
+      (await safeEqual(authHeader, `Bearer ${supabaseKey}`)) ||
+      Boolean(cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv));
 
     if (!isAuthorized) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });

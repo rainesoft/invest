@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { FREE_SIGNAL_DELAY_HOURS, splitSignalRecipients } from "../../../packages/core/signal-access.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 const CENTRAL_TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN");
 
@@ -217,8 +218,8 @@ serve(async (req) => {
     const expectedSecret = Deno.env.get("WEBHOOK_SECRET");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     
-    const isServiceRoleAuthorized = Boolean(authHeader && serviceRoleKey && authHeader === `Bearer ${serviceRoleKey}`);
-    const isWebhookAuthorized = Boolean(webhookSecret && expectedSecret && webhookSecret === expectedSecret);
+    const isServiceRoleAuthorized = Boolean(authHeader && serviceRoleKey && await safeEqual(authHeader, `Bearer ${serviceRoleKey}`));
+    const isWebhookAuthorized = Boolean(webhookSecret && expectedSecret && await safeEqual(webhookSecret, expectedSecret));
 
     if (!isServiceRoleAuthorized && !isWebhookAuthorized) {
       return new Response("Unauthorized Webhook Secret", { status: 401 });

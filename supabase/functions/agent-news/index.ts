@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { llmJson, hasLlmKey, isLlmCreditError } from "../../../packages/core/llm/index.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -372,9 +373,9 @@ serve(async (req) => {
   const cronSecretHeader = req.headers.get("x-cron-secret");
   const cronSecretEnv = Deno.env.get("CRON_SECRET");
 
-  const isCronAuthorized = cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv;
-  const isBearerAuthorized = authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
-  const isWebhookAuthorized = WEBHOOK_SECRET && secret === WEBHOOK_SECRET;
+  const isCronAuthorized = Boolean(cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv));
+  const isBearerAuthorized = Boolean(SUPABASE_SERVICE_ROLE_KEY) && await safeEqual(authHeader, `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`);
+  const isWebhookAuthorized = Boolean(WEBHOOK_SECRET) && await safeEqual(secret, WEBHOOK_SECRET);
 
   if (!isCronAuthorized && !isBearerAuthorized && !isWebhookAuthorized) {
     return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), { status: 401 });

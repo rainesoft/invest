@@ -27,6 +27,7 @@ import { revalidateOpportunity } from "../../../packages/strategy/revalidation.t
 import { sizeWithRiskCaps } from "../../../packages/risk/index.ts";
 import { llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 async function hashBar(b: Bar) {
   const str = `${b.t}|${b.o}|${b.h}|${b.l}|${b.c}|${b.v}`;
@@ -327,8 +328,8 @@ serve(async (req) => {
   const cronSecretEnv = Deno.env.get("CRON_SECRET");
   
   const isAuthorized = 
-    authHeader === `Bearer ${key}` || 
-    (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv);
+    (await safeEqual(authHeader, `Bearer ${key}`)) ||
+    Boolean(cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv));
 
   if (!isAuthorized) {
     return new Response(
