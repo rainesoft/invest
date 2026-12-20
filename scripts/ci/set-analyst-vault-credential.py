@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Store the analyst-mcp bearer token in the raine-analyst Anthropic vault.
+"""Store an MCP bearer token in a managed agent's Anthropic vault.
 
-Archives any active credential for the same MCP server URL (a vault allows one
-per URL), then creates a static_bearer credential. Reads ANTHROPIC_API_KEY,
-VAULT_ID, MCP_URL and ANALYST_MCP_TOKEN from the environment. Prints IDs only,
-never the token.
+Used for raine-analyst (analyst-mcp) and raine-news (news-mcp). Archives any
+active credential for the same MCP server URL (a vault allows one per URL), then
+creates a static_bearer credential. Reads ANTHROPIC_API_KEY, VAULT_ID, MCP_URL
+and MCP_TOKEN (or ANALYST_MCP_TOKEN, the older name) from the environment, and
+optionally CREDENTIAL_NAME. Prints IDs only, never the token.
 """
 import json
 import os
@@ -21,7 +22,8 @@ HEADERS = {
 }
 VAULT_ID = os.environ["VAULT_ID"]
 MCP_URL = os.environ["MCP_URL"]
-TOKEN = os.environ["ANALYST_MCP_TOKEN"]
+TOKEN = os.environ.get("MCP_TOKEN") or os.environ["ANALYST_MCP_TOKEN"]
+NAME = os.environ.get("CREDENTIAL_NAME", "analyst-mcp bearer")
 
 
 def call(method, path, body=None):
@@ -50,7 +52,7 @@ for cred in existing:
     print(f"Archived old credential {cred['id']}")
 
 created = call("POST", f"/v1/vaults/{VAULT_ID}/credentials", {
-    "display_name": "analyst-mcp bearer",
+    "display_name": NAME,
     "auth": {"type": "static_bearer", "mcp_server_url": MCP_URL, "token": TOKEN},
 })
 print(f"Created credential {created.get('id')} for {MCP_URL}")

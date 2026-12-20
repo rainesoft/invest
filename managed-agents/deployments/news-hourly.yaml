@@ -1,0 +1,21 @@
+# Scheduled raine-news run (shadow). Hourly on weekdays, 06:07-20:07 UTC.
+#
+# Two-pass setup (see managed-agents/README.md):
+#   1. Apply the agent, environment and vault; run set_mcp_token.
+#   2. Put the raine-news vault's vlt_... ID from claude-lock.json in vault_ids below, then apply this file.
+# Until vault_ids holds a vlt_ ID the managed-agents workflow leaves this file out.
+# The schedule stays commented out until a manual run has been checked.
+# Pause with `ant beta:deployments pause` or in the Console.
+name: raine-news-hourly
+agent: ../agents/raine-news.md
+environment_id: ../environments/news.yaml
+vault_ids: []
+# Hard cap per run, in US cents at list price.
+budget: {type: limit, max_list_cost: {amount: "200", currency: USD}}
+# schedule: {type: cron, expression: "7 6-20 * * 1-5", timezone: UTC}
+initial_events:
+  - type: user.message
+    content:
+      - type: text
+        text: |
+          Run the hourly news assessment for the default symbols (call list_news_symbols without symbols). Use run_label "hourly" on every submit_news_assessment call.

@@ -1,0 +1,55 @@
+# Sandbox for the raine-news sessions. The agent has no sandbox tools (no bash or
+# files), so the container only exists because every session needs one.
+# - MCP calls go to the agent's configured server (news-mcp) only.
+# - Under limited networking allowed_hosts also limits Anthropic's web_search and
+#   web_fetch (which the agent uses), and a bare host matches only itself, so the
+#   exact hosts of the news and official sites are listed. The agent's
+#   allowed_domains list restricts the web tools to the same sites.
+name: raine-news
+config:
+  type: cloud
+  networking:
+    type: limited
+    allow_mcp_servers: true
+    allow_package_managers: false
+    allowed_hosts:
+      - www.reuters.com
+      - reuters.com
+      - apnews.com
+      - www.cnbc.com
+      - www.marketwatch.com
+      - www.bbc.com
+      - www.bbc.co.uk
+      - www.theguardian.com
+      - www.aljazeera.com
+      - asia.nikkei.com
+      - finance.yahoo.com
+      - www.investing.com
+      - www.fxstreet.com
+      - www.forexlive.com
+      - investinglive.com
+      - www.kitco.com
+      - www.coindesk.com
+      - cointelegraph.com
+      - www.theblock.co
+      - decrypt.co
+      - oilprice.com
+      - www.spglobal.com
+      - www.federalreserve.gov
+      - www.ecb.europa.eu
+      - www.bankofengland.co.uk
+      - www.boj.or.jp
+      - www.bls.gov
+      - www.bea.gov
+      - home.treasury.gov
+      - www.eia.gov
+      - www.opec.org
+      - www.iea.org
+      - www.cmegroup.com
+      - www.sec.gov
+      - www.imf.org
+      - www.rba.gov.au
+      - www.bankofcanada.ca
+      - www.snb.ch
+      - www.rbnz.govt.nz
+      - www.forexfactory.com
