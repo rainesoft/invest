@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bar } from "./types.ts";
-import { bracket, efficiencyRatio, emaSeries, liquiditySweep, rangeFade, SETUPS } from "./setups.ts";
+import { bracket, donchianBreakout, efficiencyRatio, emaSeries, liquiditySweep, rangeFade, SETUPS } from "./setups.ts";
 import { barsToCsv, dropFormingBar, fetchHistory } from "./metaapi-history.ts";
 import { parseCsvBars } from "./data.ts";
 import { runBacktest } from "./engine.ts";
@@ -97,4 +97,31 @@ test("history CSV round-trips and the forming bar is dropped", () => {
   assert.deepEqual(parseCsvBars(barsToCsv(bars)), bars);
   assert.equal(dropFormingBar(bars, "30m", T0 + 1_800_000 + 60_000).length, 1);
   assert.equal(dropFormingBar(bars, "30m", T0 + 2 * 1_800_000).length, 2);
+});
+
+test("donchianBreakout fires on the first close above the 55-bar high only", () => {
+  const bars = range(100);
+  const n = bars.length;
+  bars.push(bar(n, 104, 106.5, 103.8, 106)); // first close above the range
+  const s = donchianBreakout({ symbol: "TEST", timeframe: "4h", index: n, bars });
+  assert.ok(s, "expected a signal");
+  assert.equal(s.side, "LONG");
+  assert.equal(s.ttlBars, 60);
+  assert.ok(Math.abs((s.takeProfit - s.entry) / (s.entry - s.stop) - 3) < 1e-9);
+  bars.push(bar(n + 1, 106, 107.5, 105.8, 107)); // second close beyond: no new signal
+  assert.equal(donchianBreakout({ symbol: "TEST", timeframe: "4h", index: n + 1, bars }), null);
+});
+
+test("fetchHistory keeps the pages it has when MetaApi fails further back", async () => {
+  const step = 3_600_000;
+  const end = Date.UTC(2026, 0, 10);
+  let n = 0;
+  const fake = (async () => {
+    n++;
+    if (n > 1) return new Response("{}", { status: 404 });
+    const candles = Array.from({ length: 50 }, (_, k) => ({ time: new Date(end - (49 - k) * step).toISOString(), open: 1, high: 2, low: 0.5, close: 1.5 }));
+    return new Response(JSON.stringify(candles), { status: 200 });
+  }) as unknown as typeof fetch;
+  const bars = await fetchHistory("XAUUSD", "1h", { token: "t", accountId: "a", region: "london", from: new Date(end - 500 * step).toISOString(), to: new Date(end).toISOString(), fetchImpl: fake });
+  assert.equal(bars.length, 50);
 });
