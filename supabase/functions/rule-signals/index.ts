@@ -2,18 +2,30 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { fetchPaperBars } from "../../../packages/execution/index.ts";
-import { closedBars } from "../../../packages/strategy/signal-discipline.ts";
+import {
+  closedBars,
+  concentrationBlock,
+  concentrationSymbols,
+  fetchLiveSignals,
+} from "../../../packages/strategy/signal-discipline.ts";
+import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
 import { donchianBreakout } from "../../../packages/backtest/setups.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
- * Shadow test of the daily Donchian breakout (docs/Gap Analysis.md, Step 2 results).
+ * Daily Donchian breakout (docs/Gap Analysis.md, Step 2 results).
  *
  * Once a day, after the daily bar closes, run the fixed rule from packages/backtest/setups.ts on
- * the closed daily bars of each symbol and store any signal in trade_opportunities as a SHADOW row:
- * edge_shadow = true, published_at null, status PENDING_APPROVAL, source "rule-donchian". Nothing
- * is published, broadcast or traded. resolve-outcomes scores the rows like any other signal, so
- * the rule builds a live record on data the backtest never saw.
+ * the closed daily bars of each symbol and store any signal in trade_opportunities
+ * (source "rule-donchian", timeframe 1d). Whether it is published is decided by publishDecision in
+ * packages/strategy/edge-gate.ts (RULE_TREND policy):
+ * - published: status APPROVED (the published_at trigger stamps it), edge_shadow false, so it
+ *   reaches the dashboard and Telegram like any published agent signal;
+ * - shadow: status PENDING_APPROVAL, edge_shadow true, stored and scored only.
+ * A signal that would publish is kept in shadow when another published idea is live on the same
+ * symbol or on a correlated symbol in the same direction (concentrationBlock). It is still stored,
+ * so the rule's live record stays complete and comparable with the backtest.
+ * resolve-outcomes scores every row either way.
  *
  * One open signal per symbol, as in the backtest: a symbol with an unscored rule signal is skipped.
  */
@@ -73,34 +85,65 @@ serve(async (req) => {
         continue;
       }
 
+      // Publication policy, then concentration: one published idea per symbol and per
+      // correlated group and side, from any agent. Fails closed (shadow) if the check errors.
+      const edge = publishDecision(
+        await fetchSegmentStats(supabase, { source: SOURCE, symbol, timeframe: "1d", side: signal.side }).catch(() => null),
+        publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
+        { source: SOURCE, symbol, timeframe: "1d" },
+      );
+      let concentration: string | null = null;
+      if (edge.publish) {
+        concentration = await fetchLiveSignals(supabase, concentrationSymbols(symbol))
+          .then((live) => concentrationBlock({ symbol, side: signal.side }, live.filter((r) => r.edge_shadow !== true)))
+          .catch((e) => `concentration check failed (${(e as Error).message})`);
+      }
+      const publish = edge.publish && !concentration;
+      const shadowReason = concentration ? `Concentration: ${concentration}. Kept in shadow.` : edge.reason;
+
       const risk = Math.abs(signal.entry - signal.stop);
+      const date = last.t.slice(0, 10);
+      const level = signal.side === "LONG" ? "high" : "low";
+      const plan = `Daily close ${signal.entry} on ${date} broke the 55-day ${level} (breakout ${signal.side}) | ` +
+        `Stop ${signal.stop} (2 x ATR) | Target ${signal.takeProfit} (3 x the risk) | ` +
+        `Closed after ${TTL_BARS} daily bars if neither level is hit`;
+      // Tier label: telegram-broadcast sends only S/A-tier rows. A published rule signal is A-Tier
+      // because it comes from a fixed rule that cleared the backtest screen for this symbol
+      // (RULE_TREND_SYMBOLS); S-Tier is not used for rule signals.
+      const aiSummary = publish
+        ? `[A-Tier] [RULE] ${plan}. Fixed rule, no AI judgement. Trend breakouts often fail and ` +
+          `this one can lose; past results don't guarantee future returns.`
+        : `[RULE][SHADOW] ${plan}. Shadow only: not published or traded.`;
+
       const { data: row, error } = await supabase.from("trade_opportunities").insert({
         symbol,
         side: signal.side,
         timeframe: "1d",
-        status: "PENDING_APPROVAL",
-        edge_shadow: true,
+        // APPROVED is what publishes (published_at trigger, Telegram); shadow rows wait unpublished.
+        status: publish ? "APPROVED" : "PENDING_APPROVAL",
+        edge_shadow: !publish,
         source: SOURCE,
         setup_type: "DONCHIAN_BREAKOUT",
         entry_plan_json: { price: signal.entry, order_type: "MARKET", max_holding_bars: TTL_BARS, signal_bar: last.t },
         stop_plan_json: { stop: signal.stop, initial: signal.stop },
         take_profit_json: { tp: signal.takeProfit, tp2: signal.takeProfit },
-        ai_summary: `[RULE][SHADOW] Daily 55-bar Donchian breakout ${signal.side} at the ${last.t.slice(0, 10)} close ` +
-          `${signal.entry}; stop ${signal.stop} (2 ATR), target ${signal.takeProfit} (3R), closed after ${TTL_BARS} days. ` +
-          `Shadow test only: not published or traded.`,
-        ai_risks: "Shadow research signal (rule-signals): not published",
+        ai_summary: aiSummary,
+        ai_risks: publish ? "Fixed daily trend rule (rule-signals)" : shadowReason,
         risk_summary: `Risk ${risk.toFixed(4)} per unit`,
       }).select("id").single();
       if (error || !row) throw new Error(error?.message ?? "insert failed");
 
       await insertAuditLog(supabase, {
         actor_type: "SYSTEM",
-        action: "RULE_SIGNAL_SHADOWED",
+        action: publish ? "RULE_SIGNAL_PUBLISHED" : "RULE_SIGNAL_SHADOWED",
         entity_type: "research",
         entity_id: row.id,
-        payload_json: { symbol, side: signal.side, entry: signal.entry, stop: signal.stop, take_profit: signal.takeProfit, signal_bar: last.t },
+        payload_json: {
+          symbol, side: signal.side, entry: signal.entry, stop: signal.stop, take_profit: signal.takeProfit,
+          signal_bar: last.t, verdict: edge.verdict, reason: publish ? edge.reason : shadowReason,
+        },
       });
-      results[symbol] = `shadow ${signal.side} ${signal.entry} (id ${row.id})`;
+      results[symbol] = `${publish ? "published" : "shadow"} ${signal.side} ${signal.entry} (id ${row.id}): ${publish ? edge.reason : shadowReason}`;
     } catch (e) {
       results[symbol] = `error: ${(e as Error).message}`;
     }
