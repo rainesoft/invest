@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  brokerProfit, classifyListRead, classifyPositionRead, readBrokerList, readBrokerPosition, reconcileBroker, reverseSyncGate,
+  brokerProfit, classifyAccountRead, classifyListRead, classifyPositionRead, readBrokerAccount, readBrokerList, readBrokerPosition, reconcileBroker, reverseSyncGate,
   weekendDefenseDecision,
 } from "./broker-reads.ts";
 
@@ -152,4 +152,26 @@ test("reconcileBroker matches ids as strings and its signature ignores order", (
   const b = reconcileBroker([{ id: 8 }, { id: 7 }], [], []);
   assert.equal(a.signature, b.signature);
   assert.equal(reconcileBroker([{ id: 7 }], [], ["7"]).in_sync, true);
+});
+
+test("classifyAccountRead: only a 2xx body with positive equity counts", () => {
+  assert.deepEqual(classifyAccountRead(200, { equity: 613.2, balance: 700, freeMargin: 590 }),
+    { ok: true, equity: 613.2, balance: 700, freeMargin: 590 });
+  assert.equal(classifyAccountRead(200, { equity: "613.2" }).ok, true);
+  assert.equal(classifyAccountRead(500, { equity: 613 }).ok, false);
+  assert.equal(classifyAccountRead(200, { balance: 700 }).ok, false); // never falls back to balance
+  assert.equal(classifyAccountRead(200, { equity: 0 }).ok, false);
+  assert.equal(classifyAccountRead(200, { equity: null }).ok, false);
+  assert.equal(classifyAccountRead(200, []).ok, false);
+  assert.equal(classifyAccountRead(200, undefined).ok, false);
+});
+
+test("readBrokerAccount: a GET to /account-information; errors and timeouts are not equity", async () => {
+  const ok = broker({ "/account-information": { body: { equity: 613, balance: 650 } } });
+  const read = await readBrokerAccount(ok.cfg);
+  assert.equal(read.ok && read.equity, 613);
+  assert.deepEqual(ok.calls, [{ path: "/account-information", method: "GET" }]);
+  assert.equal((await readBrokerAccount(broker({ "/account-information": new Error("reset") }).cfg)).ok, false);
+  assert.equal((await readBrokerAccount(broker({ "/account-information": "hang" }).cfg)).ok, false);
+  assert.equal((await readBrokerAccount(broker({ "/account-information": { status: 503, body: {} } }).cfg)).ok, false);
 });

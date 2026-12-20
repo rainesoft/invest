@@ -108,15 +108,19 @@ Severity scale:
 
 ### Execution and risk (P1, all before going live)
 
-| # | Gap | Where |
-|---|---|---|
-| E1 | **Stops are widened after the R:R check, and TP is never moved.** Widening comes from the pivot fallback (SL + 0.5 ATR), the spread buffer and the 1.25 ATR floor. A 1.55R plan becomes about 1.1R, and the position manager still measures R from the original stop. | `agent-trade` |
-| E2 | The kill switch defaults to **on** when the setting is missing. That is safe, but surprising. The risk check fails **open**. | `packages/core/settings.ts`, `agent-risk.ts` |
-| E3 | The daily-loss breaker uses balance, not equity. It is skipped when starting equity is null. | risk |
-| E4 | There is no cap on total open risk at execution. | agent-trade |
-| E5 | The manual execute path has no claim check, so the same signal can be executed twice. | execute path |
-| E6 | Sizing errors: <ul><li>clamping to the 0.01 minimum lot can push risk to 3%;</li><li>USDCHF and USDCAD point values are not divided by price;</li><li>CADJPY is missing from `ASSET_CONTRACT_SIZES`;</li><li>a "house money" risk increase;</li><li>the FOMC 1.5× multiplier is dead code.</li></ul> | `packages/risk` |
-| E7 | The EA's HFT_NATIVE trades bypass server limits. | EA |
+The fixes below are in `agent-trade` and the pure, tested guards in `packages/risk/execution-guards.ts`.
+Live trading stays off; these change what happens once it is switched on.
+
+| # | Gap | Where | Status |
+|---|---|---|---|
+| E0 | Real orders were sized from stored `portfolio_capital` (the agents assume $5,000), while the live Exness account had about $613. | agent-trade | **Fixed**: live orders size from min(stored capital, MetaApi `account-information` equity). If equity cannot be read, nothing is traded and an audit row is written. The agents keep $5,000 for signal validation. |
+| E1 | **Stops are widened after the R:R check, and TP is never moved.** Widening comes from the pivot fallback (SL + 0.5 ATR), the spread buffer and the 1.25 ATR floor. A 1.55R plan becomes about 1.1R, and the position manager still measures R from the original stop. | `agent-trade` | **Fixed**: after every stop adjustment, net R:R to TP2 is checked again (`netRewardRisk`, `MIN_NET_RR` 1.5) and the execution is rejected below it. The sent stop is stored as `stop_plan_json.executed_stop` and the position manager measures R from it. The widening rules themselves are unchanged. |
+| E2 | The kill switch defaults to **on** when the setting is missing. That is safe, but surprising. The risk check fails **open**. | `packages/core/settings.ts`, `agent-risk.ts` | **Fixed**: `auto_trading_enabled` reads as off when missing or unreadable (agent-trade and `packages/core/settings.ts`). agent-trade's risk queries reject the trade on error. Invalid user risk settings block that user. The aggregate-heat check and the AI risk check fail closed. |
+| E3 | The daily-loss breaker uses balance, not equity. It is skipped when starting equity is null. | risk | **Fixed**: it compares equity (live: min(capital, broker equity)). A null starting equity is recorded first, and the user is blocked if that write fails. |
+| E4 | There is no cap on total open risk at execution. | agent-trade | **Fixed**: open and pending legs plus the new trade must stay within 6% of equity (`MAX_OPEN_RISK_PCT`), per user and for the broker account. |
+| E5 | The manual execute path has no claim check, so the same signal can be executed twice. | execute path | **Fixed**: manual execution refuses a signal that already has trade legs or is claimed and APPROVED/ACTIVE, and claims it with a compare-and-set on `execution_claimed_at`. |
+| E6 | Sizing errors: <ul><li>clamping to the 0.01 minimum lot can push risk to 3%;</li><li>USDCHF and USDCAD point values are not divided by price;</li><li>CADJPY is missing from `ASSET_CONTRACT_SIZES`;</li><li>a "house money" risk increase;</li><li>the FOMC 1.5× multiplier is dead code.</li></ul> | `packages/risk` | **Fixed**: a trade whose minimum lot exceeds its risk budget is rejected (a high-confidence limit may still move its entry, as before), and the manual minimum-lot override is gone. The budget is never above the user's risk or 3%. CHF, CAD and JPY quotes are converted to dollars. CADJPY is added. House money can only lower risk. The FOMC multiplier is removed. |
+| E7 | The EA's HFT_NATIVE trades bypass server limits. | EA | Open |
 
 ### Portfolio and correlation (P2)
 
