@@ -2,8 +2,11 @@
 
 import { useEffect, useRef } from 'react';
 
-// Cloudflare Turnstile widget (bot check on signup). Renders nothing when
-// NEXT_PUBLIC_TURNSTILE_SITE_KEY is not set, so the form still works before the keys exist.
+// Cloudflare Turnstile widget for Supabase Auth's built-in CAPTCHA. Its token is passed as
+// captchaToken on sign-up, password sign-in and password reset, and Supabase verifies it with
+// the secret key entered in the Supabase dashboard (Auth → Bot and Abuse Protection).
+// Renders nothing when NEXT_PUBLIC_TURNSTILE_SITE_KEY is not set, so forms keep working
+// before CAPTCHA is switched on.
 
 declare global {
   interface Window {
@@ -16,6 +19,11 @@ declare global {
 }
 
 export const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '';
+
+/** A token works once: reset the widget after every auth attempt to get a fresh one. */
+export function resetTurnstile() {
+  if (typeof window !== 'undefined') window.turnstile?.reset();
+}
 const SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
 function loadScript(): Promise<void> {
