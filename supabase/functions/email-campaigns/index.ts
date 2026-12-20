@@ -209,9 +209,9 @@ serve(async (req) => {
               <h2 style="color: #0f172a;">Take the limits off.</h2>
               <p>You have seen the system. You have watched the ledger. You know the math works.</p>
               <p>It's time to take off the training wheels.</p>
-              <p>Upgrade to <strong>RaineInvest Alpha</strong> to unlock real-time execution signals, exact institutional TP/SL parameters, and full AI logic rationale.</p>
+              <p>Upgrade to <strong>RaineInvest Pro Signals</strong> to get every published signal with its entry, stop and target, the AI's reasoning, and the live track record.</p>
               <p>One successful 1:2 R setup covers the monthly subscription cost.</p>
-              <p><a href="https://raineinvest.com/dashboard" style="display: inline-block; padding: 10px 18px; background: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; margin-top: 12px;">Upgrade to Alpha Intelligence</a></p>
+              <p><a href="https://raineinvest.com/dashboard" style="display: inline-block; padding: 10px 18px; background: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; margin-top: 12px;">Upgrade to Pro Signals</a></p>
               <p style="margin-top: 24px;">Best,<br><strong>RaineInvest Systems</strong></p>
             </div>
           `;

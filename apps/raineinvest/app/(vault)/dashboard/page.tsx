@@ -6,6 +6,7 @@ import { supabase } from '@lib/supabase';
 import dynamic from 'next/dynamic';
 import { TrendingUp, TrendingDown, Minus, ArrowUpRight, ArrowDownRight, Activity, Target } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { PRO_PRICE_USD } from '@lib/pricing';
 
 function parseAnalysisText(text: string) {
   const match = text.match(/^\[(.*?-Tier)\] \[(.*?) -> (.*?)\]/);
@@ -264,7 +265,7 @@ export default function VaultDashboard() {
             <CheckoutButton
               email={user.email}
               userId={user.id}
-              amountUSD={19}
+              amountUSD={PRO_PRICE_USD}
             />
           </div>
         </div>

@@ -6,6 +6,7 @@ import { supabase } from '@lib/supabase';
 import { useTheme } from '@components/ThemeProvider';
 import { Moon, Sun, ShieldAlert, KeyRound, Save, Activity, Info, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { PRO_PLAN_NAME } from '@lib/pricing';
 
 const HintTooltip = ({ text }: { text: string }) => {
   const [show, setShow] = useState(false);
@@ -279,7 +280,7 @@ export default function SettingsPage() {
           </h2>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
             <div>
-              <p style={{ margin: '0 0 8px 0', fontSize: '16px', fontWeight: 600 }}>{subscription.plan_tier === 'pro' ? `Autopilot Pro ($${subscription.billing_amount_usd}/mo)` : 'Free Tier'}</p>
+              <p style={{ margin: '0 0 8px 0', fontSize: '16px', fontWeight: 600 }}>{subscription.plan_tier === 'pro' ? `${PRO_PLAN_NAME} ($${subscription.billing_amount_usd}/mo)` : 'Free Tier'}</p>
               <p style={{ margin: 0, fontSize: '14px', color: 'var(--text-secondary)' }}>
                 {subscription.status === 'active' ? (
                   subscription.cancel_at_period_end
