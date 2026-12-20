@@ -32,6 +32,8 @@ export async function fetchMacroSentiment() {
   const { data, error } = await supabase
     .from('market_context')
     .select('symbol, macro_bias, narrative, created_at')
+    // raine-news writes shadow rows here for comparison; they are not live sentiment.
+    .neq('agent_persona', 'NEWS_ANALYST_SHADOW')
     .order('created_at', { ascending: false })
     .limit(4);
 

@@ -968,6 +968,7 @@ serve(async (req) => {
                 .from('market_context')
                 .select('agent_persona, macro_bias, key_levels, invalidation_price, narrative')
                 .eq('symbol', symbol)
+                .neq('agent_persona', 'NEWS_ANALYST_SHADOW') // raine-news shadow rows are never used live
                 .gt('expires_at', new Date().toISOString())
                 .order('created_at', { ascending: false })
                 .limit(5);
