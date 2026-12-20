@@ -3,6 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -19,22 +20,8 @@ const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
 
 async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HTML") {
   if (!TG_TOKEN || !TG_CHAT) return;
-  try {
-    const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-    await fetch(url, {
-      signal: AbortSignal.timeout(10_000),
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: TG_CHAT,
-        text,
-        parse_mode: parseMode,
-        disable_web_page_preview: true,
-      }),
-    });
-  } catch (e) {
-    console.error("[Agent Post-Mortem] Telegram dispatch failed:", e);
-  }
+  const res = await sendTelegramMessage({ token: TG_TOKEN, chatId: TG_CHAT, text, parseMode, disablePreview: true });
+  if (res.error) console.error("[Agent Post-Mortem] Telegram dispatch failed:", res.error);
 }
 
 serve(async (req) => {

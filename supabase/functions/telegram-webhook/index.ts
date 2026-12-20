@@ -1,25 +1,17 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 
-const TELEGRAM_API = `https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_TOKEN")}`;
+// Plain text (no parse_mode). The token is not checked here, as before.
+const TELEGRAM_TOKEN = `${Deno.env.get("TELEGRAM_BOT_TOKEN")}`;
 
 async function sendMessage(chatId: number, text: string) {
-  try {
-    const res = await fetch(`${TELEGRAM_API}/sendMessage`, {
-      signal: AbortSignal.timeout(10_000),
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-      }),
-    });
-    if (!res.ok) {
-      console.error("Failed to send telegram message", await res.text());
-    }
-  } catch (e) {
-    console.error("Telegram API fetch error:", e);
+  const res = await sendTelegramMessage({ token: TELEGRAM_TOKEN, chatId, text });
+  if (res.error) {
+    console.error("Telegram API fetch error:", res.error);
+  } else if (!res.ok) {
+    console.error("Failed to send telegram message", res.body);
   }
 }
 

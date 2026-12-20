@@ -3,6 +3,8 @@ import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { getLlmProvider } from "../../../packages/core/llm/index.ts";
 import { parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
+import { insertSystemAuditLog } from "../../../packages/core/audit.ts";
 import {
   analystGapIssue, isDailyDigestRun, pipelineStarvation, telegramWebhookIssue,
   undeliveredSignals, unconfirmedSignupsIssue, type WebhookInfo,
@@ -27,56 +29,12 @@ const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
 
 async function notifyTelegram(htmlText: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
-  try {
-    const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-    await fetch(url, {
-      signal: AbortSignal.timeout(10_000),
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: TG_CHAT,
-        text: htmlText,
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-      }),
-    });
-  } catch (e) {
-    console.error("[Agent SRE] Telegram dispatch failed:", e);
-  }
+  const res = await sendTelegramMessage({ token: TG_TOKEN, chatId: TG_CHAT, text: htmlText, parseMode: "HTML", disablePreview: true });
+  if (res.error) console.error("[Agent SRE] Telegram dispatch failed:", res.error);
 }
 
-async function insertAudit(supabase: any, entry: { action: string; entity_type?: string; entity_id?: string; payload_json?: Record<string, any> }) {
-  try {
-    const { data: last } = await supabase
-      .from("audit_log")
-      .select("hash")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const prevHash = last?.hash ?? "";
-    const data = new TextEncoder().encode(prevHash + JSON.stringify(entry));
-    const buf = await crypto.subtle.digest("SHA-256", data);
-    const hash = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
-
-    const record: any = {
-      actor_type: "SYSTEM",
-      action: entry.action,
-      entity_type: entry.entity_type || "system",
-      payload_json: entry.payload_json || {},
-      hash,
-    };
-    if (entry.entity_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.entity_id)) {
-      record.entity_id = entry.entity_id;
-    }
-
-    const { error: insErr } = await supabase.from("audit_log").insert(record);
-    if (insErr) {
-      console.error("[Agent SRE] Failed to insert audit log:", insErr);
-    }
-  } catch (err) {
-    console.error("[Agent SRE] Failed to insert audit log:", err);
-  }
+function insertAudit(supabase: any, entry: { action: string; entity_type?: string; entity_id?: string; payload_json?: Record<string, any> }) {
+  return insertSystemAuditLog(supabase, entry, { logLabel: "[Agent SRE]", logInsertError: true });
 }
 
 serve(async (req) => {

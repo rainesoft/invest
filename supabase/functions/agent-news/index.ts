@@ -2,6 +2,8 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { llmJson, hasLlmKey, isLlmCreditError } from "../../../packages/core/llm/index.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
+import { truncateWords } from "../../../packages/core/text.ts";
 import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
 import { SOCIAL_NEWS_DOMAINS, contextTtlHours, isSocialSource } from "../../../packages/core/news-quality.ts";
 
@@ -162,13 +164,6 @@ function parseNumericString(val: string): number | null {
   return num; // % and regular numbers
 }
 
-function truncateWords(str: string, maxLen: number): string {
-  if (!str || str.length <= maxLen) return str;
-  const truncated = str.slice(0, maxLen);
-  const lastSpace = truncated.lastIndexOf(" ");
-  return (lastSpace > 10 ? truncated.slice(0, lastSpace) : truncated).trim() + "…";
-}
-
 function getSymbolBadge(symbol: string): string {
   const s = (symbol || "").toUpperCase();
   if (["AAPL", "MSFT", "TSLA", "AMZN", "NVDA", "META", "GOOGL"].includes(s)) return "🇺🇸";
@@ -255,18 +250,7 @@ function getNewsCatalystCategory(title: string): string {
 
 async function notify(text: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
-  const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-  await fetch(url, {
-    signal: AbortSignal.timeout(10_000),
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: TG_CHAT,
-      text,
-      parse_mode: "HTML",
-      disable_web_page_preview: true
-    }),
-  }).catch(() => {});
+  await sendTelegramMessage({ token: TG_TOKEN, chatId: TG_CHAT, text, parseMode: "HTML", disablePreview: true });
 }
 
 async function mtPost(path: string, body: any) {

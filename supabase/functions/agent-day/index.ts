@@ -28,17 +28,8 @@ import { sizeWithRiskCaps } from "../../../packages/risk/index.ts";
 import { llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 import { safeEqual } from "../../../packages/core/auth.ts";
-
-async function hashBar(b: Bar) {
-  const str = `${b.t}|${b.o}|${b.h}|${b.l}|${b.c}|${b.v}`;
-  const buf = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(str),
-  );
-  return Array.from(new Uint8Array(buf))
-    .map((n) => n.toString(16).padStart(2, "0"))
-    .join("");
-}
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
+import { hashBar } from "../../../packages/core/hash.ts";
 
 async function saveBars(
   supabase: SupabaseClient,
@@ -515,12 +506,9 @@ serve(async (req) => {
           const botToken = Deno.env.get("TELEGRAM_BOT_TOKEN");
           const chatId = Deno.env.get("TELEGRAM_CHAT_ID");
           if (botToken && chatId) {
-            await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-              signal: AbortSignal.timeout(10_000),
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ chat_id: chatId, text: `🚨 *CRITICAL DATA FAILURE*\n\nMetaAPI broker feed failed to authenticate or connect.\n\nSignal generation for Forex/Crypto has been aborted to prevent execution misalignment. Please check your broker token.` })
-            }).catch(e => console.error("Failed to send telegram alert:", e));
+            // Plain text (no parse_mode), as before.
+            const res = await sendTelegramMessage({ token: botToken, chatId, text: `🚨 *CRITICAL DATA FAILURE*\n\nMetaAPI broker feed failed to authenticate or connect.\n\nSignal generation for Forex/Crypto has been aborted to prevent execution misalignment. Please check your broker token.` });
+            if (res.error) console.error("Failed to send telegram alert:", res.error);
           }
         };
         

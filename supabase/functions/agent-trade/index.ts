@@ -21,6 +21,8 @@ import {
   type PositionRead,
 } from "../../../packages/execution/broker-reads.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
+import { insertAuditLogSafe, type AuditEntry } from "../../../packages/core/audit.ts";
 import { parseTreasuryStatus, treasuryAllowsTrading } from "../../../packages/core/treasury.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
@@ -50,47 +52,9 @@ interface WebhookPayload {
   opportunity_id?: string;
 }
 
-interface AuditEntry {
-  actor_type: string;
-  actor_id?: string;
-  action: string;
-  entity_type?: string;
-  entity_id?: string;
-  payload_json?: Record<string, unknown>;
-}
-
-async function computeHash(input: string) {
-  const data = new TextEncoder().encode(input);
-  const buf = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function insertAuditLog(supabase: any, entry: AuditEntry) {
-  try {
-    const { data: last } = await supabase
-      .from("audit_log")
-      .select("hash")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const prevHash = last?.hash ?? "";
-    const hash = await computeHash(prevHash + JSON.stringify(entry));
-
-    const cleanEntry: any = { ...entry, hash };
-    if (cleanEntry.entity_id && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanEntry.entity_id)) {
-      delete cleanEntry.entity_id;
-    }
-    if (cleanEntry.actor_id && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanEntry.actor_id)) {
-      delete cleanEntry.actor_id;
-    }
-
-    await supabase.from("audit_log").insert(cleanEntry);
-  } catch (err) {
-    console.error("[Audit Log] Failed to insert audit log:", err);
-  }
+// Never throws: agent-trade keeps going when an audit write fails.
+function insertAuditLog(supabase: any, entry: AuditEntry) {
+  return insertAuditLogSafe(supabase, entry, "[Audit Log]");
 }
 
 async function isAutoTradingEnabled(supabase: any): Promise<boolean> {
@@ -251,17 +215,8 @@ function computeAtr14(highs: number[], lows: number[], closes: number[]): number
 
 async function notifyTelegram(htmlText: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
-  try {
-    const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-    await fetch(url, {
-      signal: AbortSignal.timeout(10_000),
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: TG_CHAT, text: htmlText, parse_mode: "HTML", disable_web_page_preview: true }),
-    });
-  } catch (e) {
-    console.error("[Agent Trade] Telegram dispatch failed:", e);
-  }
+  const res = await sendTelegramMessage({ token: TG_TOKEN, chatId: TG_CHAT, text: htmlText, parseMode: "HTML", disablePreview: true });
+  if (res.error) console.error("[Agent Trade] Telegram dispatch failed:", res.error);
 }
 
 // --- NEWS DEFENSE SHIELD & PRE-EVENT RISK MANAGEMENT ---
@@ -1923,12 +1878,7 @@ for (const [orderId, trade] of orderMap) {
         if (TG_TOKEN && TG_CHAT) {
           const lines = [`📐 <b>Position Manager — SL Updates</b>`, ``, ...moves.map(m => `• <b>${m.symbol}</b> ${m.action}: ${m.from} → <b>${m.to}</b>`)];
           if (errors.length > 0) lines.push(``, `⚠️ ${errors.length} errors`);
-          await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
-            signal: AbortSignal.timeout(10_000),
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chat_id: TG_CHAT, text: lines.join("\n"), parse_mode: "HTML" }),
-          }).catch(() => {});
+          await sendTelegramMessage({ token: TG_TOKEN, chatId: TG_CHAT, text: lines.join("\n"), parseMode: "HTML" });
         }
       }
 

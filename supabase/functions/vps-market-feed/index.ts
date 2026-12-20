@@ -1,17 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { safeEqual } from "../../../packages/core/auth.ts";
-
-async function hashBar(b: any) {
-  const str = `${b.t}|${b.o}|${b.h}|${b.l}|${b.c}|${b.v}`;
-  const buf = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(str),
-  );
-  return Array.from(new Uint8Array(buf))
-    .map((n) => n.toString(16).padStart(2, "0"))
-    .join("");
-}
+import { hashBar } from "../../../packages/core/hash.ts";
 
 serve(async (req) => {
   try {
