@@ -33,10 +33,14 @@ its performance to scale a retail and institutional subscriber base.
 
 ### 3. Intelligence & Signal Generation (The Agent Council)
 
-- **Agent News (`agent-news`):** The Macro Scout. **Runs every hour at the top of the hour.** Operates a dual-horizon framework: forward-looking (T+90m) for pre-news volatility lockouts and speech previews, and retrospective (T-75m) for numeric deviation trade triggers (`MACRO_RULES`) and breaking catalyst reactions via Tavily. If it detects a major catalyst, it queues a signal and instantly webhooks `agent-swing` for zero-latency technical evaluation.
-- **Agent Swing (`agent-swing`):** The core technical analyst. **Runs every 4 hours.** It also executes instantly via event-driven webhooks from `agent-news`. It computes Fibonacci retracements and liquidity sweeps. If technical structure aligns perfectly with pending news sentiment, it flags the trade as `APPROVED`.
-- **Agent Day (`agent-day`):** The intraday pivot trader. **Runs every 30 minutes.** It evaluates current price action against the daily floor pivot regime and MACD confluence, generating S-Tier and A-Tier trades for the 30-minute timeframe.
-- **AI Execution Desk (`agent-trade`):** The Chief Risk Officer. **Runs instantly** via a PostgreSQL database trigger the exact millisecond a trade is `APPROVED` (and also polls every 5 minutes as a fallback). It calculates risk, enforces strict Risk/Reward ratios, checks portfolio sizing, and dispatches the live trade to the broker.
+Schedules below are the live `invest-*` pg_cron jobs (`supabase/invest/cron.sql`), all in UTC.
+
+- **Agent News (`agent-news`):** The Macro Scout. **Runs hourly at :55**, so a fresh macro check lands just before agent-day. Operates a dual-horizon framework: forward-looking (T+90m) for pre-news volatility lockouts and speech previews, and retrospective (T-75m) for numeric deviation trade triggers (`MACRO_RULES`) and breaking catalyst reactions via Tavily. If it detects a major catalyst, it queues a signal and instantly webhooks `agent-swing` for zero-latency technical evaluation.
+- **Agent Swing (`agent-swing`):** The core technical analyst. **Runs once or twice a day per asset class**, timed to each market: FX majors, FX crosses, commodities and indices around the London open (07:05–07:11) and the New York close (22:20–22:29, Sun–Thu); indices at 14:35 and US stocks at 14:45 on weekdays; crypto at 00:05 and 12:05 every day. It also runs instantly via webhooks from `agent-news`. It computes Fibonacci retracements and liquidity sweeps. Whether a signal is published or kept in shadow is decided by the edge gate (see section 4).
+- **Agent Day (`agent-day`):** The intraday pivot trader. **Runs at :01 and :31 from 06:00 to 17:00 on weekdays.** Crypto gets its own runs: hourly at :01 outside those hours on weekdays, every 2 hours on Saturday, and hourly 18:00–23:00 on Sunday (the weekend liquidity gate blocks earlier Sunday runs). It evaluates current price action against the daily floor pivot regime and MACD confluence, generating S-Tier and A-Tier trades for the 30-minute timeframe.
+- **AI Execution Desk (`agent-trade`):** The Chief Risk Officer. **Runs instantly** via a PostgreSQL database trigger when a trade becomes `APPROVED`. Its fallback cron (`invest-agent-trade`) is deliberately **not scheduled** while live trading is off. It rejects trades with no stop loss or a stop on the wrong side, blocks trading when treasury solvency can't be confirmed, calculates risk, checks portfolio sizing, and dispatches the trade to the broker. Open positions are managed by `invest-position-manager` every 5 minutes.
+- **Rule signals (`rule-signals`):** A fixed, non-AI daily Donchian breakout on XAUUSD, XAGUSD, BTCUSD and ETHUSD. **Runs daily at 00:20** on closed daily bars. Its signals are shadow only (`edge_shadow=true`, `source='rule-donchian'`): scored by `resolve-outcomes`, never published or traded, until they pass the go-live gate. See [Gap Analysis](docs/Gap%20Analysis.md).
+- **Managed analyst (Claude Managed Agents, `analyst-mcp`):** A second opinion that runs in **shadow mode** and writes only to `invest.analyst_proposals`, so its ideas can be scored before they are trusted. See [Multi Agent Architecture](docs/Multi%20Agent%20Architecture.md).
 
 ### 4. Execution Layer (PAMM Routing & Trade Resolution)
 
@@ -45,8 +49,8 @@ its performance to scale a retail and institutional subscriber base.
 - **Master Execution:** Trades are exclusively executed on the Master Account,
   and distributed automatically to PAMM followers at the broker level.
 - **Outcome Resolution & Post-Mortem (`resolve-outcomes` & `agent-post-mortem`):** Scores every published signal with the backtest harness, net of per-symbol spread and slippage, and builds a per-segment track record (`invest.signal_segment_performance`). agent-day and agent-swing use it as an **edge gate**: by default only segments with a proven record (30+ trades, t ≥ 2) are published; everything else stays in shadow and is scored until it proves itself (`SIGNAL_PUBLISH_MODE`). The weekly post-mortem reports expectancy, t-stat and costs. See [Gap Analysis](docs/Gap%20Analysis.md).
-- **Treasury Management (`agent-treasury`):** Continuously calculates and monitors the aggregate Solvency Ratio (Assets / Liability), syncs Exness master balances, clears deposits, and executes PAMM internal transfers.
-- **Site Reliability Engineering (`agent-sre`):** Autonomous hourly watchdog auditing 7 core diagnostic probes, auto-reconciling desynced trades, garbage-collecting stale orders, and managing emergency global circuit breakers.
+- **Treasury Management (`agent-treasury`):** Calculates the aggregate Solvency Ratio (Assets / Liability), clears deposits and executes PAMM internal transfers. It has **no cron job yet**, so the solvency verdict only refreshes when it is called (the admin deposit route calls it). Broker margin is synced every 15 minutes by `exness-history-sync` and by `vps-poll`; those updates keep the last solvency verdict instead of overwriting it.
+- **Site Reliability Engineering (`agent-sre`):** Autonomous hourly watchdog (at :15) auditing 7 core diagnostic probes, auto-reconciling desynced trades, garbage-collecting stale orders, and managing emergency global circuit breakers.
 
 #### Execution provider
 
@@ -64,6 +68,7 @@ The `EXECUTION_PROVIDER` function secret decides where `agent-trade` sends live 
 
 ### 5. Validation & Statistical Risk (Pre-Live)
 
+- **Setup research (`backtest-research` workflow):** Downloads MetaApi history and tests fixed-rule setups with costs, a 70/30 split, 4-fold walk-forward and a random baseline. So far nothing has passed the gate: no intraday setup beat random after costs, and the daily Donchian breakout was flat across 21 markets (+0.07R, t 0.8). Results are in [Gap Analysis](docs/Gap%20Analysis.md) and [Backtesting](docs/Backtesting.md).
 - **Backtest harness (`packages/backtest`):** Replays history from `market_data_pti` through a rule with no look-ahead, using the same fill/exit model as `resolve-outcomes` (with conservative same-bar handling and costs). It can also replay the agents' recorded `trade_opportunities`. A rule only goes live once it passes the out-of-sample **go-live gate**. See [Backtesting](docs/Backtesting.md).
 - **VaR, CVaR & Monte Carlo (`packages/risk/var.ts`):** Historical, Gaussian and Cornish-Fisher VaR/CVaR, and a block-bootstrap Monte Carlo that estimates how likely each PAMM preset is to trip its drawdown breakers. See [PAMM Risk Management §11](docs/PAMM%20Risk%20Management.md).
 - **Operating model:** Layers, client-money rule and licensing path in [PAMM Operating Model](docs/PAMM%20Operating%20Model.md).
@@ -79,7 +84,7 @@ RaineInvest operates two distinct revenue models for its PAMM fund:
      is deducted solely on net profits generated by the AI.
    - **Key Features:** High-Water Mark Protection, Zero Management Fees, and
      Fully Automated Execution.
-2. **Autopilot Pro ($80/mo)**
+2. **Autopilot Pro**
    - **Flat Subscription:** Users avoid performance fees completely and keep
      100% of the profits the AI generates.
    - **Key Features:** 0% Performance Fee, Unlimited Deposit Capacity, and Fully
@@ -87,6 +92,9 @@ RaineInvest operates two distinct revenue models for its PAMM fund:
    - **Paystack Integration:** Webhooks automatically map successful checkout
      events to the `user_subscriptions` ledger, instantly applying the 0% fee
      tier to their PAMM account.
+   - **Price not settled yet:** the Paystack webhook upgrades on `PRO_PRICE_USD` (default $19), while
+     `/api/checkout/subscribe` charges a hardcoded $80. Pick one price and use it in both places
+     (and in the GHS Paystack plan) before taking subscriptions.
 
 3. **[TODO] Developer API SaaS ($1,000+/mo B2B)**
    - A public-facing API layer (`/api/v1/signals`) secured by Unkey.
@@ -99,7 +107,7 @@ RaineInvest operates two distinct revenue models for its PAMM fund:
 
 The system is engineered to run completely hands-off, managing its own execution, monitoring, and marketing.
 
-- **Telegram Broadcast (`telegram-broadcast`):** A `pg_net` database trigger pushes new `APPROVED` S-Tier and A-Tier signals directly to the RaineInvest retail Telegram channel instantly via HTML formatting, explicitly ignoring rejected trades.
+- **Telegram Broadcast (`telegram-broadcast`):** A `pg_net` database trigger pushes newly published S-Tier and A-Tier signals to the RaineInvest Telegram channel. It skips rejected trades, shadow signals (`edge_shadow=true`) and rule signals (`source` starting `rule-`). Because of the edge gate, expect few signals until a segment has a proven record.
 - **The Retail Lifecycle Hub (`email-campaigns`):** Using the **Resend API**, an automated engine manages user communication:
   - **Day 0:** Welcome to the Vault onboarding email (triggered instantly on `auth.users` insert).
   - **Day 3:** "Cost of the Delay" showcase email featuring recent winning setups.
@@ -126,7 +134,9 @@ Rainesoft Technology Institute, which owns the `public` schema. Every RaineInves
 - **API:** `invest` must be listed under Dashboard → Settings → API → **Exposed schemas**.
 - **Accounts:** auth users are shared. Signing up on RaineInvest passes `options.data.app = 'raineinvest'`, which creates the `invest.users` row. Existing accounts (for example Institute users) join on their first RaineInvest login via `rpc('ensure_user')`.
 - **Migrations:** `supabase/migrations/` holds only the `invest` schema. The old `public`-schema history is in `supabase/migrations_legacy_public/`. **Never push it to the shared project**: it would replace the Institute's `on_auth_user_created` trigger.
-- **Admins:** promote yourself with `update invest.users set is_admin = true where email = '...';` (some policies also check `invest.user_risk_settings.is_admin`).
+- **Admins:** promote yourself with `update invest.users set is_admin = true where email = '...';` Only admins can read or change `invest.system_settings`.
+
+- **Security (migration 18):** users can't change privileged columns on their own `user_risk_settings` row (`is_admin`, `is_master_account`, high-water mark, daily starting equity, heartbeat, volume and spread limits, Telegram token and chat), and only admins can turn on live or automatic trading. Anonymous visitors can't write to any `invest` table. Money RPCs run as `service_role` only.
 
 ---
 
