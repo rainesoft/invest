@@ -51,13 +51,14 @@ $$\text{Bullish Target} = C + \text{Ratio} \times (B - A)$$
 $$\text{Bearish Target} = C - \text{Ratio} \times (A - B)$$
 Ratios evaluated: $61.8\%$, $100.0\%$ (Measured Move / Wave C equality), $127.2\%$, $161.8\%$ (Extended Wave 3), $200.0\%$, and $261.8\%$.
 
-### 6. Risk/Reward Standard ($\ge 1:1.50$ on Target 2)
-- The desk check requires at least **1:1.50 R:R against Target 2 (TP2)**.
-- **Adaptive limit entry:** if the market price gives R:R < 1.50, the agents may instead issue a pullback limit order at a structural level that gives at least 1:1.55.
-- **Known gap:** when the structural target is too close, agent-day extends TP2 to 1.55 × risk (`calculateInstitutionalTradingCentralLevels`), so the check passes by construction. Live scoring shows whether these extended targets are reached. See [Gap Analysis](Gap%20Analysis.md) (S1).
+### 6. Risk/Reward Standard (net $\ge 1:1.50$ on Target 2)
+- agent-day requires at least **1:1.50 R:R to Target 2 after spread and slippage** (`netRewardRisk` in `packages/strategy/signal-discipline.ts`), checked after every entry adjustment.
+- **Structural target only:** Target 2 is the AI's structural level and is never pushed out to pass the check. Before December 2026 it was extended to 1.55 × risk.
+- **Adaptive limit entry:** if the market price gives too little R:R, a pullback limit at the structural level is used when it is within one ATR of the price; otherwise the setup is rejected.
 
 ### 7. Bar-Close Invalidation & Dual-Layer Stop Protection
-- **Bar-Close Stop Loss:** Invalidation is governed at the confirmed CLOSE of a candle (30m for `agent-day`, 1D for `agent-swing`). Intra-bar wicks are permitted to sweep liquidity without prematurely invalidating the thesis.
+- **Hard stop (signals and scoring):** a published signal's stop is a hard stop at the planned level, and `resolve-outcomes` scores it that way.
+- **Bar-close management (agent-trade, legacy):** agent-trade still closes on a confirmed bar close beyond the pivot. It must be aligned with the hard stop before live trading is turned on.
 - **Catastrophic Emergency Stop:** A hard MT5 broker-side stop ($2.0\times$ ATR behind the Pivot) safeguards the account against black swan gap events.
 - **Cost of bar-close stops:** a loss exits at the bar's close, not at the stop. Scoring the 18 Dec 2026 signals put stopped-out losses at −1.2R to −2.1R after costs, against −1R for a hard stop. See [Gap Analysis](Gap%20Analysis.md).
 
@@ -102,7 +103,13 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
 - **Coverage Universe:** Focused exclusively on the **Pareto 80/20 High-Conviction Universe**: Crypto (`BTCUSD`, `ETHUSD`), Precious Metals (`XAUUSD`, `XAGUSD`), Energy Commodities (`USOIL`, `UKOIL`), and Prime Equity Index (`US30`). Low-alpha, high-spread-friction Forex pairs (`EURUSD`, `GBPUSD`, `AUDUSD`, etc.) are permanently bypassed to eliminate churn and negative carry.
 - **Role:** Evaluates fast intraday opportunities based on Session VWAP bands, POC/VAH/VAL, RSI/MACD divergences, chart patterns, and HTF Pivot Regimes.
 - **Actions:** 
-  - Enforces the 1:1.50 R:R desk check on Target 2.
+  - **Signal discipline** (`packages/strategy/signal-discipline.ts`):
+    - indicators come from closed bars;
+    - the daily trend and an active 30m trend must agree with the side;
+    - one live idea per symbol and side, with a 24-hour cooldown after a loss;
+    - the structural target is never moved;
+    - the order type follows the side of the market;
+    - net R:R after costs must be at least 1.5.
   - Applies the **edge gate** before publishing. If the signal's segment (source, symbol, timeframe, side) has at least 30 scored trades with reliably negative expectancy (t ≤ −1), the signal is held in shadow (`edge_shadow`) instead of being published.
   - Enforces 20-bar (10h) Anticipation Horizon TTL.
   - Governs stop losses on confirmed 30m bar closes.
@@ -169,7 +176,7 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
 - **Role:** Scores every published or shadowed signal once with the backtest harness (`packages/backtest/live-scoring.ts`).
   - **Fill model:** limits fill on touch, and only after the signal was created.
   - **Same-bar rule:** a bar that touches both the stop and the target counts as a loss.
-  - **Exits:** bar-close stops with a 2× risk catastrophic stop; mark-to-market at the 20-bar TTL.
+  - **Exits:** hard stops at the planned level (a gap exits at the open); mark-to-market at the 20-bar TTL.
   - **Costs:** per-symbol spread and slippage, charged in R.
   - **Stored per signal:** `gross_r`, `cost_r` and the net `r_multiple`.
   - **Unfilled orders:** EXPIRED with no R.

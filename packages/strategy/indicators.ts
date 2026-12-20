@@ -2018,7 +2018,13 @@ export function calculateInstitutionalTradingCentralLevels(
   minRr = 1.50,
   atr?: number,
   isHighMomentum = false,
-  symbol?: string
+  symbol?: string,
+  /**
+   * When false (agent-day), the structural Target 2 is never moved. A pullback limit that would
+   * be out of reach stays at the market price, so the R:R check rejects the plan instead of the
+   * target being pushed out to manufacture 1.55R (see packages/strategy/signal-discipline.ts).
+   */
+  expandTarget = true,
 ): TradingCentralLevels {
   const isLong = direction === "LONG";
   const riskDist = Math.abs(currentPrice - pivotSl);
@@ -2048,7 +2054,14 @@ export function calculateInstitutionalTradingCentralLevels(
     // Adaptive Momentum & Fill Optimization:
     // If the calculated pullback limit is too distant (> maxOffset), do NOT pull entry unreachable distances away.
     // Instead, clamp entry tight to market price (<= maxOffset) and adaptively expand TP2 to satisfy >= 1.55 R:R!
-    if (offsetFromCurrent > maxOffset || isHighMomentum) {
+    if (!expandTarget) {
+      // Honest mode: use the structural pullback only if it is within one ATR of the price.
+      const reach = atr && atr > 0 ? atr : currentPrice * 0.005;
+      if (offsetFromCurrent <= reach) {
+        suggestedEntry = calculatedLimit;
+        orderType = isLong ? "BUY LIMIT" : "SELL LIMIT";
+      }
+    } else if (offsetFromCurrent > maxOffset || isHighMomentum) {
       const actualOffset = isHighMomentum ? Math.min(offsetFromCurrent, maxOffset) : maxOffset;
       suggestedEntry = isLong
         ? Number((currentPrice - actualOffset).toFixed(5))
@@ -2075,7 +2088,7 @@ export function calculateInstitutionalTradingCentralLevels(
 
   // High-point-value commodity risk compression (e.g. Silver XAGUSD 5,000 oz contract):
   // 0.01 lot = $50/pt. Max allowable stop distance for 3% risk on $1,100 capital is $0.66.
-  if (symbol && (symbol.includes("XAG") || symbol.includes("SILVER"))) {
+  if (expandTarget && symbol && (symbol.includes("XAG") || symbol.includes("SILVER"))) {
     const maxSilverStopDist = 0.66;
     const currentDist = Math.abs(suggestedEntry - pivotSl);
     if (currentDist > maxSilverStopDist) {
