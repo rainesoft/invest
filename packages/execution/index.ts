@@ -44,7 +44,11 @@ async function metaApiFetch(path: string, opts: RequestInit, token: string, acco
     ? `${base}${path}` 
     : `${base}/users/current/accounts/${accountId}${path}`;
     
-  const res = await fetch(fullPath, { ...opts, headers });
+  // Reads get a timeout. Order requests (POST /trade) are left without one so a slow
+  // broker answer is never turned into an error that could lead to a resend.
+  const isRead = !opts.method || opts.method.toUpperCase() === 'GET';
+  const signal = opts.signal ?? (isRead ? AbortSignal.timeout(20_000) : undefined);
+  const res = await fetch(fullPath, { ...opts, headers, signal });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`MetaAPI error ${res.status}: ${text}`);
@@ -60,7 +64,7 @@ async function metaApiMarketDataFetch(path: string, token: string, accountId: st
   const region = getEnv('METAAPI_REGION') || 'new-york';
   const base = `https://mt-market-data-client-api-v1.${region}.agiliumtrade.ai`;
   const fullPath = `${base}/users/current/accounts/${accountId}${path}`;
-  const res = await fetch(fullPath, { headers: { 'auth-token': token } });
+  const res = await fetch(fullPath, { signal: AbortSignal.timeout(20_000), headers: { 'auth-token': token } });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`MetaAPI Market Data error ${res.status}: ${text}`);
@@ -75,7 +79,10 @@ async function alpacaFetch(path: string, opts: RequestInit, key: string, secret:
     'APCA-API-SECRET-KEY': secret,
     ...(opts.headers || {}),
   } as Record<string, string>;
-  const res = await fetch(`${base}${path}`, { ...opts, headers });
+  // Reads only, as in metaApiFetch: order requests keep no timeout.
+  const isRead = !opts.method || opts.method.toUpperCase() === 'GET';
+  const signal = opts.signal ?? (isRead ? AbortSignal.timeout(20_000) : undefined);
+  const res = await fetch(`${base}${path}`, { ...opts, headers, signal });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`Alpaca error ${res.status}: ${text}`);

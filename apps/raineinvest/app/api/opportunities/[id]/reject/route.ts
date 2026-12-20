@@ -2,6 +2,10 @@ import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@lib/require-admin';
 import { insertAuditLog } from '@core/audit';
+import { z } from 'zod';
+import { invalidId, parseJsonBody } from '@lib/validation';
+
+const Body = z.object({ reason: z.string().max(1000).nullish() });
 
 export async function POST(req: NextRequest, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
@@ -12,8 +16,11 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
   const client = createClient(supabaseUrl, supabaseKey, { db: { schema: 'invest' } });
-  const body = await req.json().catch(() => ({}));
-  const reason: string | undefined = body.reason;
+  const badId = invalidId(params.id, { ok: true });
+  if (badId) return badId;
+  const parsed = await parseJsonBody(req, Body, { ok: true, emptyAs: {} });
+  if (parsed.response) return parsed.response;
+  const reason = parsed.data.reason ?? undefined;
 
   const { error } = await client
     .from('trade_opportunities')

@@ -2,6 +2,23 @@ import { NextResponse } from 'next/server';
 import { supabaseServer } from '@lib/supabase-server';
 import { lazyServiceClient } from '@lib/supabase-admin';
 import { isAdminSession } from '@lib/require-admin';
+import { z } from 'zod';
+import { badRequest, issueMessage } from '@lib/validation';
+
+// Brokers the execution code knows (packages/execution) and the signal tiers
+// the agents assign. Anything else is refused rather than stored.
+const BROKERS = ['ALPACA', 'METAAPI', 'MT5_VPS'] as const;
+const TIERS = ['S-Tier', 'A-Tier', 'B-Tier', 'C-Tier'] as const;
+
+// Only the fields with a fixed set of values or a type are checked here; the
+// numeric limits are clamped below and other keys are ignored, as before.
+const Body = z.object({
+  action: z.enum(['generate_telegram_link_token', 'disconnect_telegram']).optional(),
+  active_broker: z.enum(BROKERS).nullish(),
+  alpaca_key: z.string().max(256).nullish(),
+  alpaca_secret: z.string().max(256).nullish(),
+  auto_trade_tiers: z.array(z.enum(TIERS)).max(TIERS.length).nullish(),
+}).passthrough();
 
 // telegram_chat_id and high_water_mark_equity are not writable with a user
 // session (migration 12), so the two writes that touch them use the service role.
@@ -43,8 +60,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json();
-    
+    const raw = await request.json().catch(() => undefined);
+    if (raw === undefined) return badRequest('Request body must be JSON');
+    const parsed = Body.safeParse(raw);
+    if (!parsed.success) return badRequest(issueMessage(parsed.error));
+    const body: Record<string, any> = parsed.data;
+
     if (body.action === 'generate_telegram_link_token') {
       const token = crypto.randomUUID();
       const { error } = await supabase
@@ -101,7 +122,7 @@ export async function POST(request: Request) {
     if ('is_live_execution_enabled' in body) updates.is_live_execution_enabled = Boolean(body.is_live_execution_enabled);
     if ('auto_trade_enabled' in body) updates.auto_trade_enabled = Boolean(body.auto_trade_enabled);
     if ('sync_trailing_stops' in body) updates.sync_trailing_stops = Boolean(body.sync_trailing_stops);
-    if ('auto_trade_tiers' in body) updates.auto_trade_tiers = Array.isArray(body.auto_trade_tiers) ? body.auto_trade_tiers : [];
+    if ('auto_trade_tiers' in body) updates.auto_trade_tiers = Array.isArray(body.auto_trade_tiers) ? Array.from(new Set(body.auto_trade_tiers)) : [];
     if ('use_partial_profit_taking' in body) updates.use_partial_profit_taking = Boolean(body.use_partial_profit_taking);
 
     const { data, error } = await supabase

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@lib/require-admin';
+import { invalidId } from '@lib/validation';
 
 export const maxDuration = 60;
 
@@ -12,6 +13,8 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
     // 1. Only admins can place trades; the trade runs for the signed-in admin
     const { user, response: denied } = await requireAdmin(req);
     if (denied) return denied;
+    const badId = invalidId(params.id, { ok: true });
+    if (badId) return badId;
 
     // 2. Delegate execution to the Exness Executor Edge Function
     // This allows us to reuse all the complex MetaApi routing, tier validation, 

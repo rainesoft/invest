@@ -15,6 +15,7 @@ import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejectio
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 const MIN_DISTANCES: Record<string, number> = {
   XAGUSD: 0.30, XAUUSD: 2.00, UKOIL: 0.30, USOIL: 0.30, BTCUSD: 150, ETHUSD: 15.0,
@@ -634,9 +635,9 @@ serve(async (req) => {
   const webhookSecretEnv = Deno.env.get("WEBHOOK_SECRET");
 
   const isAuthorized =
-    authHeader === `Bearer ${key}` ||
-    (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv) ||
-    (webhookSecretHeader && webhookSecretEnv && webhookSecretHeader === webhookSecretEnv);
+    (await safeEqual(authHeader, `Bearer ${key}`)) ||
+    Boolean(cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv)) ||
+    Boolean(webhookSecretHeader && webhookSecretEnv && await safeEqual(webhookSecretHeader, webhookSecretEnv));
 
   if (!isAuthorized) {
     return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), {
@@ -764,6 +765,7 @@ serve(async (req) => {
           const chatId = Deno.env.get("TELEGRAM_CHAT_ID");
           if (botToken && chatId) {
             await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+              signal: AbortSignal.timeout(10_000),
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ chat_id: chatId, text: `🚨 *CRITICAL DATA FAILURE*\n\nMetaAPI broker feed failed to authenticate or connect.\n\nSignal generation for Forex/Crypto has been aborted to prevent execution misalignment. Please check your broker token.` })
