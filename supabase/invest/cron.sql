@@ -246,6 +246,19 @@ SELECT cron.schedule('invest-resolve-outcomes', '*/10 * * * *', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
+-- Shadow test of the daily Donchian breakout (rule-signals): just after the daily bar closes.
+-- Stores signals with edge_shadow = true; nothing is published or traded.
+SELECT cron.schedule('invest-rule-signals', '20 0 * * *', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/rule-signals',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{}'::jsonb,
+      timeout_milliseconds := 120000
+    );
+$cron$);
 SELECT cron.schedule('invest-weekend-defense', '30 20 * * 5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-trade',

@@ -365,6 +365,9 @@ verify_jwt = false
 [functions.resolve-outcomes]
 verify_jwt = false
 
+[functions.rule-signals]
+verify_jwt = false
+
 [functions.exness-history-sync]
 verify_jwt = false
 
