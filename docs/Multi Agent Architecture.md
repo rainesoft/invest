@@ -110,7 +110,7 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
     - the structural target is never moved;
     - the order type follows the side of the market;
     - net R:R after costs must be at least 1.5.
-  - Applies the **edge gate** before publishing. By default (`SIGNAL_PUBLISH_MODE=evidence`) a signal is published only when its segment (source, symbol, timeframe, side) is PROVEN: at least 30 scored trades with t ≥ 2. Every other signal is held in shadow (`edge_shadow`): stored and scored, not broadcast or executed. With `SIGNAL_PUBLISH_MODE=probation`, segments with fewer than 30 trades publish with an `[UNPROVEN]` label, and only reliably negative ones (t ≤ −1) are shadowed.
+  - Applies the **edge gate** before publishing. By default (`SIGNAL_PUBLISH_MODE=evidence`) a signal is published only when its segment (source, symbol, timeframe, side) passes the go-live gate: at least 100 scored trades, expectancy ≥ 0.10R and t ≥ 2. (The daily trend rule in `rule-signals` has its own policy; see `publishDecision` and Gap Analysis next step 12.) `SIGNAL_PUBLISH_MODE=off` shadows everything. Every other signal is held in shadow (`edge_shadow`): stored and scored, not broadcast or executed. With `SIGNAL_PUBLISH_MODE=probation`, segments with fewer than 30 trades publish with an `[UNPROVEN]` label, and only reliably negative ones (t ≤ −1) are shadowed.
   - Enforces 20-bar (10h) Anticipation Horizon TTL.
   - Governs stop losses on confirmed 30m bar closes.
   - **Runner Handoff:** If an `agent-day` scalp reaches +2.0R, it autonomously moves Stop Loss to Breakeven and transfers ownership to `agent-swing`.

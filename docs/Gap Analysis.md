@@ -188,7 +188,8 @@ The data also shows which of the P1 fixes above matter most.
      agents' setups, the default is `SIGNAL_PUBLISH_MODE=evidence`. Only PROVEN segments (30+ scored
      trades, t ≥ 2) publish; every other signal is shadow-only. Setting `SIGNAL_PUBLISH_MODE=probation`
      restores the rule above, and adds `[UNPROVEN]` to every published signal that isn't proven. Shadow
-     rows are also excluded from the landing page and the vault track record.
+     rows are also excluded from the landing page and the vault track record. Agent segments now need
+     the full go-live gate to publish, and the daily trend rule has its own policy (next step 12).
 4. **Honest weekly post-mortem.** It reports filled trades, unfilled orders, expectancy per trade, t-stat
    and total costs.
 5. **agent-news fast path fixed.** Its insert used the column `source_agent`, which does not exist, so every
@@ -345,8 +346,6 @@ These need live trading, more data or a decision first:
   how the track record is scored.
 - Calibrating confidence once about 100 signals are scored.
 - Score `shadow_ledger` with `live-scoring.ts`, or retire it.
-- Shift published signals towards the daily trend-following system from Step 2, and keep intraday
-  signals in shadow until a segment passes the go-live gate.
 
 ## Recommended next steps, in order
 
@@ -373,6 +372,23 @@ These need live trading, more data or a decision first:
     symbol: hard stops, SYMBOL_COSTS, 70/30 in-/out-of-sample split, 4-fold walk-forward and a seeded
     random-entry baseline. Keep only setups that pass the go-live gate; Claude then filters and ranks those
     (Step 3).
+
+12. **Publish the daily trend rule first (done, 20 Dec 2026).** `publishDecision` in
+    `packages/strategy/edge-gate.ts` now picks a policy per segment:
+    - LLM agents (agent-day 30m, the agent-news fast path, agent-swing): shadow until the segment's
+      own live record passes the full go-live gate (100+ trades, ≥ 0.10R, t ≥ 2). The 30-trade
+      PROVEN shortcut no longer publishes. The managed analyst only writes `analyst_proposals` and
+      never publishes.
+    - `rule-signals` (daily Donchian, `rule-donchian`, 1d): publishes on the backtest-qualified list
+      `RULE_TREND_SYMBOLS`, which is **XAUUSD only**. It is the one market reported above with
+      expectancy ≥ 0.10R and t ≥ 2 (+1.33R, t 2.9), though under 100 trades on its own. XAGUSD,
+      BTCUSD and ETHUSD were only "positive", so they stay in shadow until their own live record
+      passes the go-live gate. A side switches back to shadow once it has 20+ live trades with
+      negative expectancy.
+    - A rule signal that would publish stays in shadow while another published idea is live on the
+      same symbol, or on a correlated symbol in the same direction (`concentrationBlock`).
+    - Published rule signals are `APPROVED` with an `[A-Tier] [RULE]` label, so Telegram sends them.
+      `SIGNAL_PUBLISH_MODE=off` shadows everything.
 
 Go live only once a segment passes the out-of-sample gate in `docs/Backtesting.md`: at least 100 trades,
 expectancy of at least 0.10R and t ≥ 2. Past results do not guarantee future returns.
