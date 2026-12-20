@@ -226,6 +226,31 @@ export function liquiditySweep(ctx: StrategyContext): Signal | null {
   return null;
 }
 
+/**
+ * DONCHIAN_BREAKOUT: classic trend following for 4h and daily bars. The close breaks the prior
+ * 55-bar high (low); stop 2 ATR(20) away, target 3R, and the trade is closed at the next open
+ * after `ttlBars` (60) if neither is hit. Parameters are the textbook ones, fixed on 20 Dec 2026 before the
+ * first run; do not tune them on the out-of-sample results.
+ */
+export function donchianBreakout(ctx: StrategyContext, channel = 55, stopAtr = 2, rewardRisk = 3, ttlBars = 60): Signal | null {
+  const { bars, symbol } = ctx;
+  if (bars.length < channel + 25) return null;
+  const n = bars.length - 1;
+  const b = bars[n];
+  const atrV = lastAtr(bars, 20);
+  if (!(atrV > 0)) return null;
+  const hi = maxHigh(bars, n - channel, n - 1);
+  const lo = minLow(bars, n - channel, n - 1);
+  const prev = bars[n - 1];
+  // Only the first close beyond the channel, not every bar of an extended move.
+  const prevHi = maxHigh(bars, n - 1 - channel, n - 2);
+  const prevLo = minLow(bars, n - 1 - channel, n - 2);
+  let s: Signal | null = null;
+  if (b.c > hi && !(prev.c > prevHi)) s = bracket(symbol, "LONG", b.c, b.c - stopAtr * atrV, b.c + rewardRisk * stopAtr * atrV, "DONCHIAN_BREAKOUT");
+  else if (b.c < lo && !(prev.c < prevLo)) s = bracket(symbol, "SHORT", b.c, b.c + stopAtr * atrV, b.c - rewardRisk * stopAtr * atrV, "DONCHIAN_BREAKOUT");
+  return s ? { ...s, ttlBars } : null;
+}
+
 /** Only take signals in the direction of the 50/200 EMA trend (a variant tested alongside each setup). */
 export function withTrend(rule: Strategy): Strategy {
   return (ctx) => {
@@ -246,4 +271,6 @@ export const SETUPS: Record<string, Strategy> = {
   "range-fade": rangeFade,
   "liquidity-sweep": liquiditySweep,
   "liquidity-sweep+trend": withTrend(liquiditySweep),
+  "donchian-breakout": (ctx) => donchianBreakout(ctx),
+  "donchian-breakout+trend": withTrend((ctx) => donchianBreakout(ctx)),
 };
