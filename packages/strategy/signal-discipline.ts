@@ -215,6 +215,8 @@ export interface LiveSignal {
   status: string | null;
   scored_at: string | null;
   created_at: string;
+  /** True for shadow rows (stored and scored, never shown to subscribers). */
+  edge_shadow?: boolean | null;
 }
 
 /**
@@ -239,7 +241,7 @@ export async function fetchLiveSignals(supabase: any, symbols: string[]): Promis
   const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
   const { data, error } = await supabase
     .from("trade_opportunities")
-    .select("symbol, side, source, status, scored_at, created_at")
+    .select("symbol, side, source, status, scored_at, created_at, edge_shadow")
     .in("symbol", symbols)
     .in("status", [...LIVE_STATUSES])
     .is("scored_at", null)

@@ -295,7 +295,8 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 
 - `SIGNAL_PUBLISH_MODE` (function secret, default `evidence`) decides what goes public. Agent signals from a segment (source + symbol + timeframe + side) without a proven scored record are stored with `edge_shadow = true` and `PENDING_APPROVAL`, then scored like any other signal. The audit log records `SIGNAL_SHADOWED_BY_EDGE_GATE`.
 - The `invest_stamp_published` trigger sets `published_at` only when a row becomes `APPROVED`. The track record and landing page count published rows only.
-- `rule-signals` (shadow Donchian, `source` starting with `rule-`) is always shadow.
+- "Proven" for an agent segment means the full go-live gate: 100+ scored trades, expectancy >= 0.10R, t >= 2. `SIGNAL_PUBLISH_MODE=off` shadows everything.
+- `rule-signals` (daily Donchian, `source = 'rule-donchian'`) publishes as `APPROVED` with `[A-Tier] [RULE]` on `RULE_TREND_SYMBOLS` (XAUUSD) until 20+ live trades show negative expectancy, and only when no other published idea is live on the symbol or its correlated group and side. Other symbols stay shadow until their own record passes the go-live gate. Audit actions: `RULE_SIGNAL_PUBLISHED`, `RULE_SIGNAL_SHADOWED`.
 - Manual runs skip this gate entirely (see the warning at the top), so they never test it. To check the gate, read a scheduled run's results.
 - A tier label is not evidence. A signal earns trust from the scored record (`packages/core/track-record.ts`, 30 scored before any numbers are shown), not from its confidence score.
 

@@ -248,8 +248,9 @@ serve(async (req) => {
       if (record.status === "REJECTED") {
         return new Response("Ignored REJECTED signal", { status: 200 });
       }
-      // Shadow rows (edge gate, rule-signals research) are scored but never published.
-      if (record.edge_shadow === true || (record.source && String(record.source).startsWith("rule-"))) {
+      // Shadow rows (edge gate, rule-signals in shadow) are scored but never published. Rule signals
+      // that the edge gate publishes (rule-signals, edge_shadow false) go out like agent signals.
+      if (record.edge_shadow === true) {
         return new Response("Ignored shadow signal", { status: 200 });
       }
 
@@ -276,6 +277,7 @@ serve(async (req) => {
         .eq("symbol", record.symbol)
         .eq("side", record.side)
         .neq("id", record.id)
+        .eq("edge_shadow", false) // an unpublished shadow row must not swallow a published signal
         .gte("created_at", fifteenMinsAgo)
         .limit(1);
 
