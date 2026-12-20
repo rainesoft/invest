@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 async function hashBar(b: any) {
   const str = `${b.t}|${b.o}|${b.h}|${b.l}|${b.c}|${b.v}`;
@@ -15,7 +16,7 @@ async function hashBar(b: any) {
 serve(async (req) => {
   try {
     if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
-    if (req.headers.get("x-vps-secret") !== Deno.env.get("VPS_SECRET_KEY")) {
+    if (!(await safeEqual(req.headers.get("x-vps-secret"), Deno.env.get("VPS_SECRET_KEY")))) {
       return new Response("Unauthorized", { status: 401 });
     }
 

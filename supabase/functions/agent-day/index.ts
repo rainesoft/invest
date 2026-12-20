@@ -27,6 +27,7 @@ import { revalidateOpportunity } from "../../../packages/strategy/revalidation.t
 import { sizeWithRiskCaps } from "../../../packages/risk/index.ts";
 import { llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 async function hashBar(b: Bar) {
   const str = `${b.t}|${b.o}|${b.h}|${b.l}|${b.c}|${b.v}`;
@@ -327,8 +328,8 @@ serve(async (req) => {
   const cronSecretEnv = Deno.env.get("CRON_SECRET");
   
   const isAuthorized = 
-    authHeader === `Bearer ${key}` || 
-    (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv);
+    (await safeEqual(authHeader, `Bearer ${key}`)) ||
+    Boolean(cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv));
 
   if (!isAuthorized) {
     return new Response(
@@ -510,6 +511,7 @@ serve(async (req) => {
           const chatId = Deno.env.get("TELEGRAM_CHAT_ID");
           if (botToken && chatId) {
             await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+              signal: AbortSignal.timeout(10_000),
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ chat_id: chatId, text: `🚨 *CRITICAL DATA FAILURE*\n\nMetaAPI broker feed failed to authenticate or connect.\n\nSignal generation for Forex/Crypto has been aborted to prevent execution misalignment. Please check your broker token.` })

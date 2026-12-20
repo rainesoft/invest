@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -21,6 +22,7 @@ async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HT
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
     await fetch(url, {
+      signal: AbortSignal.timeout(10_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -44,8 +46,8 @@ serve(async (req) => {
     const authHeader = req.headers.get("Authorization");
     const cronSecretHeader = req.headers.get("x-cron-secret");
     const isAuthorized =
-      authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` ||
-      (cronSecretHeader && CRON_SECRET && cronSecretHeader === CRON_SECRET);
+      (await safeEqual(authHeader, `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`)) ||
+      Boolean(cronSecretHeader && CRON_SECRET && await safeEqual(cronSecretHeader, CRON_SECRET));
 
     if (!isAuthorized) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
@@ -218,7 +220,7 @@ serve(async (req) => {
             if (!sig.take_profit || !sig.stop_loss) continue;
             const startTime = new Date(sig.created_at).toISOString();
             const url = `${META_BASE_URL}/users/current/accounts/${META_ACCOUNT}/historical-market-data/symbols/${sig.symbol}/candles/1h?startTime=${startTime}&limit=100`;
-            const res = await fetch(url, { headers: { "auth-token": META_TOKEN } });
+            const res = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: { "auth-token": META_TOKEN } });
             if (!res.ok) continue;
             const candles = await res.json();
 

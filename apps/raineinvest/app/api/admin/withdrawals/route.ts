@@ -12,7 +12,7 @@ export async function GET(req: Request) {
   const supabase = createClient(
     process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { db: { schema: 'invest' }, global: { fetch: (url, options) => fetch(url, { ...options, cache: 'no-store' }) } }
+    { db: { schema: 'invest' }, global: { fetch: (url, options) => fetch(url, { ...options, cache: 'no-store', signal: options?.signal ?? AbortSignal.timeout(10_000) }) } }
   );
 
   const { data: requests, error } = await supabase

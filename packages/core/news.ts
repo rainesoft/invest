@@ -26,6 +26,7 @@ export async function fetchRealtimeNews(symbol: string): Promise<string[] | null
       if (tavilyQuery) {
         console.log(`[News] Using Targeted Fundamental Data Provider (Tavily) for ${symbol}`);
         const res = await fetch("https://api.tavily.com/search", {
+          signal: AbortSignal.timeout(60_000),
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -438,6 +439,7 @@ export async function fetchETFFlowSentiment(
   try {
     const assetName = isBTC ? "Bitcoin" : "Ethereum";
     const res = await fetch("https://api.tavily.com/search", {
+      signal: AbortSignal.timeout(60_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

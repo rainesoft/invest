@@ -1,9 +1,10 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 serve(async (req) => {
   try {
-    if (req.headers.get("x-vps-secret") !== Deno.env.get("VPS_SECRET_KEY")) {
+    if (!(await safeEqual(req.headers.get("x-vps-secret"), Deno.env.get("VPS_SECRET_KEY")))) {
       return new Response("Unauthorized", { status: 401 });
     }
     const url = new URL(req.url);
