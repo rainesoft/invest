@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { PRO_PLAN_NAME, PRO_PRICE_USD } from '@lib/pricing';
 
 interface PricingSliderProps {
   isLoggedIn: boolean;
@@ -21,27 +22,27 @@ export default function PricingSlider({ isLoggedIn }: PricingSliderProps) {
         PRO TIER
       </div>
       
-      <div style={{ fontSize: '20px', fontWeight: 700, color: '#38bdf8', marginBottom: '16px' }}>Autopilot Pro</div>
+      <div style={{ fontSize: '20px', fontWeight: 700, color: '#38bdf8', marginBottom: '16px' }}>{PRO_PLAN_NAME}</div>
       
       <div style={{ fontSize: '48px', fontWeight: 800, color: '#fff', marginBottom: '16px', letterSpacing: '-2px' }}>
-        $80
+        ${PRO_PRICE_USD}
         <span style={{ fontSize: '18px', color: '#9ca3af', fontWeight: 500, letterSpacing: '0' }}>/mo</span>
       </div>
 
-      <p style={{ color: '#9ca3af', fontSize: '15px', marginBottom: '32px' }}>Avoid performance fees completely. Keep 100% of the profits the AI generates for a flat monthly subscription.</p>
+      <p style={{ color: '#9ca3af', fontSize: '15px', marginBottom: '32px' }}>Every published signal with entry, stop and target, plus the live track record. You place the trades yourself; managed accounts stay on the Performance Plan.</p>
 
       <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 40px 0', display: 'flex', flexDirection: 'column', gap: '16px', color: '#e5e7eb', flex: 1 }}>
         <li style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
-          0% Performance Fee
+          Published signals on Telegram
         </li>
         <li style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
-          Unlimited Deposit Capacity
+          Entry, stop and target on every signal
         </li>
         <li style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
-          Fully Automated Execution
+          Cost-adjusted live track record
         </li>
       </ul>
 

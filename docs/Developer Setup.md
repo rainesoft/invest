@@ -74,7 +74,7 @@ SUPABASE_SERVICE_ROLE_KEY="your-service-role-key"
 
 PAYSTACK_SECRET_KEY="sk_live_..."
 NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY="pk_live_..."
-NEXT_PUBLIC_PAYSTACK_ALPHA_PLAN_CODE="PLN_..."
+NEXT_PUBLIC_PRO_PRICE_USD="19"   # must match PRO_PRICE_USD on the functions
 ```
 
 *(Note: The `SUPABASE_SERVICE_ROLE_KEY` is specifically required by the `LandingPage` server component to fetch the live showcase signal while bypassing Row Level Security).*
