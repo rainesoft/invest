@@ -1,0 +1,64 @@
+name: backtest-research
+
+# Step 2 of the plan in docs/Gap Analysis.md: download long MetaApi history and backtest the
+# fixed-rule setups against the go-live gate. Manual only. Research does not touch the database
+# unless `upsert_bars` is ticked, which inserts missing bars into invest.market_data_pti
+# (existing rows are never changed).
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "Comma-separated symbols"
+        default: "XAUUSD,XAGUSD,US30,UKOIL,USOIL,BTCUSD,ETHUSD"
+      timeframes:
+        description: "Comma-separated timeframes"
+        default: "30m,1h"
+      years:
+        description: "Years of history"
+        default: "2"
+      upsert_bars:
+        description: "Also insert missing bars into invest.market_data_pti (writes to the live DB)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download history from MetaApi
+        env:
+          META_API_TOKEN: ${{ secrets.META_API_TOKEN }}
+          META_API_ACCOUNT_ID: ${{ secrets.META_API_ACCOUNT_ID }}
+          METAAPI_REGION: ${{ vars.METAAPI_REGION || secrets.METAAPI_REGION || 'london' }}
+          SUPABASE_ACCESS_TOKEN: ${{ inputs.upsert_bars && secrets.SUPABASE_ACCESS_TOKEN || '' }}
+          SUPABASE_PROJECT_REF: gllwpzoiiqajxqznwago
+          SYMBOLS: ${{ inputs.symbols }}
+          TIMEFRAMES: ${{ inputs.timeframes }}
+          YEARS: ${{ inputs.years }}
+          UPSERT: ${{ inputs.upsert_bars }}
+        run: |
+          extra=""
+          if [ "$UPSERT" = "true" ]; then extra="--upsert"; fi
+          node --experimental-strip-types scripts/research/fetch-history.ts \
+            --symbols "$SYMBOLS" --timeframes "$TIMEFRAMES" --years "$YEARS" --out data/history $extra
+          cat data/history/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Backtest setups
+        run: |
+          node --experimental-strip-types scripts/research/run-setups.ts --data data/history --out out/research
+          cat out/research/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backtest-research
+          path: |
+            out/research
+            data/history
+          retention-days: 30
