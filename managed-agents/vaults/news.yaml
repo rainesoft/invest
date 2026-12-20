@@ -1,0 +1,5 @@
+# Holds the static bearer token for the news-mcp server (NEWS_MCP_TOKEN). The
+# credential is added by the managed-agents workflow (set_mcp_token), never from a file.
+type: vault
+display_name: raine-news
+metadata: {project: raineinvest}

@@ -344,6 +344,10 @@ verify_jwt = false
 [functions.analyst-mcp]
 verify_jwt = false
 
+# Called by Anthropic (the raine-news managed agent) with its own bearer token, not a Supabase JWT.
+[functions.news-mcp]
+verify_jwt = false
+
 [functions.agent-day]
 verify_jwt = false
 

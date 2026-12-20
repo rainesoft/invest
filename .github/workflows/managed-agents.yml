@@ -5,9 +5,11 @@ name: managed-agents
 # - Pull requests that touch managed-agents/ get a dry-run plan (nothing changes).
 # - Applying is manual (workflow_dispatch) and needs the ANTHROPIC_API_KEY secret.
 #   Running the workflow with apply=true is the approval.
-# - set_mcp_token stores the analyst-mcp bearer token in the vault. The value is
-#   derived the same way deploy-functions derives the Supabase secret, so the two
-#   always match. It is masked and never printed.
+# - set_mcp_token stores the MCP bearer tokens in the vaults: analyst-mcp for
+#   raine-analyst, news-mcp for raine-news (each only once its vault is in
+#   claude-lock.json). Each value is derived the same way deploy-functions derives
+#   the Supabase secret, so the two always match. Masked and never printed.
+# - A deployment file is planned and applied only once its vault_ids hold a vlt_ ID.
 # - status prints the deployments' state, recent runs and session errors (read-only).
 # - Changes to claude-lock.json come back as a pull request; nothing is pushed to main.
 
@@ -27,7 +29,7 @@ on:
         type: boolean
         default: false
       set_mcp_token:
-        description: "Store the analyst-mcp bearer token in the vault"
+        description: "Store the analyst-mcp and news-mcp bearer tokens in their vaults"
         type: boolean
         default: false
       status:
@@ -52,8 +54,13 @@ jobs:
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       MCP_URL: https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/analyst-mcp
-      CORE_FILES: agents/raine-analyst.md environments/analyst.yaml vaults/analyst.yaml
-      DEPLOYMENT_FILES: deployments/analyst-intraday.yaml deployments/analyst-swing.yaml
+      NEWS_MCP_URL: https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/news-mcp
+      CORE_FILES: >-
+        agents/raine-analyst.md environments/analyst.yaml vaults/analyst.yaml
+        agents/raine-news.md environments/news.yaml vaults/news.yaml
+      DEPLOYMENT_FILES: >-
+        deployments/analyst-intraday.yaml deployments/analyst-swing.yaml
+        deployments/news-hourly.yaml
     defaults:
       run:
         working-directory: managed-agents
@@ -80,9 +87,9 @@ jobs:
       - name: Plan
         if: env.SKIP != '1'
         run: |
-          files="$CORE_FILES"
-          if grep -q 'vlt_' $DEPLOYMENT_FILES; then files="$files $DEPLOYMENT_FILES"; fi
-          ant apply --dry-run -v $files
+          # Deployment files whose vault_ids are not filled in yet are left out.
+          ready=$(grep -lE '^vault_ids:.*vlt_' $DEPLOYMENT_FILES || true)
+          ant apply --dry-run -v $CORE_FILES $ready
 
       - name: Apply agent, environment and vault
         if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.apply
@@ -91,26 +98,44 @@ jobs:
       - name: Apply deployments
         if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.apply_deployments
         run: |
-          if ! grep -q 'vlt_' $DEPLOYMENT_FILES; then
+          ready=$(grep -lE '^vault_ids:.*vlt_' $DEPLOYMENT_FILES || true)
+          if [ -z "$ready" ]; then
             echo "::error::Fill in vault_ids in the deployment files first (the vlt_ ID from claude-lock.json)."
             exit 1
           fi
-          ant apply --yes $DEPLOYMENT_FILES
+          for f in $DEPLOYMENT_FILES; do
+            echo "$ready" | grep -qx "$f" || echo "::notice::Skipping $f: vault_ids has no vlt_ ID yet."
+          done
+          ant apply --yes $ready
 
-      - name: Store analyst-mcp token in the vault
+      - name: Store MCP tokens in the vaults
         if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.set_mcp_token
         env:
           ANALYST_MCP_TOKEN: ${{ secrets.ANALYST_MCP_TOKEN }}
+          NEWS_MCP_TOKEN: ${{ secrets.NEWS_MCP_TOKEN }}
           WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
         run: |
-          VAULT_ID=$(jq -r '.resources["./vaults/analyst.yaml"].id // empty' claude-lock.json 2>/dev/null || true)
-          if [ -z "$VAULT_ID" ]; then
+          stored=0
+          # vault file | token script | MCP server URL | credential name
+          while IFS='|' read -r vault script url name; do
+            VAULT_ID=$(jq -r --arg k "./vaults/$vault" '.resources[$k].id // empty' claude-lock.json 2>/dev/null || true)
+            if [ -z "$VAULT_ID" ]; then
+              echo "::notice::vaults/$vault is not in claude-lock.json yet; skipping it."
+              continue
+            fi
+            token=$(bash "../scripts/ci/$script" </dev/null)
+            echo "::add-mask::$token"
+            VAULT_ID="$VAULT_ID" MCP_URL="$url" MCP_TOKEN="$token" CREDENTIAL_NAME="$name" \
+              python3 ../scripts/ci/set-analyst-vault-credential.py </dev/null
+            stored=$((stored + 1))
+          done <<EOF
+          analyst.yaml|analyst-mcp-token.sh|$MCP_URL|analyst-mcp bearer
+          news.yaml|news-mcp-token.sh|$NEWS_MCP_URL|news-mcp bearer
+          EOF
+          if [ "$stored" -eq 0 ]; then
             echo "::error::No vault in claude-lock.json yet. Run with apply=true first and merge the lock-file PR."
             exit 1
           fi
-          token=$(bash ../scripts/ci/analyst-mcp-token.sh)
-          echo "::add-mask::$token"
-          VAULT_ID="$VAULT_ID" ANALYST_MCP_TOKEN="$token" python3 ../scripts/ci/set-analyst-vault-credential.py
 
       - name: Deployment status
         if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.status

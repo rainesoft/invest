@@ -15,6 +15,7 @@ on:
       - "scripts/ci/sync-function-secrets.sh"
       - "scripts/ci/sync-vault-secrets.sh"
       - "scripts/ci/analyst-mcp-token.sh"
+      - "scripts/ci/news-mcp-token.sh"
       - ".github/workflows/deploy-functions.yml"
   workflow_dispatch:
     inputs:
@@ -91,6 +92,21 @@ jobs:
           echo "::add-mask::$value"
           echo "ANALYST_MCP_TOKEN=$value" >> "$GITHUB_ENV"
 
+      # news-mcp checks this bearer token; the managed-agents workflow puts the
+      # same value in the raine-news Anthropic vault. Masked in the log.
+      - name: News MCP token
+        if: github.event_name == 'push' || inputs.sync_secrets
+        env:
+          NEWS_MCP_TOKEN: ${{ secrets.NEWS_MCP_TOKEN }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: |
+          if ! value=$(bash scripts/ci/news-mcp-token.sh); then
+            echo "No news-mcp token; news-mcp will refuse all requests."
+            exit 0
+          fi
+          echo "::add-mask::$value"
+          echo "NEWS_MCP_TOKEN=$value" >> "$GITHUB_ENV"
+
       - name: Sync function secrets
         if: github.event_name == 'push' || inputs.sync_secrets
         env:
@@ -137,7 +153,7 @@ jobs:
             META_API_BASE_URL METAAPI_REGION \
             RESEARCH_SYMBOLS SWING_SYMBOLS \
             SCOUT_RISK_USD SCOUT_DRY_RUN WEEKEND_DEFENSE_DRY_RUN \
-            PRO_PRICE_USD ANALYST_MCP_TOKEN
+            PRO_PRICE_USD ANALYST_MCP_TOKEN NEWS_MCP_TOKEN
 
       # The database's cron jobs and triggers read these from Vault, so they
       # must match the function secrets above: invest_cron_secret and
