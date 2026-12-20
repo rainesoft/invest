@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { getLlmProvider } from "../../../packages/core/llm/index.ts";
 import { parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 import {
   analystGapIssue, isDailyDigestRun, pipelineStarvation, telegramWebhookIssue,
   undeliveredSignals, unconfirmedSignupsIssue, type WebhookInfo,
@@ -86,8 +87,8 @@ serve(async (req) => {
     const authHeader = req.headers.get("Authorization");
     const cronSecretHeader = req.headers.get("x-cron-secret");
     const isAuthorized =
-      authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` ||
-      (cronSecretHeader && CRON_SECRET && cronSecretHeader === CRON_SECRET);
+      (await safeEqual(authHeader, `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`)) ||
+      Boolean(cronSecretHeader && CRON_SECRET && await safeEqual(cronSecretHeader, CRON_SECRET));
 
     if (!isAuthorized) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
