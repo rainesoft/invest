@@ -1487,30 +1487,9 @@ serve(async (req) => {
               sendEvent({ type: 'progress', message: `[Layer B: AI Risk Officer] Evaluating institutional rationale and key levels for ${snapshot.trend_alignment} setup...` });
               evaluation = await evaluateOpportunity(symbol, snapshot, timeframe, historicalMemory);
               
-              // --- SHADOW LEDGER: Log raw AI prediction instantly ---
-              if (evaluation && evaluation.recommended_direction !== "NONE") {
-                 let rawEntry = Number(evaluation.execution_parameters?.suggested_entry_price);
-                 let rawTP = Number(evaluation.execution_parameters?.suggested_take_profit);
-                 let rawSL: number | null = Number(evaluation.execution_parameters?.suggested_stop_loss) || null;
-                 
-                 // Fallback to snapshot if AI omitted them
-                 if (!rawEntry) rawEntry = snapshot.current_price;
-                 if (!rawSL) rawSL = evaluation.recommended_direction === "LONG" ? (snapshot.safe_long_stop_loss || null) : (snapshot.safe_short_stop_loss || null);
-                 
-                 try {
-                   await supabase.from("shadow_ledger").insert({
-                      symbol: symbol,
-                      timeframe: timeframe.toLowerCase(),
-                      side: evaluation.recommended_direction,
-                      entry_price: rawEntry,
-                      take_profit: rawTP || null,
-                      stop_loss: rawSL || null,
-                      status: "PENDING"
-                   });
-                 } catch (err: any) {
-                   console.error(`[Shadow Ledger] Failed to insert raw signal for ${symbol}: ${err?.message}`);
-                 }
-              }
+              // shadow_ledger is retired (20 Dec 2026 review): it was never scored (its only scorer,
+              // agent-post-mortem CRO_REPORT, has no cron and ignored fills). Every AI decision that
+              // reaches the desk is already stored in trade_opportunities, scored or REJECTED with levels.
             } catch (err: any) {
               console.error(`[Layer B Error] AI evaluation failed for ${symbol}: ${err.message}`);
               sendEvent({ type: 'progress', message: `[Layer B: AI Risk Officer] Evaluation failed: ${err.message}` });
