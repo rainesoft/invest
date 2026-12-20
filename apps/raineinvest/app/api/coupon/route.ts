@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseServer } from '@lib/supabase-server';
 import { lazyServiceClient } from '@lib/supabase-admin';
+import { PRO_PRICE_USD } from '@lib/pricing';
 
 const supabaseAdmin = lazyServiceClient();
 
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
     const proTrial = {
       status: 'active',
       plan_tier: 'pro',
-      billing_amount_usd: 100, // Standard fee, billed after the 90 free days
+      billing_amount_usd: PRO_PRICE_USD, // Standard price, billed after the 90 free days
       next_billing_date: nextBillingDate.toISOString(),
       cancel_at_period_end: false,
       updated_at: new Date().toISOString(),
