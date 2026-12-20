@@ -13,6 +13,7 @@ import { validateLevels } from "../../../packages/strategy/levels.ts";
 import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
+import { fillMissingTargets } from "../../../packages/strategy/target-fill.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 import { safeEqual } from "../../../packages/core/auth.ts";
@@ -2006,48 +2007,53 @@ serve(async (req) => {
           }
 
           const maxAllowableStopDistance = maxPermissibleCapitalRisk / (minLot * pointValueUsd);
-          const isHighBeta = ["XAUUSD", "XAGUSD", "UKOIL", "USOIL", "BTCUSD", "ETHUSD", "US30", "NAS100", "GER30"].includes(symbol as string);
-          const maxPermissibleEntryOffset = isHighBeta
-            ? Math.max((dailyAtr || 1) * 1.50, currentPrice * 0.045)
-            : Math.max((dailyAtr || 1) * 0.75, currentPrice * 0.015);
 
-          if (maxAllowableStopDistance > 0 && Math.abs(entry - sl) > maxAllowableStopDistance) {
+          // Reject a plan whose structural levels fail a check. Levels are never moved to pass the
+          // R:R floor or the account risk cap; the rejected plan is stored and returned as a
+          // proposal so near misses stay visible.
+          const rejectPlan = async (msg: string, layer: string) => {
+            sendEvent({ type: "progress", message: `[${symbol as string}] REJECTED: ${msg}` });
+            const riskDist = Math.abs(entry - sl);
+            const proposal = {
+              direction: dbSide,
+              confidence: adjustedConfidence,
+              market_structure: evaluation.market_structure,
+              order_type,
+              entry,
+              stop: sl,
+              take_profit_1: tp1 ?? null,
+              take_profit_2: tp2 ?? null,
+              take_profit_3: tp3 ?? null,
+              rr_to_tp2: riskDist > 0 && tp2 ? Number((Math.abs(tp2 - entry) / riskDist).toFixed(2)) : null,
+              structural_confirmation: evaluation.swing_rationale?.structural_confirmation ?? null,
+            };
+            await supabase.from("trade_opportunities").insert({
+              symbol: symbol as string,
+              side: dbSide,
+              timeframe: timeframe.toLowerCase(),
+              status: "REJECTED",
+              source: "agent-swing",
+              entry_plan_json: { price: entry, order_type, scaled_entries: null },
+              stop_plan_json: { stop: sl, initial: sl, atr: snapshot.atr_14 },
+              take_profit_json: { tp: tp2, tp1, tp2, tp3 },
+              ai_summary: `[SWING][${tier}] ${safeRationale}`,
+              ai_risks: msg,
+              confidence: adjustedConfidence,
+              trace_id: traceId,
+            });
+            rejections.push({ symbol: symbol as string, reason: msg, layer, proposal });
+          };
+
+          // The stop is structural and the entry is the model's; neither is moved to fit the cap.
+          // Position size adapts to the stop; when even the 0.01 lot minimum risks too much the
+          // setup is rejected. S-Tier setups (>= 90) go on to the final stop-bound check below,
+          // which routes them to agent-day for a tighter M30 structural stop.
+          if (maxAllowableStopDistance > 0 && Math.abs(entry - sl) > maxAllowableStopDistance && adjustedConfidence < 90) {
             const rawRisk = Math.abs(entry - sl) * minLot * pointValueUsd;
-            let anchoredEntry = isLong
-              ? Number((sl + maxAllowableStopDistance).toFixed(5))
-              : Number((sl - maxAllowableStopDistance).toFixed(5));
-
-            // Check if anchoring the entry moves it too far from current market price
-            if (Math.abs(anchoredEntry - currentPrice) > maxPermissibleEntryOffset) {
-              const fibList = (fib && (fib as any).levels) ? (fib as any).levels : [];
-              const localReactionLevel = isLong
-                ? (fibList.find((f: any) => f.pct === 0.618 || f.pct === 0.5)?.price || null)
-                : (fibList.find((f: any) => f.pct === 0.5 || f.pct === 0.382)?.price || null);
-
-              if (localReactionLevel && Math.abs(localReactionLevel - currentPrice) <= maxPermissibleEntryOffset) {
-                const rescuedEntry = Number(localReactionLevel.toFixed(5));
-                const rescuedSl = isLong
-                  ? Number((rescuedEntry - maxAllowableStopDistance).toFixed(5))
-                  : Number((rescuedEntry + maxAllowableStopDistance).toFixed(5));
-                console.log(`[${symbol as string}] [Origination Risk Governor] Anchoring trade to local Fib reaction level ($${rescuedEntry}) with compliant SL ($${rescuedSl}) to replace distant macro stop.`);
-                entry = rescuedEntry;
-                sl = rescuedSl;
-                evaluation.execution_parameters.suggested_stop_loss = sl;
-                anchoredEntry = rescuedEntry;
-              } else {
-                const msg = `Risk ($${rawRisk.toFixed(2)}) exceeds $${maxPermissibleCapitalRisk.toFixed(2)} cap at 0.01 lot minimum and requires entry offset (${Math.abs(anchoredEntry - currentPrice).toFixed(4)}) exceeding dynamic ATR buffer (${maxPermissibleEntryOffset.toFixed(4)}). Setup rejected to preserve capital.`;
-                console.log(`[${symbol as string}] [Origination Risk Governor] REJECTED: ${msg}`);
-                sendEvent({ type: "progress", message: `[${symbol as string}] REJECTED: ${msg}` });
-                rejections.push({ symbol: symbol as string, reason: msg, layer: "Risk Governor" });
-                return;
-              }
-            }
-
-            console.log(`[${symbol as string}] [Origination Risk Governor] Raw risk ($${rawRisk.toFixed(2)}) exceeds $${maxPermissibleCapitalRisk} cap. Anchoring entry to valid structural limit ($${entry} → ${anchoredEntry}).`);
-            entry = anchoredEntry;
-            order_type = isLong ? "BUY LIMIT" : "SELL LIMIT";
-            evaluation.execution_parameters.suggested_entry_price = entry;
-            safeRationale += ` [Origination Risk Governor: Entry anchored to Limit @ $${entry} within tight ATR buffer so 0.01 lot dollar risk stays strictly within 3% risk cap ($${maxPermissibleCapitalRisk.toFixed(2)})]`;
+            const msg = `Risk ($${rawRisk.toFixed(2)}) exceeds $${maxPermissibleCapitalRisk.toFixed(2)} cap at 0.01 lot minimum; setup rejected to preserve capital.`;
+            console.log(`[${symbol as string}] [Origination Risk Governor] REJECTED: ${msg}`);
+            await rejectPlan(msg, "Risk Governor");
+            return;
           }
 
           // === SWING INDEX & CRYPTO MARKET-TO-LIMIT CONVERTER ===
@@ -2062,23 +2068,25 @@ serve(async (req) => {
             safeRationale += ` [Swing Microstructure: Market order converted to 0.04x ATR Pullback Limit @ $${entry} to prevent range ceiling chasing and spread penalty]`;
           }
 
-          // === TAKE PROFIT DIRECTION & VOLATILITY-NORMALIZED R-MULTIPLE SANITIZATION ===
-          const swingRiskDist = Math.abs(entry - sl);
-          const tp1Multiplier = (snapshot.adx_14 && snapshot.adx_14 >= 30) ? 1.35 : 0.80;
-          const minTargetDistance = Math.max(swingRiskDist * tp1Multiplier, (dailyAtr || 0) * 0.80);
-
-          if (swingRiskDist > 0) {
-            if (isLong) {
-              // Strictly above entry with volatility-normalized spacing
-              if (!tp1 || (tp1 - entry) < minTargetDistance) tp1 = Number((entry + minTargetDistance).toFixed(5));
-              if (!tp2 || (tp2 - tp1) < (swingRiskDist * 0.90)) tp2 = Number((tp1 + swingRiskDist * 1.0).toFixed(5));
-              if (!tp3 || (tp3 - tp2) < (swingRiskDist * 1.0)) tp3 = Number((tp2 + swingRiskDist * 1.5).toFixed(5));
-            } else {
-              // Strictly below entry with volatility-normalized spacing
-              if (!tp1 || (entry - tp1) < minTargetDistance) tp1 = Number((entry - minTargetDistance).toFixed(5));
-              if (!tp2 || (tp1 - tp2) < (swingRiskDist * 0.90)) tp2 = Number((tp1 - swingRiskDist * 1.0).toFixed(5));
-              if (!tp3 || (tp2 - tp3) < (swingRiskDist * 1.0)) tp3 = Number((tp2 - swingRiskDist * 1.5).toFixed(5));
-            }
+          // === TAKE PROFIT DIRECTION SANITIZATION (packages/strategy/target-fill.ts) ===
+          // Fill a target only when it is missing, on the wrong side of the entry, or not beyond the
+          // previous target. Valid structural targets are kept even if their R:R is low; the R:R
+          // filter below rejects such plans instead of the targets being pulled out.
+          const targetFill = fillMissingTargets({
+            side: dbSide,
+            entry,
+            stop: sl,
+            tp1,
+            tp2,
+            tp3,
+            tp1RiskMultiple: (snapshot.adx_14 && snapshot.adx_14 >= 30) ? 1.35 : 0.80,
+            minTp1Distance: (dailyAtr || 0) * 0.80,
+          });
+          tp1 = targetFill.tp1 ?? tp1;
+          tp2 = targetFill.tp2 ?? tp2;
+          tp3 = targetFill.tp3 ?? tp3;
+          if (targetFill.filled.length > 0) {
+            safeRationale += ` [Targets filled (missing or wrong side): ${targetFill.filled.join(", ").toUpperCase()}]`;
           }
           evaluation.execution_parameters.take_profit_1 = tp1;
           evaluation.execution_parameters.take_profit_2 = tp2;
@@ -2087,30 +2095,11 @@ serve(async (req) => {
           const maxRiskPct = ["XAUUSD", "XAGUSD", "BTCUSD", "ETHUSD", "UKOIL", "USOIL", "US30", "NAS100", "SPX500", "GER30"].includes(symbol as string) ? 0.15 : 0.10;
 
           if (riskPct > maxRiskPct) {
-            const msg = `Stop loss ${(riskPct * 100).toFixed(2)}% exceeds swing maximum of ${(maxRiskPct * 100).toFixed(0)}%`;
-            sendEvent({ type: "progress", message: `[${symbol as string}] REJECTED: ${msg}` });
-            const rejectedObj = {
-              symbol: symbol as string,
-              side: dbSide,
-              timeframe: timeframe.toLowerCase(),
-              status: "REJECTED",
-              source: "agent-swing",
-              entry_plan_json: { price: entry, order_type, scaled_entries: null },
-              stop_plan_json: { stop: sl, initial: sl, atr: snapshot.atr_14 },
-              take_profit_json: { tp: tp2, tp1, tp2, tp3 },
-              ai_summary: `[SWING][${tier}] ${safeRationale}`,
-              ai_risks: msg,
-              confidence: adjustedConfidence,
-              trace_id: traceId,
-            };
-            await supabase.from("trade_opportunities").insert(rejectedObj);
-            rejections.push({ symbol: symbol as string, reason: msg, layer: "Execution Desk" });
+            await rejectPlan(`Stop loss ${(riskPct * 100).toFixed(2)}% exceeds swing maximum of ${(maxRiskPct * 100).toFixed(0)}%`, "Execution Desk");
             return;
           }
 
           const swingRisk = Math.abs(entry - sl);
-          const rewardTp2 = tp2 ? Math.abs(tp2 - entry) : 0;
-          const rrToTp2 = swingRisk > 0 ? Number((rewardTp2 / swingRisk).toFixed(2)) : 0;
           const requiredRR = 1.50;
 
           const isHighMomentum = Boolean(
@@ -2128,10 +2117,12 @@ serve(async (req) => {
             1.50,
             snapshot.atr_14 || undefined,
             isHighMomentum,
-            symbol as string
+            symbol as string,
+            false, // expandTarget: never move TP2 or the stop to reach the R:R floor
           );
 
-          // Apply adaptive Trading Central levels (clamped entry + expanded TP2 to enforce institutional 1:1.55 R:R)
+          // Apply Trading Central levels in honest mode: the structural stop and targets are kept; the
+          // entry is a pullback limit only when one within 1 ATR reaches the R:R floor, otherwise market.
           entry = tcLevels.suggested_entry_price;
           sl = tcLevels.pivot_point;
           order_type = tcLevels.order_type;
@@ -2156,62 +2147,12 @@ serve(async (req) => {
             evaluation.execution_parameters.suggested_stop_loss = sl;
           }
 
-          // Post-Stop Floor R:R Re-Expansion: Maintain >= 1.55 R:R on Target 2 after SL widening
-          const finalSwingRisk = Math.abs(entry - sl);
-          const minRequiredSwingReward = finalSwingRisk * 1.55;
-          if (isLong && (!tp2 || (tp2 - entry) < minRequiredSwingReward)) {
-            tp2 = Number((entry + minRequiredSwingReward).toFixed(5));
-            evaluation.execution_parameters.take_profit_2 = tp2;
-          } else if (!isLong && (!tp2 || (entry - tp2) < minRequiredSwingReward)) {
-            tp2 = Number((entry - minRequiredSwingReward).toFixed(5));
-            evaluation.execution_parameters.take_profit_2 = tp2;
-          }
-          const finalSwingReward = tp2 ? Math.abs(tp2 - entry) : 0;
-          const finalRrToTp2 = finalSwingRisk > 0 ? Number((finalSwingReward / finalSwingRisk).toFixed(2)) : rrToTp2;
-
-          // Final Account-Aware Dynamic Maximum Stop Bounds check with Autonomous Backward Limit Solver
-          let finalStopBoundCheck = validateAccountStopBounds(symbol as string, entry, sl, livePortfolioCapital, liveRiskPerTradePct);
+          // Final Account-Aware Dynamic Maximum Stop Bounds check. The entry is not re-anchored to fit
+          // the cap: S-Tier setups route to agent-day for a tighter M30 structural stop, others are rejected.
+          const finalStopBoundCheck = validateAccountStopBounds(symbol as string, entry, sl, livePortfolioCapital, liveRiskPerTradePct);
           if (!finalStopBoundCheck.valid) {
-            const solverResult = solveAccountCompliantEntry(
-              symbol as string,
-              sl,
-              isLong ? "LONG" : "SHORT",
-              currentPrice,
-              dailyAtr || snapshot.atr_14 || 1,
-              livePortfolioCapital,
-              liveRiskPerTradePct,
-              1.50
-            );
-
-            if (solverResult.achievable) {
-              console.log(`[Swing Execution Desk] [${symbol}] Autonomous Backward Limit Solver anchored entry to compliant limit: ${entry} → ${solverResult.compliantEntry} (SL distance: ${solverResult.maxAllowableStopDistance.toFixed(3)}, dollar risk: $${solverResult.maxDollarLoss.toFixed(2)})`);
-              entry = solverResult.compliantEntry;
-              order_type = isLong ? "BUY LIMIT" : "SELL LIMIT";
-              evaluation.execution_parameters.suggested_entry_price = entry;
-              evaluation.execution_parameters.entry_type = isLong ? "Buy Limit" : "Sell Limit";
-
-              // Recalculate TP targets for expanded R:R from the new discount entry
-              const newRisk = Math.abs(entry - sl);
-              const minReward = newRisk * 1.55;
-              if (isLong) {
-                if (!tp1 || tp1 <= entry) tp1 = Number((entry + newRisk * 1.20).toFixed(5));
-                if (!tp2 || (tp2 - entry) < minReward) tp2 = Number((entry + minReward).toFixed(5));
-                if (!tp3 || tp3 <= tp2) tp3 = Number((tp2 + newRisk * 1.50).toFixed(5));
-              } else {
-                if (!tp1 || tp1 >= entry) tp1 = Number((entry - newRisk * 1.20).toFixed(5));
-                if (!tp2 || (entry - tp2) < minReward) tp2 = Number((entry - minReward).toFixed(5));
-                if (!tp3 || tp3 >= tp2) tp3 = Number((tp2 - newRisk * 1.50).toFixed(5));
-              }
-              evaluation.execution_parameters.take_profit_1 = tp1;
-              evaluation.execution_parameters.take_profit_2 = tp2;
-              evaluation.execution_parameters.take_profit_3 = tp3;
-
-              const recalculatedRr = newRisk > 0 ? (Math.abs((tp2 || 0) - entry) / newRisk).toFixed(2) : "1.55";
-              safeRationale += ` [Autonomous Limit Solver: Entry anchored to Limit @ $${entry} (SL distance $${solverResult.maxAllowableStopDistance.toFixed(3)}) ensuring 100% compliance with ${(liveRiskPerTradePct * 100).toFixed(1)}% risk cap ($${solverResult.maxDollarLoss.toFixed(2)}) with expanded R:R 1:${recalculatedRr}]`;
-
-              finalStopBoundCheck = validateAccountStopBounds(symbol as string, entry, sl, livePortfolioCapital, liveRiskPerTradePct);
-            } else if (adjustedConfidence >= 90) {
-              console.log(`[Swing Execution Desk] [${symbol}] S-Tier setup requires > 1.5x ATR pullback. Routing to PENDING_LTF_DRILLDOWN for agent-day execution.`);
+            if (adjustedConfidence >= 90) {
+              console.log(`[Swing Execution Desk] [${symbol}] S-Tier setup stop exceeds the account cap at 0.01 lot. Routing to PENDING_LTF_DRILLDOWN for agent-day execution.`);
               sendEvent({ type: "progress", message: `[${symbol as string}] S-Tier (${adjustedConfidence}%): Wide daily stop requires LTF Drilldown. Routing to agent-day.` });
 
               const drilldownObj = {
@@ -2244,25 +2185,21 @@ serve(async (req) => {
               return;
             } else {
               console.log(`[Swing Execution Desk] REJECTED ${symbol}: ${finalStopBoundCheck.reason}`);
-              sendEvent({ type: "progress", message: `[${symbol as string}] REJECTED: Stop exceeds ${(liveRiskPerTradePct * 100).toFixed(1)}% account equity cap.` });
-              const rejectedObj = {
-                symbol: symbol as string,
-                side: dbSide,
-                timeframe: timeframe.toLowerCase(),
-                status: "REJECTED",
-                source: "agent-swing",
-                entry_plan_json: { price: entry, order_type, scaled_entries: null },
-                stop_plan_json: { stop: sl, initial: sl, atr: snapshot.atr_14 },
-                take_profit_json: { tp: tp2, tp1, tp2, tp3 },
-                ai_summary: `[SWING][${tier}] ${safeRationale}`,
-                ai_risks: finalStopBoundCheck.reason,
-                confidence: adjustedConfidence,
-                trace_id: traceId,
-              };
-              await supabase.from("trade_opportunities").insert(rejectedObj);
-              rejections.push({ symbol: symbol as string, reason: finalStopBoundCheck.reason || "Account stop bound exceeded", layer: "Execution Desk" });
+              await rejectPlan(finalStopBoundCheck.reason || "Account stop bound exceeded", "Execution Desk");
               return;
             }
+          }
+
+          // === R:R FILTER TO TARGET 2 (after every entry and stop adjustment) ===
+          // A wider stop from the ATR floor is kept and the R:R re-checked; TP2 is never pushed out.
+          const finalSwingRisk = Math.abs(entry - sl);
+          const finalSwingReward = tp2 ? (isLong ? tp2 - entry : entry - tp2) : 0;
+          const finalRrToTp2 = finalSwingRisk > 0 ? Number((finalSwingReward / finalSwingRisk).toFixed(2)) : 0;
+          if (finalRrToTp2 < requiredRR) {
+            const msg = `R:R to TP2 1:${finalRrToTp2.toFixed(2)} is below the 1:${requiredRR.toFixed(2)} minimum (entry ${entry}, stop ${sl}, TP2 ${tp2 ?? "none"}). Structural targets do not support the stop; setup rejected.`;
+            console.log(`[Swing Execution Desk] [${symbol}] REJECTED: ${msg}`);
+            await rejectPlan(msg, "Execution Desk");
+            return;
           }
 
           // === APPROVED — SAVE TO DB ===
@@ -2344,7 +2281,7 @@ serve(async (req) => {
             return;
           }
 
-          console.log(`[Swing] [Trace: ${traceId}] APPROVED ${symbol} — ID: ${dbData.id} | ${tier} | R:R 1:${rrToTp2.toFixed(1)} to TP2`);
+          console.log(`[Swing] [Trace: ${traceId}] APPROVED ${symbol} — ID: ${dbData.id} | ${tier} | R:R 1:${finalRrToTp2.toFixed(1)} to TP2`);
           sendEvent({
             type: "progress",
             message: `[Success] Opportunity generated for ${symbol}`,
@@ -2355,7 +2292,7 @@ serve(async (req) => {
           
           sendEvent({
             type: "progress",
-            message: `[${symbol as string}] ✅ SWING SIGNAL APPROVED — ${tier} | Entry: $${entry.toLocaleString()} | SL: $${sl.toLocaleString()} | TP2: $${tp2?.toLocaleString()} | R:R 1:${rrToTp2.toFixed(1)}`,
+            message: `[${symbol as string}] ✅ SWING SIGNAL APPROVED — ${tier} | Entry: $${entry.toLocaleString()} | SL: $${sl.toLocaleString()} | TP2: $${tp2?.toLocaleString()} | R:R 1:${finalRrToTp2.toFixed(1)}`,
           });
 
           // Update market_context with the approved macro prime and bifurcated scenario tree
@@ -2400,7 +2337,7 @@ serve(async (req) => {
               tp1,
               tp2,
               tp3,
-              rr_to_tp2: rrToTp2,
+              rr_to_tp2: finalRrToTp2,
               raw_confidence: confidence,
               adjusted_confidence: adjustedConfidence,
               confidence_adjustments: confidenceAdjustments,
@@ -2415,7 +2352,7 @@ serve(async (req) => {
           });
 
           // Note: Telegram broadcasting is handled universally via DB trigger by the telegram-broadcast Edge Function.
-          results.push({ symbol: symbol as string, id: dbData.id, tier, entry, sl, tp1, tp2, tp3, rr_to_tp2: rrToTp2 });
+          results.push({ symbol: symbol as string, id: dbData.id, tier, entry, sl, tp1, tp2, tp3, rr_to_tp2: finalRrToTp2 });
         } catch (symbolErr: any) {
           console.error(`[Global Error] [Trace: ${traceId}] ${symbol}: ${symbolErr.message}`);
           await insertAuditLog(supabase, {
