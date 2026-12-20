@@ -385,12 +385,12 @@ These need live trading, more data or a decision first:
       own live record passes the full go-live gate (100+ trades, ≥ 0.10R, t ≥ 2). The 30-trade
       PROVEN shortcut no longer publishes. The managed analyst only writes `analyst_proposals` and
       never publishes.
-    - `rule-signals` (daily Donchian, `rule-donchian`, 1d): publishes on the backtest-qualified list
-      `RULE_TREND_SYMBOLS`, which is **XAUUSD only**. It is the one market reported above with
-      expectancy ≥ 0.10R and t ≥ 2 (+1.33R, t 2.9), though under 100 trades on its own. XAGUSD,
-      BTCUSD and ETHUSD were only "positive", so they stay in shadow until their own live record
-      passes the go-live gate. A side switches back to shadow once it has 20+ live trades with
-      negative expectancy.
+    - `rule-signals` (daily Donchian, `rule-donchian`, 1d): **shadow only for now** (owner decision,
+      20 Dec 2026). The backtest-qualified list `RULE_TREND_SYMBOLS` is empty. Gold looked best out
+      of sample (+1.33R, t 2.9, under 100 trades), but the 21-market follow-up drops the edge to
+      +0.07R (t 0.9), so gold-only is a hypothesis that only fresh data can confirm. Every rule
+      segment, gold included, publishes only once its own live record passes the go-live gate. The
+      rule keeps running daily and is scored, so that record builds up.
     - A rule signal that would publish stays in shadow while another published idea is live on the
       same symbol, or on a correlated symbol in the same direction (`concentrationBlock`).
     - Published rule signals are `APPROVED` with an `[A-Tier] [RULE]` label, so Telegram sends them.

@@ -111,7 +111,7 @@ export async function fetchSegmentStats(
  *   docs/Backtesting.md (GO_LIVE_*: 100+ trades, expectancy >= 0.10R, t >= 2). There is no
  *   shorter "30 trades" shortcut.
  * - RULE_TREND: the fixed daily Donchian breakout from rule-signals (source RULE_TREND_SOURCE, 1d).
- *   On a backtest-qualified symbol (RULE_TREND_SYMBOLS) it publishes from the first signal, and the
+ *   On a backtest-qualified symbol (RULE_TREND_SYMBOLS, empty for now) it publishes from the first signal, and the
  *   live record switches a side off once it has RULE_LIVE_REVIEW_TRADES+ trades with negative
  *   expectancy (or is reliably negative per edgeDecision). On any other symbol it needs the full
  *   go-live gate on its own live record, like an agent.
@@ -156,7 +156,12 @@ export const RULE_TREND_TIMEFRAME = "1d";
  * The doc also warns the out-of-sample years include the gold bull run, so the live record
  * (RULE_LIVE_REVIEW_TRADES) is the real test.
  */
-export const RULE_TREND_SYMBOLS: readonly string[] = ["XAUUSD"];
+// Owner decision (20 Dec 2026): shadow only for now. The 21-market follow-up in docs/Gap Analysis.md
+// shows the daily edge falls to +0.07R (t 0.9) and calls gold-only trend following a hypothesis picked
+// after seeing the data. So no symbol publishes on the backtest alone: XAUUSD included, every rule
+// segment needs its own live record to pass the full go-live gate. Add a symbol here only with fresh
+// out-of-sample evidence and the owner's approval.
+export const RULE_TREND_SYMBOLS: readonly string[] = [];
 
 /** Live trades after which a negative expectancy switches a backtest-qualified rule segment off. */
 export const RULE_LIVE_REVIEW_TRADES = 20;

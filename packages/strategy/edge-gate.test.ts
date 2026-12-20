@@ -69,29 +69,15 @@ test("agent segments need the full go-live gate, not 30 trades", async () => {
   assert.equal(publishDecision(null, "EVIDENCE", { source: "rule-donchian", symbol: "XAUUSD", timeframe: "30m" }).publish, false);
 });
 
-test("daily trend rule publishes on backtest-qualified symbols until the live record turns it off", async () => {
-  const { publishDecision, publishPolicyFor, RULE_TREND_SYMBOLS, RULE_LIVE_REVIEW_TRADES } = await import("./edge-gate.ts");
+test("daily trend rule: shadow only for now, gold included, until its own live record passes the go-live gate", async () => {
+  const { publishDecision, publishPolicyFor, RULE_TREND_SYMBOLS } = await import("./edge-gate.ts");
+  // Owner decision, 20 Dec 2026: no symbol publishes on the backtest alone.
+  assert.deepEqual([...RULE_TREND_SYMBOLS], []);
   const gold = { source: "rule-donchian", symbol: "XAUUSD", timeframe: "1d" };
-  assert.ok(RULE_TREND_SYMBOLS.includes("XAUUSD"));
-  assert.equal(publishPolicyFor(gold), "RULE_TREND");
-  assert.equal(publishPolicyFor({ ...gold, timeframe: "1D" }), "RULE_TREND");
   assert.equal(publishPolicyFor({ source: "agent-swing", symbol: "XAUUSD", timeframe: "1d" }), "AGENT");
-
-  // No live record yet: publishes on the backtest.
-  const first = publishDecision(null, "EVIDENCE", gold);
-  assert.equal(first.publish, true);
-  assert.equal(first.label, "");
-  assert.match(first.reason, /Backtest-qualified daily trend rule on XAUUSD/);
-  // Negative but under the review count: keeps publishing.
-  assert.equal(publishDecision({ trades: RULE_LIVE_REVIEW_TRADES - 1, expectancy_r: -0.4, t_stat: -0.8 }, "EVIDENCE", gold).publish, true);
-  // Negative after the review count: off.
-  const off = publishDecision({ trades: RULE_LIVE_REVIEW_TRADES, expectancy_r: -0.05, t_stat: -0.2 }, "EVIDENCE", gold);
-  assert.equal(off.publish, false);
-  assert.match(off.reason, /Live record turned this rule off: -0.05R per trade over 20 live trades/);
-  // Positive live record: publishes.
-  assert.equal(publishDecision({ trades: 25, expectancy_r: 0.3, t_stat: 1.1 }, "EVIDENCE", gold).publish, true);
-  // Probation mode follows the same rule on a qualified symbol (no UNPROVEN label).
-  assert.equal(publishDecision(null, "PROBATION", gold).label, "");
+  assert.equal(publishDecision(null, "EVIDENCE", gold).publish, false);
+  assert.equal(publishDecision({ trades: 40, expectancy_r: 0.5, t_stat: 2.5 }, "EVIDENCE", gold).publish, false);
+  assert.equal(publishDecision({ trades: 120, expectancy_r: 0.2, t_stat: 2.2 }, "EVIDENCE", gold).publish, true);
 });
 
 test("daily trend rule on a symbol that is not backtest-qualified needs the go-live gate", async () => {
