@@ -1,11 +1,13 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 const TELEGRAM_API = `https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_TOKEN")}`;
 
 async function sendMessage(chatId: number, text: string) {
   try {
     const res = await fetch(`${TELEGRAM_API}/sendMessage`, {
+      signal: AbortSignal.timeout(10_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -28,7 +30,7 @@ serve(async (req) => {
   // Without TELEGRAM_WEBHOOK_SECRET set, every request is refused.
   const expectedSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
   const givenSecret = req.headers.get("x-telegram-bot-api-secret-token");
-  if (!expectedSecret || givenSecret !== expectedSecret) {
+  if (!expectedSecret || !(await safeEqual(givenSecret, expectedSecret))) {
     return new Response("Unauthorized", { status: 401 });
   }
 

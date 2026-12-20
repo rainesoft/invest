@@ -2,9 +2,23 @@ import { NextResponse } from 'next/server';
 import { lazyServiceClient } from '@lib/supabase-admin';
 import crypto from 'crypto';
 import { chargeAmountMinor, chargeRate, paystackChargeCurrency } from '@lib/fx';
+import { z } from 'zod';
+import { badRequest, issueMessage } from '@lib/validation';
+
+// A number, or a numeric string as before. The amount limits are checked below.
+const Body = z.object({
+  amount: z.union([z.number(), z.string().trim().min(1)]).nullish(),
+  currency: z.string().regex(/^[A-Za-z]{3}$/, 'Currency must be a 3-letter code').nullish(),
+});
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY!;
 const supabase = lazyServiceClient();
+
+/** DEPOSIT_MAX_USD, or 100000 when it is unset or not a positive number. */
+function depositMax(): number {
+  const n = Number(process.env.DEPOSIT_MAX_USD ?? '');
+  return Number.isFinite(n) && n > 0 ? n : 100_000;
+}
 
 export async function POST(req: Request) {
   try {
@@ -20,14 +34,25 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await req.json();
+    const raw = await req.json().catch(() => undefined);
+    if (raw === undefined) return badRequest('Request body must be JSON');
+    const parsed = Body.safeParse(raw);
+    if (!parsed.success) return badRequest(issueMessage(parsed.error));
+    const body = parsed.data;
     const currency = typeof body.currency === 'string' ? body.currency.toUpperCase() : '';
     // Wallet amount, rounded to cents.
     const amount = Math.round(Number(body.amount) * 100) / 100;
     const minDeposit = Number(process.env.DEPOSIT_MIN_USD ?? '1');
+    const maxDeposit = depositMax();
     if (!currency || !Number.isFinite(amount) || amount < minDeposit) {
       return NextResponse.json(
         { error: `Enter an amount of at least ${minDeposit} ${currency || 'USD'}` },
+        { status: 400 },
+      );
+    }
+    if (amount > maxDeposit) {
+      return NextResponse.json(
+        { error: `The largest deposit is ${maxDeposit} ${currency}` },
         { status: 400 },
       );
     }
@@ -85,6 +110,7 @@ export async function POST(req: Request) {
 
     // Initialize Paystack Checkout
     const response = await fetch('https://api.paystack.co/transaction/initialize', {
+      signal: AbortSignal.timeout(10_000),
       method: 'POST',
       headers: {
         Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
