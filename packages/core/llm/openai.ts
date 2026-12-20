@@ -69,6 +69,7 @@ async function responsesToolCall(opts: LlmOptions & { tools: LlmTool[] }, defaul
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetch("https://api.openai.com/v1/responses", {
+        signal: AbortSignal.timeout(120_000),
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify(body),
@@ -117,7 +118,7 @@ async function chat(opts: LlmOptions, extra: Record<string, unknown>, defaultEff
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+      const res = await fetch(url, { signal: AbortSignal.timeout(120_000), method: "POST", headers, body: JSON.stringify(body) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.error) {
         const err = new OpenAIError(res.status, data.error ?? data);

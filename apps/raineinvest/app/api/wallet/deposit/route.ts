@@ -85,6 +85,7 @@ export async function POST(req: Request) {
 
     // Initialize Paystack Checkout
     const response = await fetch('https://api.paystack.co/transaction/initialize', {
+      signal: AbortSignal.timeout(10_000),
       method: 'POST',
       headers: {
         Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,

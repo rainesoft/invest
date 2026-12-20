@@ -255,6 +255,7 @@ async function notify(text: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
   const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
   await fetch(url, {
+    signal: AbortSignal.timeout(10_000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -287,6 +288,7 @@ async function mtPost(path: string, body: any) {
 async function mtGet(path: string) {
   const url = `https://mt-client-api-v1.${REGION}.agiliumtrade.ai/users/current/accounts/${META_ACCOUNT}${path}`;
   const res = await fetch(url, {
+    signal: AbortSignal.timeout(20_000),
     headers: {
       "auth-token": META_TOKEN,
       "Accept": "application/json",
@@ -340,6 +342,7 @@ async function verifyWithTavily(query: string): Promise<string | null> {
   if (!TAVILY_API_KEY) return null;
   try {
     const res = await fetch("https://api.tavily.com/search", {
+      signal: AbortSignal.timeout(60_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -394,7 +397,7 @@ serve(async (req) => {
     });
 
     // 1. Fetch Forex Factory JSON
-    const ffResponse = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json");
+    const ffResponse = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json", { signal: AbortSignal.timeout(10_000) });
     if (!ffResponse.ok) throw new Error("Failed to fetch Forex Factory calendar");
     const events = await ffResponse.json();
 
@@ -598,6 +601,7 @@ serve(async (req) => {
             try {
               console.log(`[Macro Scout] [Trace: ${traceId}] Querying Tavily: "${query}"...`);
               const tavilyRes = await fetch("https://api.tavily.com/search", {
+                signal: AbortSignal.timeout(60_000),
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -635,7 +639,7 @@ serve(async (req) => {
 
         for (const feedUrl of rssFeeds) {
           try {
-            const rssRes = await fetch(feedUrl);
+            const rssRes = await fetch(feedUrl, { signal: AbortSignal.timeout(10_000) });
             if (rssRes.ok) {
               const xml = await rssRes.text();
               const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];

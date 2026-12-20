@@ -765,6 +765,7 @@ serve(async (req) => {
           const chatId = Deno.env.get("TELEGRAM_CHAT_ID");
           if (botToken && chatId) {
             await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+              signal: AbortSignal.timeout(10_000),
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ chat_id: chatId, text: `🚨 *CRITICAL DATA FAILURE*\n\nMetaAPI broker feed failed to authenticate or connect.\n\nSignal generation for Forex/Crypto has been aborted to prevent execution misalignment. Please check your broker token.` })

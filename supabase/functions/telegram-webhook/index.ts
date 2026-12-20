@@ -7,6 +7,7 @@ const TELEGRAM_API = `https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_T
 async function sendMessage(chatId: number, text: string) {
   try {
     const res = await fetch(`${TELEGRAM_API}/sendMessage`, {
+      signal: AbortSignal.timeout(10_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
