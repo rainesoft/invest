@@ -333,6 +333,8 @@ has no cron job and ignores fills.
 | Revalidation no longer writes `r_multiple`. Agent memory reads scored outcomes only. | One source of truth for outcomes | agent-day Phase 1 and memory |
 | Every sweep compares broker positions and orders with `user_trades` (GET only). A mismatch is logged as `BROKER_RECONCILIATION_MISMATCH` once per distinct set, and the summary is in every response. | Daily broker reconciliation | `reconcileBroker`, `exness-history-sync` |
 
+**Follow-up done:** agent-swing now passes the model's structural entry and applies the same concentration limit before publishing.
+
 **Changed separately:** agent-swing's levels (target expansion, the silver stop clamp, and entries
 anchored to the account cap) are in their own PR.
 
@@ -344,7 +346,7 @@ These need live trading, more data or a decision first:
 - Partial take-profit at TP1 with the stop moved to breakeven. This is a policy choice and would change
   how the track record is scored.
 - Calibrating confidence once about 100 signals are scored.
-- Score `shadow_ledger` with `live-scoring.ts`, or retire it.
+- ~~Score `shadow_ledger` or retire it.~~ Retired: agent-day and agent-swing no longer write to it, and the table is kept for history. AI decisions that reach the desk are already stored in `trade_opportunities`, either scored or `REJECTED` with their levels.
 - Shift published signals towards the daily trend-following system from Step 2, and keep intraday
   signals in shadow until a segment passes the go-live gate.
 
