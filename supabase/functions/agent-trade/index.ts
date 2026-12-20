@@ -12,6 +12,14 @@ import {
   type MetaApiConfig,
   type OrderInput,
 } from "../../../packages/execution/metaapi-orders.ts";
+import {
+  brokerProfit,
+  readBrokerList,
+  readBrokerPosition,
+  reverseSyncGate,
+  weekendDefenseDecision,
+  type PositionRead,
+} from "../../../packages/execution/broker-reads.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { parseTreasuryStatus, treasuryAllowsTrading } from "../../../packages/core/treasury.ts";
 
@@ -847,57 +855,47 @@ serve(async (req) => {
 
       console.log(`[Weekend Defense] Found ${uniqueOrders.length} unique master orders to evaluate. Routing via ${isVpsAlive ? "VPS" : "MetaAPI"}.`);
 
-      // Fetch market data PTI snapshot as fallback pricing
-      const { data: ptiData } = await supabase.from("market_data_pti").select("symbol, data_json");
-      const ptiMap = new Map<string, any>();
-      if (ptiData) {
-        for (const p of ptiData) {
-          ptiMap.set(p.symbol, p.data_json);
-        }
-      }
-
-      let closedCount = 0, movedToBeCount = 0, errorCount = 0;
+      let closedCount = 0, movedToBeCount = 0, errorCount = 0, skippedCount = 0;
       const closedSymbols: string[] = [];
       const beSymbols: string[] = [];
+      const skippedSymbols: string[] = [];
 
       for (const orderId of uniqueOrders) {
         try {
           const tradeData = openTrades.find((t: any) => t.meta_api_order_id === orderId);
           if (!tradeData) continue;
+          const symbol = tradeData.symbol;
 
-          let position = null;
-          if (META_API_TOKEN && META_API_ACCOUNT_ID) {
-            try {
-              const posRes = await fetch(`${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/positions/${orderId}`, { headers: { "auth-token": META_API_TOKEN } });
-              if (!posRes.ok) {
-                if (posRes.status === 404) {
-                  // Position already closed on broker
-                  await supabase.from("user_trades").update({ status: "CLOSED" }).eq("meta_api_order_id", orderId).eq("status", "OPEN");
-                  continue;
-                }
-              } else {
-                position = await posRes.json();
-                if (position?.error) {
-                  console.warn(`[Weekend Defense] Position error for ${orderId}:`, position.error);
-                  position = null;
-                }
-              }
-            } catch (e) {
-              console.warn(`[Weekend Defense] MetaAPI position fetch failed for ${orderId}:`, e);
-            }
+          // Act only on a verified broker read. A failed or unclear read skips the
+          // position; it is never closed on an estimate from cached prices.
+          const read: PositionRead = META_API_TOKEN && META_API_ACCOUNT_ID
+            ? await readBrokerPosition(metaApiConfig(), orderId)
+            : { kind: "failed", reason: "MetaApi credentials not set" };
+          const decision = weekendDefenseDecision(read);
+
+          if (decision.action === "mark_closed") {
+            // Position already closed on broker
+            await supabase.from("user_trades").update({ status: "CLOSED" }).eq("meta_api_order_id", orderId).eq("status", "OPEN");
+            continue;
+          }
+          if (decision.action === "skip") {
+            console.warn(`[Weekend Defense] ${symbol} (${orderId}) skipped: ${decision.reason}. No close or stop change.`);
+            skippedSymbols.push(symbol);
+            skippedCount++;
+            await insertAuditLog(supabase, {
+              actor_type: "SYSTEM",
+              action: "WEEKEND_DEFENSE_SKIPPED",
+              entity_type: "trade",
+              entity_id: tradeData.id,
+              payload_json: { message: "weekend defense skipped: broker read failed", reason: decision.reason, symbol, meta_api_order_id: orderId },
+            });
+            continue;
           }
 
-          const symbol = tradeData.symbol;
-          const openPrice = position ? Number(position.openPrice) : (Number(tradeData.open_price) || 0);
-          const isLong = tradeData.side === "LONG" || tradeData.side === "BUY";
-          const ptiSnap = ptiMap.get(symbol);
-          const currentPrice = position ? Number(position.currentPrice) : (ptiSnap?.c || openPrice);
+          const profit = decision.profit;
+          const openPrice = decision.action === "breakeven" ? decision.openPrice : 0;
 
-          const profit = position
-            ? (Number(position.profit) || 0)
-            : (openPrice > 0 ? (isLong ? currentPrice - openPrice : openPrice - currentPrice) : 0);
-
-          if (profit <= 0) {
+          if (decision.action === "close") {
             console.log(`[Weekend Defense] ${symbol} (${orderId}) LOSER (profit $${profit.toFixed(2)}). CLOSING via ${isVpsAlive ? "VPS" : "MetaAPI"}.`);
             if (!DRY_RUN) {
               if (isVpsAlive) {
@@ -939,7 +937,7 @@ serve(async (req) => {
               if (META_API_TOKEN && META_API_ACCOUNT_ID) {
                 // Both SL and TP must be sent; without a known TP the modify is skipped
                 // rather than deleting the broker take profit.
-                const modRes = await modifyPosition(metaApiConfig(), orderId, openPrice, Number(position?.takeProfit));
+                const modRes = await modifyPosition(metaApiConfig(), orderId, openPrice, decision.takeProfit);
                 if (!modRes.ok) console.error(`[Weekend Defense] Break-even modify skipped/failed for ${orderId}: ${modRes.error}`);
                 if (modRes.ok) {
                   if (!modified) {
@@ -964,13 +962,14 @@ serve(async (req) => {
         }
       }
 
-      const report = { status: DRY_RUN ? "DRY_RUN_COMPLETE" : "EXECUTION_COMPLETE", evaluated: uniqueOrders.length, closed_at_market: closedCount, sl_moved_to_be: movedToBeCount, errors: errorCount };
+      const report = { status: DRY_RUN ? "DRY_RUN_COMPLETE" : "EXECUTION_COMPLETE", evaluated: uniqueOrders.length, closed_at_market: closedCount, sl_moved_to_be: movedToBeCount, skipped_broker_read_failed: skippedCount, errors: errorCount };
       const tgLines = [
         `🛡️ <b>Weekend Defense Complete${DRY_RUN ? " (DRY RUN)" : ""}</b>`,
         ``,
         `📊 <b>Summary (${uniqueOrders.length} positions evaluated):</b>`,
         closedCount > 0 ? `❌ Closed ${closedCount} losers: ${closedSymbols.join(", ")}` : `✅ No losing positions`,
         movedToBeCount > 0 ? `🔒 SL → Break-Even on ${movedToBeCount}: ${beSymbols.join(", ")}` : `ℹ️ No profitable positions to protect`,
+        skippedCount > 0 ? `⏸️ Skipped ${skippedCount} (broker read failed, left untouched): ${skippedSymbols.join(", ")}` : "",
         errorCount > 0 ? `⚠️ ${errorCount} errors — check logs` : "",
         ``,
         `<i>Capital is protected for the weekend.</i>`
@@ -1137,15 +1136,39 @@ serve(async (req) => {
       }
 
       // --- REVERSE SYNC: ORPHAN RECOVERY & PENDING ORDERS ---
+      // Both broker lists must be read before any status changes. If either read
+      // fails, the pending-order map would be empty and live pending orders would
+      // later look absent (404 on /positions/{id}) and be marked CLOSED, so the
+      // per-trade sweep is skipped for this cycle.
       const pendingOrdersMap = new Map<string, any>();
+      const syncGate = reverseSyncGate(
+        await readBrokerList(metaApiConfig(), "/positions"),
+        await readBrokerList(metaApiConfig(), "/orders"),
+      );
+      if (!syncGate.proceed) {
+        console.error(`[Position Manager] Reverse sync aborted, no status changes this cycle: ${syncGate.reason}`);
+        await insertAuditLog(supabase, {
+          actor_type: "SYSTEM",
+          action: "REVERSE_SYNC_SKIPPED",
+          entity_type: "system",
+          entity_id: "global",
+          payload_json: { message: "reverse sync skipped: broker read failed", reason: syncGate.reason },
+        });
+        // The news shield works from the database and the event calendar; with an
+        // empty pending-order map it cancels no broker orders.
+        await evaluateNewsDefenseShield(supabase, openTrades, pendingOrdersMap, isVpsAlive).catch((err) => {
+          console.error("[Position Manager] News defense shield error:", err);
+        });
+        return new Response(JSON.stringify({ ok: false, skipped: "broker read failed", reason: syncGate.reason }), {
+          status: 503, headers: { "Content-Type": "application/json" },
+        });
+      }
+      // Every platform pending order is known before anything below can fail part-way.
+      for (const ord of syncGate.orders) {
+        if (platformOrderIds.has(String(ord.id))) pendingOrdersMap.set(ord.id, ord);
+      }
       try {
-        const allPosRes = await fetch(
-          `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/positions`,
-          { headers: { "auth-token": META_API_TOKEN } }
-        );
-        if (allPosRes.ok) {
-          const allPositions = await allPosRes.json();
-          for (const pos of allPositions) {
+          for (const pos of syncGate.positions) {
              const posId = pos.id;
               if (!knownMap.has(posId)) {
                  console.log(`[Position Manager] Reverse-Sync: Found orphaned broker trade ${posId} (${pos.symbol}). Recovering...`);
@@ -1166,18 +1189,10 @@ serve(async (req) => {
                  await supabase.from("user_trades").update({ open_price: pos.openPrice }).eq("meta_api_order_id", posId);
               }
           }
-        }
 
-        const allOrdRes = await fetch(
-          `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/orders`,
-          { headers: { "auth-token": META_API_TOKEN } }
-        );
-        if (allOrdRes.ok) {
-           const allOrders = await allOrdRes.json();
-           for (const ord of allOrders) {
+           for (const ord of syncGate.orders) {
               // Manual orders (not placed by the platform) are left alone.
               if (!platformOrderIds.has(String(ord.id))) continue;
-              pendingOrdersMap.set(ord.id, ord);
 
               // Cancel a platform pending order that no active trade tracks any more and is > 8h old.
               if (!knownMap.has(ord.id)) {
@@ -1221,7 +1236,6 @@ serve(async (req) => {
                  }
               }
            }
-        }
       } catch (e) {
         console.error("[Position Manager] Reverse/Orders-Sync failed:", e);
       }
@@ -1394,9 +1408,11 @@ for (const [orderId, trade] of orderMap) {
                  const isLong = trade.side === "LONG" || trade.side === "BUY";
                  const syntheticProfit = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
 
+                 // Without a live price the profit is unknown (NaN), not 0.
+                 const knownProfit = snap?.c ? syntheticProfit : NaN;
                  position = { 
-                    unrealizedProfit: syntheticProfit, 
-                    profit: syntheticProfit, 
+                    unrealizedProfit: knownProfit, 
+                    profit: knownProfit, 
                     currentPrice,
                     stopLoss: trade.trade_opportunities?.stop_plan_json?.stop || trade.trade_opportunities?.stop_plan_json?.initial || 0,
                     takeProfit: trade.trade_opportunities?.take_profit_json?.tp || 0,
@@ -1607,7 +1623,13 @@ for (const [orderId, trade] of orderMap) {
 
           // --- 2. AUTONOMOUS DE-LEVERAGING (Emergency Trimming) ---
           if (!isSolvent && trade.status === "OPEN") {
-             const profit = Number(position.profit) || 0;
+             // An unknown profit is not a loss: it must not trigger the 50% partial close.
+             const knownProfit = brokerProfit(position);
+             if (knownProfit === null) {
+                console.warn(`[Position Manager] DE-LEVERAGING skipped for ${orderId} (${trade.symbol}): profit unknown.`);
+                continue;
+             }
+             const profit = knownProfit;
              const currentVol = Number(position.volume) || 0.01;
              const entryPrice = Number(trade.open_price) || Number(position.openPrice) || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
              
