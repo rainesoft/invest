@@ -8,6 +8,5 @@ export const RISK_DISCLAIMER_SHORT =
   'RaineInvest publishes trade ideas for information only; it is not personal financial advice. ' +
   'You decide and place every trade yourself. Past results, including our scored track record, do not guarantee future results.';
 
-// Hours before free accounts see a full signal. Must match FREE_SIGNAL_DELAY_HOURS in
-// packages/core/signal-access.ts (the web app is built on its own and can't import packages/).
-export const FREE_SIGNAL_DELAY_HOURS = 4;
+// Hours before free accounts see a full signal (shared with telegram-broadcast).
+export { FREE_SIGNAL_DELAY_HOURS } from '@core/signal-access';
