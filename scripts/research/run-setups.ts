@@ -31,6 +31,7 @@ const dataDir = flag("data", "data/history");
 const outDir = flag("out", "out/research");
 const split = Number(flag("split", "0.7"));
 const only = flag("setups", "").split(",").filter(Boolean);
+const minBars = Number(flag("min-bars", "1000"));
 
 const CRYPTO = new Set(["BTCUSD", "ETHUSD"]);
 const setups: Record<string, () => Strategy> = {
@@ -67,7 +68,7 @@ for (const file of files) {
   const [symbol, tfPart] = file.replace(/\.csv$/, "").split("_");
   const timeframe = tfPart;
   const bars = parseCsvBars(readFileSync(join(dataDir, file), "utf8"));
-  if (bars.length < 2000) {
+  if (bars.length < minBars) {
     console.log(`skip ${file}: only ${bars.length} bars`);
     continue;
   }
@@ -122,7 +123,7 @@ const pooledRows = [...pooled.entries()].map(([k, rs]) => {
 const lines: string[] = [
   `# Setup backtests (${new Date().toISOString().slice(0, 10)})`,
   "",
-  `Out-of-sample = last ${pct(1 - split)} of each file. Hard stops, stop-first on ambiguous bars, SYMBOL_COSTS, 20-bar TTL, 2% risk.`,
+  `Out-of-sample = last ${pct(1 - split)} of each file. Hard stops, stop-first on ambiguous bars, SYMBOL_COSTS, 20-bar TTL (60 for Donchian), 2% risk.`,
   "Go-live gate: ≥100 OOS trades, expectancy ≥ 0.10R, t ≥ 2, PF ≥ 1.2, max DD ≤ 15%, OOS keeps ≥ 50% of in-sample expectancy, Monte Carlo breach odds.",
   "",
   `**Passed the gate: ${rows.filter((r) => r.pass && !r.setup.startsWith("random")).length} of ${rows.filter((r) => !r.setup.startsWith("random")).length} setup × market runs.**`,

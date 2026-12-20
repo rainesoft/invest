@@ -215,6 +215,49 @@ of this proves a positive edge: Step 2 (history backfill and per-setup backtests
 - agent-trade still widens stops when executing (E1) and manages positions on bar closes. Align both with
   hard stops before live trading.
 
+## Step 2 results: setup backtests on MetaApi history (20 Dec 2026)
+
+`backtest-research` runs on XAUUSD, XAGUSD, US30, UKOIL, USOIL, BTCUSD and ETHUSD. Hard stops, stop
+first on ambiguous bars, SYMBOL_COSTS, rules fixed before the runs. The table shows the last 30% of each
+file (out-of-sample), pooled across symbols.
+
+| Timeframe (history) | Setup | Trades | Win rate | R per trade | t | PF |
+|---|---|---|---|---|---|---|
+| 30m (2 y) | best: S/R flip retest + trend | 725 | 38% | −0.05 | −1.1 | 0.92 |
+| 30m (2 y) | random entries (baseline) | 1,000 | 38% | −0.16 | −4.1 | 0.76 |
+| 30m (2 y) | liquidity sweep | 2,313 | 25% | −0.33 | −9.3 | 0.63 |
+| 30m (2 y) | range fade | 1,305 | 26% | −0.31 | −6.8 | 0.65 |
+| 1h (2 y) | best: trend pullback | 609 | 32% | −0.06 | −0.9 | 0.92 |
+| 4h (6 y) | Donchian breakout + trend | 300 | 32% | +0.17 | 1.6 | 1.24 |
+| 4h (6 y) | random entries (baseline) | 321 | 41% | 0.00 | 0.0 | 1.00 |
+| **1d (up to 10 y)** | **Donchian breakout** | **108** | **46%** | **+0.57** | **3.2** | **2.06** |
+| 1d (up to 10 y) | Donchian breakout + trend | 79 | 47% | +0.63 | 3.0 | 2.18 |
+| 1d (up to 10 y) | random entries (baseline) | 100 | 33% | −0.24 | −2.1 | 0.64 |
+
+No single setup × market run passed the gate (0 of 84 on 30m/1h, 0 of 48 on 4h, 0 of 56 daily).
+
+What the runs show:
+
+1. **Intraday setups have no edge after costs.** On 30m and 1h no setup beats random entries. Liquidity
+   sweeps and range fades, the setups the agents cite most, lose more than random. Costs alone are 0.1 to
+   0.35R per trade.
+2. **Trend following on daily bars is the one candidate.** The 55-day Donchian breakout (2 ATR stop, 3R
+   target) pools to +0.57R over 108 trades with t 3.2. That meets the headline gate numbers, but only
+   pooled: no market has 100 trades.
+3. **It is a metals and crypto result.** Out of sample, XAUUSD (+1.33R, t 2.9), XAGUSD, BTCUSD and ETHUSD
+   are positive. US30, USOIL and UKOIL are flat to negative. The out-of-sample years (about 2023–2026)
+   include the gold, silver and bitcoin bull runs, and the best walk-forward folds are the latest ones.
+   This is the regime where trend following does best, so the result is likely to overstate what comes
+   next.
+4. **4h is weaker but has the same sign** (+0.17R with the trend filter; XAUUSD +0.70R, t 2.4, 44 trades).
+
+Next for this candidate, before any live use:
+
+- test it on more markets (FX majors, other indices) to get several hundred trades and see whether it
+  survives outside the 2023–26 metals and crypto trend;
+- run it in shadow (no orders) and score it with `live-scoring.ts`;
+- retire the intraday fade and sweep setups as published signals, or label them clearly as unproven.
+
 ## Recommended next steps, in order
 
 1. ~~Remove TP manufacturing (S1)~~ Done in agent-day (Step 1 above). Compare segment expectancy before and
@@ -233,7 +276,7 @@ of this proves a positive edge: Step 2 (history backfill and per-setup backtests
    signals.
 10. ~~Hard stops, wrong-side limits (V1), analyst cooldown (V2)~~ Done. Still to do: grade analyst
     proposals with `live-scoring.ts`, and add a market-data cron (V3).
-11. **Step 2 (tooling built, first run pending):** `packages/backtest/setups.ts` writes the four setups the
+11. **Step 2 (done, see the results above):** `packages/backtest/setups.ts` writes the four setups the
     agents describe (trend pullback, S/R flip retest, range fade, liquidity sweep, plus trend-filtered
     variants) as fixed rules with structural stops and targets and the 1.5 net R:R floor. The
     `backtest-research` workflow downloads 1–2 years of MetaApi 30m and 1h history and runs every setup per
