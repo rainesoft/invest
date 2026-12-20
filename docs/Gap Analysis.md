@@ -184,6 +184,11 @@ The data also shows which of the P1 fixes above matter most.
      `edge_shadow = true`, so it is not published or sent to Telegram. It is still scored, so a segment
      that recovers is re-enabled automatically.
    - **Manual runs:** bypass the gate.
+   - **Since 20 Dec 2026 (evidence-first publishing):** after the Step 2 backtests found no edge in the
+     agents' setups, the default is `SIGNAL_PUBLISH_MODE=evidence`. Only PROVEN segments (30+ scored
+     trades, t ≥ 2) publish; every other signal is shadow-only. Setting `SIGNAL_PUBLISH_MODE=probation`
+     restores the rule above, and adds `[UNPROVEN]` to every published signal that isn't proven. Shadow
+     rows are also excluded from the landing page and the vault track record.
 4. **Honest weekly post-mortem.** It reports filled trades, unfilled orders, expectancy per trade, t-stat
    and total costs.
 5. **agent-news fast path fixed.** Its insert used the column `source_agent`, which does not exist, so every

@@ -94,6 +94,7 @@ export default async function LandingPage() {
     .from('trade_opportunities')
     .select('*')
     .eq('status', 'WON')
+    .eq('edge_shadow', false) // shadow signals were never published
     .or('ai_summary.ilike.%[S-Tier]%,ai_summary.ilike.%[A-Tier]%')
     .order('created_at', { ascending: false })
     .limit(1);
@@ -108,6 +109,7 @@ export default async function LandingPage() {
       .from('trade_opportunities')
       .select('*')
       .not('status', 'eq', 'LOST')
+      .eq('edge_shadow', false)
       .lte('created_at', publicBefore)
       .or('ai_summary.ilike.%[S-Tier]%,ai_summary.ilike.%[A-Tier]%')
       .order('created_at', { ascending: false })

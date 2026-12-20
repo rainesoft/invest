@@ -10,7 +10,7 @@ import { runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
 import { validateLevels } from "../../../packages/strategy/levels.ts";
-import { edgeDecision, fetchSegmentStats } from "../../../packages/strategy/edge-gate.ts";
+import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
@@ -2258,8 +2258,9 @@ serve(async (req) => {
           ].filter(Boolean).join(" | ");
 
           // Edge gate: see packages/strategy/edge-gate.ts.
-          const edge = isManual ? null : edgeDecision(
+          const edge = isManual ? null : publishDecision(
             await fetchSegmentStats(supabase, { source: "agent-swing", symbol: symbol as string, timeframe, side: dbSide }).catch(() => null),
+            publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
           );
           const edgeShadow = edge ? !edge.publish : false;
 
@@ -2292,7 +2293,7 @@ serve(async (req) => {
               },
               risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''} | ATR ${snapshot.atr_14}`,
               confidence: adjustedConfidence,
-              ai_summary: aiSummary,
+              ai_summary: `${edge?.label ?? ""}${aiSummary}`,
               ai_risks: edgeShadow ? edge!.reason : "Managed by agent-risk",
               trace_id: traceId,
             };
