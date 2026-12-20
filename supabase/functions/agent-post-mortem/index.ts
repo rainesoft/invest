@@ -22,6 +22,7 @@ async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HT
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
     await fetch(url, {
+      signal: AbortSignal.timeout(10_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -219,7 +220,7 @@ serve(async (req) => {
             if (!sig.take_profit || !sig.stop_loss) continue;
             const startTime = new Date(sig.created_at).toISOString();
             const url = `${META_BASE_URL}/users/current/accounts/${META_ACCOUNT}/historical-market-data/symbols/${sig.symbol}/candles/1h?startTime=${startTime}&limit=100`;
-            const res = await fetch(url, { headers: { "auth-token": META_TOKEN } });
+            const res = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: { "auth-token": META_TOKEN } });
             if (!res.ok) continue;
             const candles = await res.json();
 

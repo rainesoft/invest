@@ -30,6 +30,7 @@ async function notifyTelegram(htmlText: string) {
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
     await fetch(url, {
+      signal: AbortSignal.timeout(10_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

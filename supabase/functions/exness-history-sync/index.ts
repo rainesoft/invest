@@ -83,6 +83,7 @@ serve(async (req) => {
     try {
       const accountInfoUrl = `${baseUrl}/users/current/accounts/${masterAccountId}/account-information`;
       const accountRes = await fetch(accountInfoUrl, {
+        signal: AbortSignal.timeout(20_000),
         headers: { "auth-token": masterToken },
       });
 
@@ -228,6 +229,7 @@ serve(async (req) => {
     let historyDeals = [];
     try {
       let historyResponse = await fetch(historyUrl, {
+        signal: AbortSignal.timeout(20_000),
         headers: { "auth-token": masterToken },
       });
 
@@ -236,6 +238,7 @@ serve(async (req) => {
         console.warn(`[History Sync] MetaAPI responded with ${historyResponse.status}. Retrying in 1.5s...`);
         await new Promise((r) => setTimeout(r, 1500));
         historyResponse = await fetch(historyUrl, {
+          signal: AbortSignal.timeout(20_000),
           headers: { "auth-token": masterToken },
         });
       }
@@ -351,7 +354,7 @@ serve(async (req) => {
               try {
                 // Fetch the live position to get openPrice and current takeProfit
                 const posUrl = `${baseUrl}/users/current/accounts/${masterAccountId}/positions/${runnerTrade.meta_api_order_id}`;
-                const posRes = await fetch(posUrl, { headers: { "auth-token": masterToken } });
+                const posRes = await fetch(posUrl, { signal: AbortSignal.timeout(20_000), headers: { "auth-token": masterToken } });
 
                 if (posRes.ok) {
                   const pos = await posRes.json();

@@ -477,6 +477,7 @@ Free accounts see signals ${escapeMd(String(FREE_SIGNAL_DELAY_HOURS))}\\+ hours 
       const telegramUrl = `https://api.telegram.org/bot${CENTRAL_TELEGRAM_BOT_TOKEN}/sendMessage`;
       const broadcastPromises = sends.map(async (send) => {
         const response = await fetch(telegramUrl, {
+          signal: AbortSignal.timeout(10_000),
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -566,6 +567,7 @@ _${reason}_
 
       const telegramUrl = `https://api.telegram.org/bot${CENTRAL_TELEGRAM_BOT_TOKEN}/sendMessage`;
       const response = await fetch(telegramUrl, {
+        signal: AbortSignal.timeout(10_000),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

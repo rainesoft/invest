@@ -115,6 +115,7 @@ serve(async (req) => {
             ].join("\n");
 
             fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+              signal: AbortSignal.timeout(10_000),
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ chat_id: tgChat, text: alertText, parse_mode: "HTML" })
