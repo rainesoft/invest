@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { requireAdmin } from '@lib/require-admin';
+import { parseJsonBody, uuidSchema } from '@lib/validation';
+
+const Body = z.object({ requestId: uuidSchema });
 
 const NEXT_PUBLIC_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 
@@ -8,11 +12,9 @@ export async function POST(req: Request) {
     const { response } = await requireAdmin(req);
     if (response) return response;
 
-    const { requestId } = await req.json();
-    
-    if (!requestId) {
-      return NextResponse.json({ error: 'Missing request ID' }, { status: 400 });
-    }
+    const parsed = await parseJsonBody(req, Body);
+    if (parsed.response) return parsed.response;
+    const { requestId } = parsed.data;
 
     const adminSecret = process.env.ADMIN_SECRET_KEY;
     if (!adminSecret) {

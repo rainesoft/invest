@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic';
 
 // Initialize Supabase with Service Role Key to bypass RLS
 const supabaseAdmin = lazyServiceClient({
-  global: { fetch: (url, options) => fetch(url, { ...options, cache: 'no-store' }) }
+  global: { fetch: (url, options) => fetch(url, { ...options, cache: 'no-store', signal: options?.signal ?? AbortSignal.timeout(10_000) }) }
 });
 
 export async function GET(request: Request) {

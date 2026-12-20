@@ -23,6 +23,7 @@ async function sendEmail(to: string, subject: string, html: string) {
 
   try {
     const res = await fetch("https://api.resend.com/emails", {
+      signal: AbortSignal.timeout(10_000),
       method: "POST",
       headers: {
         "Content-Type": "application/json",

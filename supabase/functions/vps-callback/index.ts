@@ -1,9 +1,10 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 serve(async (req) => {
   try {
-    if (req.headers.get("x-vps-secret") !== Deno.env.get("VPS_SECRET_KEY")) {
+    if (!(await safeEqual(req.headers.get("x-vps-secret"), Deno.env.get("VPS_SECRET_KEY")))) {
       return new Response("Unauthorized", { status: 401 });
     }
     const url = new URL(req.url);
@@ -114,6 +115,7 @@ serve(async (req) => {
             ].join("\n");
 
             fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+              signal: AbortSignal.timeout(10_000),
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ chat_id: tgChat, text: alertText, parse_mode: "HTML" })

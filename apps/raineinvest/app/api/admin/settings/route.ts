@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { supabaseServer } from '@lib/supabase-server';
+import { parseJsonBody } from '@lib/validation';
+
+const Body = z.object({ auto_trading_enabled: z.boolean() });
 
 export async function GET(request: Request) {
   try {
@@ -37,8 +41,9 @@ export async function POST(request: Request) {
     const { data: userData } = await supabase.from('users').select('is_admin').eq('id', user.id).single();
     if (!userData?.is_admin) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
-    const body = await request.json();
-    const isEnabled = Boolean(body.auto_trading_enabled);
+    const parsed = await parseJsonBody(request, Body);
+    if (parsed.response) return parsed.response;
+    const isEnabled = parsed.data.auto_trading_enabled;
 
     const { error } = await supabase
       .from('system_settings')
