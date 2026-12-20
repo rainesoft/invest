@@ -1,7 +1,10 @@
 // Runs under Node >= 22.18 (`node --test packages/strategy/*.test.ts`) and Deno (`deno test`).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { closedBars, netRewardRisk, orderTypeFor, repeatBlock, trendDisagreement } from "./signal-discipline.ts";
+import {
+  closedBars, concentrationBlock, concentrationSymbols, correlationGroupOf, isLiveSignal, netRewardRisk, orderTypeFor,
+  repeatBlock, structuralLimitEntry, trendDisagreement,
+} from "./signal-discipline.ts";
 
 test("closedBars drops only the bar still forming", () => {
   const bars = [{ t: "2026-12-18T14:00:00Z" }, { t: "2026-12-18T14:30:00Z" }];
@@ -45,4 +48,56 @@ test("one live idea per symbol and side, and a cooldown after a loss", () => {
   assert.equal(repeatBlock([oldLoss], now), null);
   assert.equal(repeatBlock([won], now), null);
   assert.equal(repeatBlock([{ ...live, status: "REJECTED" }], now), null);
+});
+
+test("repeatBlock ignores expired signals the scorer has not reached yet", () => {
+  const expired = { created_at: "2026-12-18T17:31:00Z", status: "EXPIRED", scored_at: null, r_multiple: null, closed_at: null };
+  assert.equal(repeatBlock([expired], new Date("2026-12-21T08:00:00Z")), null);
+  const approved = { ...expired, status: "APPROVED" };
+  assert.match(String(repeatBlock([approved], new Date("2026-12-18T18:00:00Z"))), /still live/);
+});
+
+test("isLiveSignal: only unscored APPROVED, PENDING_APPROVAL and ACTIVE rows are live", () => {
+  assert.equal(isLiveSignal({ status: "ACTIVE", scored_at: null }), true);
+  assert.equal(isLiveSignal({ status: "PENDING_APPROVAL", scored_at: null }), true);
+  assert.equal(isLiveSignal({ status: "ACTIVE", scored_at: "2026-12-18T20:00:00Z" }), false);
+  for (const status of ["EXPIRED", "LOST", "WON", "REJECTED", null]) {
+    assert.equal(isLiveSignal({ status, scored_at: null }), false);
+  }
+});
+
+test("structuralLimitEntry keeps the model's level only on the passive side, inside the stop and reach", () => {
+  // Short: price 3645, stop 3670, ATR 9. The FVG at 3652 is above the price and below the stop.
+  assert.equal(structuralLimitEntry("SHORT", 3645, 3670, 3652, 9), 3652);
+  assert.equal(structuralLimitEntry("SHORT", 3645, 3670, 3640, 9), null); // below the price: not a sell limit
+  assert.equal(structuralLimitEntry("SHORT", 3645, 3670, 3656, 9), null); // 11 away: beyond one ATR
+  assert.equal(structuralLimitEntry("SHORT", 3645, 3650, 3652, 9), null); // beyond the stop
+  // Long mirrors it.
+  assert.equal(structuralLimitEntry("LONG", 87.5, 87.0, 87.3, 0.3), 87.3);
+  assert.equal(structuralLimitEntry("LONG", 87.5, 87.0, 87.6, 0.3), null);
+  assert.equal(structuralLimitEntry("LONG", 87.5, 87.0, undefined, 0.3), null);
+  assert.equal(structuralLimitEntry("LONG", 87.5, 87.0, Number.NaN, 0.3), null);
+});
+
+test("correlation groups: metals, oil, indices and crypto; BTC is not a USD asset", () => {
+  assert.equal(correlationGroupOf("XAGUSD"), "PRECIOUS_METALS");
+  assert.equal(correlationGroupOf("USOIL"), "CRUDE_OIL");
+  assert.equal(correlationGroupOf("BTCUSD"), "CRYPTO");
+  assert.equal(correlationGroupOf("EURUSD"), null);
+  assert.deepEqual(concentrationSymbols("XAUUSD"), ["XAUUSD", "XAGUSD"]);
+  assert.deepEqual(concentrationSymbols("EURUSD"), ["EURUSD"]);
+});
+
+test("concentrationBlock: one live idea per symbol and per correlated group and side", () => {
+  const live = (symbol: string, side: string, status = "ACTIVE") =>
+    ({ symbol, side, source: "agent-day", status, scored_at: null, created_at: "2026-12-18T09:31:00Z" });
+  // The 18 Dec pattern: a gold short is live, then a silver short is proposed.
+  assert.match(String(concentrationBlock({ symbol: "XAGUSD", side: "SHORT" }, [live("XAUUSD", "SHORT")])), /correlated XAUUSD/);
+  // The opposite side on a correlated symbol is a different bet.
+  assert.equal(concentrationBlock({ symbol: "XAGUSD", side: "LONG" }, [live("XAUUSD", "SHORT")]), null);
+  // Same symbol, either side, any agent.
+  assert.match(String(concentrationBlock({ symbol: "XAUUSD", side: "LONG" }, [live("XAUUSD", "SHORT")])), /still live/);
+  // Over signals do not count, and unrelated symbols never block.
+  assert.equal(concentrationBlock({ symbol: "XAGUSD", side: "SHORT" }, [live("XAUUSD", "SHORT", "EXPIRED")]), null);
+  assert.equal(concentrationBlock({ symbol: "EURUSD", side: "SHORT" }, [live("XAUUSD", "SHORT")]), null);
 });
