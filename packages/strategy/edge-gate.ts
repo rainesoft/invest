@@ -91,18 +91,81 @@ export async function fetchSegmentStats(
 /**
  * Publication policy on top of the edge verdict (20 Dec 2026, docs/Gap Analysis.md Step 2 results).
  *
- * - EVIDENCE (default): publish only PROVEN segments. Backtests of the setups the agents trade found
- *   no edge after costs, so an untested or break-even segment is shadow-only (stored and scored,
- *   never published, broadcast or executed) until its own scored record proves it.
- * - PROBATION: the earlier policy (publish unless reliably negative). Every published signal that
- *   is not PROVEN carries an "[UNPROVEN]" label so subscribers can see it has no track record.
+ * Modes (SIGNAL_PUBLISH_MODE function secret):
+ * - EVIDENCE (default, "evidence"): publish only what the evidence supports, per policy below.
+ *   Everything else is shadow-only (stored and scored, never published, broadcast or executed).
+ * - PROBATION ("probation"): the earlier policy (publish unless reliably negative). Every published
+ *   signal that is not PROVEN carries an "[UNPROVEN]" label so subscribers can see it has no record.
+ * - OFF ("off" or "shadow"): kill switch. Nothing publishes; every signal is shadow-only.
  *
- * Switch with the SIGNAL_PUBLISH_MODE function secret ("evidence" or "probation").
+ * Policies (chosen from the segment's source and timeframe, see publishPolicyFor):
+ * - AGENT: LLM agents (agent-day 30m, agent-news fast path, agent-swing) and anything unknown.
+ *   The Step 2 backtests found no edge after costs in the setups they trade, so in EVIDENCE mode a
+ *   segment publishes only once its own live record passes the full go-live gate of
+ *   docs/Backtesting.md (GO_LIVE_*: 100+ trades, expectancy >= 0.10R, t >= 2). There is no
+ *   shorter "30 trades" shortcut.
+ * - RULE_TREND: the fixed daily Donchian breakout from rule-signals (source RULE_TREND_SOURCE, 1d).
+ *   On a backtest-qualified symbol (RULE_TREND_SYMBOLS) it publishes from the first signal, and the
+ *   live record switches a side off once it has RULE_LIVE_REVIEW_TRADES+ trades with negative
+ *   expectancy (or is reliably negative per edgeDecision). On any other symbol it needs the full
+ *   go-live gate on its own live record, like an agent.
  */
-export type PublishMode = "EVIDENCE" | "PROBATION";
+export type PublishMode = "EVIDENCE" | "PROBATION" | "OFF";
 
 export function publishModeFrom(value: string | null | undefined): PublishMode {
-  return String(value ?? "").trim().toLowerCase() === "probation" ? "PROBATION" : "EVIDENCE";
+  const v = String(value ?? "").trim().toLowerCase();
+  if (v === "probation") return "PROBATION";
+  if (v === "off" || v === "shadow") return "OFF";
+  return "EVIDENCE";
+}
+
+/** Go-live gate (docs/Backtesting.md): what a segment's own record must show before it publishes. */
+export const GO_LIVE_TRADES = 100;
+export const GO_LIVE_EXPECTANCY_R = 0.10;
+export const GO_LIVE_T = 2;
+
+export function passesGoLiveGate(stats: SegmentStats | null | undefined): boolean {
+  const n = Number(stats?.trades ?? 0);
+  const e = stats?.expectancy_r == null ? null : Number(stats.expectancy_r);
+  const t = stats?.t_stat == null ? null : Number(stats.t_stat);
+  return n >= GO_LIVE_TRADES && e !== null && e >= GO_LIVE_EXPECTANCY_R && t !== null && t >= GO_LIVE_T;
+}
+
+/** Source written by supabase/functions/rule-signals (daily 55-bar Donchian breakout, 2 ATR, 3R). */
+export const RULE_TREND_SOURCE = "rule-donchian";
+export const RULE_TREND_TIMEFRAME = "1d";
+
+/**
+ * Symbols on which the daily Donchian breakout may publish before it has a live record. Reviewed
+ * list; change it only with a new out-of-sample backtest.
+ *
+ * docs/Gap Analysis.md, Step 2 results (20 Dec 2026), last 30% of each file out of sample:
+ * - XAUUSD: +1.33R per trade, t 2.9. The only market reported with expectancy >= 0.10R and t >= 2.
+ *   It has fewer than 100 trades on its own (the 100-trade gate was met only pooled: 108 trades,
+ *   +0.57R, t 3.2), so this is the closest any market came to the gate, not a full pass.
+ * - XAGUSD, BTCUSD, ETHUSD: reported only as "positive", with no per-market t-stat, so they are
+ *   not included. They keep running in shadow and can publish through the go-live gate on their
+ *   own live record.
+ * - US30, USOIL, UKOIL and the 21-market follow-up (FX, indices): flat to negative. Excluded.
+ * The doc also warns the out-of-sample years include the gold bull run, so the live record
+ * (RULE_LIVE_REVIEW_TRADES) is the real test.
+ */
+export const RULE_TREND_SYMBOLS: readonly string[] = ["XAUUSD"];
+
+/** Live trades after which a negative expectancy switches a backtest-qualified rule segment off. */
+export const RULE_LIVE_REVIEW_TRADES = 20;
+
+export type PublishPolicy = "AGENT" | "RULE_TREND";
+
+export interface PublishSegment {
+  source: string;
+  symbol: string;
+  timeframe: string;
+}
+
+export function publishPolicyFor(seg: PublishSegment | null | undefined): PublishPolicy {
+  if (!seg) return "AGENT";
+  return seg.source === RULE_TREND_SOURCE && seg.timeframe.toLowerCase() === RULE_TREND_TIMEFRAME ? "RULE_TREND" : "AGENT";
 }
 
 export interface PublishDecision extends EdgeDecision {
@@ -110,19 +173,49 @@ export interface PublishDecision extends EdgeDecision {
   label: string;
 }
 
-export function publishDecision(stats: SegmentStats | null | undefined, mode: PublishMode = "EVIDENCE"): PublishDecision {
+/**
+ * Publish or shadow one signal. `segment` picks the policy; without it the AGENT policy applies,
+ * so callers that do not pass it (agent-day, agent-swing, agent-news) get the strict gate.
+ */
+export function publishDecision(
+  stats: SegmentStats | null | undefined,
+  mode: PublishMode = "EVIDENCE",
+  segment?: PublishSegment | null,
+): PublishDecision {
   const d = edgeDecision(stats);
-  if (d.verdict === "PROVEN") return { ...d, label: "" };
-  if (mode === "EVIDENCE") {
-    const n = Number(stats?.trades ?? 0);
+  const n = Number(stats?.trades ?? 0);
+  const e = stats?.expectancy_r == null ? null : Number(stats.expectancy_r);
+  const fmt = (x: number | null) => (x === null ? "n/a" : x.toFixed(2));
+  const shadow = (reason: string): PublishDecision => ({ ...d, publish: false, label: "", reason });
+
+  if (mode === "OFF") return shadow(`Publishing is off (SIGNAL_PUBLISH_MODE=off). ${d.reason}`);
+
+  const policy = publishPolicyFor(segment);
+  if (policy === "RULE_TREND" && RULE_TREND_SYMBOLS.includes(segment!.symbol.toUpperCase())) {
+    if (d.verdict === "SHADOW") return shadow(d.reason);
+    if (n >= RULE_LIVE_REVIEW_TRADES && e !== null && e < 0) {
+      return shadow(
+        `Live record turned this rule off: ${fmt(e)}R per trade over ${n} live trades ` +
+          `(review after ${RULE_LIVE_REVIEW_TRADES}). Kept in shadow until it recovers.`,
+      );
+    }
     return {
       ...d,
-      publish: false,
+      publish: true,
       label: "",
-      reason: d.verdict === "SHADOW"
-        ? d.reason
-        : `Shadow until proven: ${n} scored trades in this segment, needs ${MIN_TRADES}+ with t >= ${PROVEN_T}. ${d.reason}`,
+      reason: `Backtest-qualified daily trend rule on ${segment!.symbol.toUpperCase()}; live record ${n} trades, ${fmt(e)}R.`,
     };
   }
-  return { ...d, label: d.publish ? "[UNPROVEN] " : "" };
+
+  if (mode === "PROBATION") return { ...d, label: d.publish && d.verdict !== "PROVEN" ? "[UNPROVEN] " : "" };
+
+  if (passesGoLiveGate(stats)) {
+    return { ...d, publish: true, label: "", reason: `Passed the go-live gate: ${d.reason}` };
+  }
+  return shadow(
+    d.verdict === "SHADOW"
+      ? d.reason
+      : `Shadow until proven: ${n} scored trades in this segment, needs ${GO_LIVE_TRADES}+ with ` +
+        `expectancy >= ${GO_LIVE_EXPECTANCY_R}R and t >= ${GO_LIVE_T}. ${d.reason}`,
+  );
 }
