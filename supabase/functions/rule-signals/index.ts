@@ -4,6 +4,7 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { fetchPaperBars } from "../../../packages/execution/index.ts";
 import { closedBars } from "../../../packages/strategy/signal-discipline.ts";
 import { donchianBreakout } from "../../../packages/backtest/setups.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
  * Shadow test of the daily Donchian breakout (docs/Gap Analysis.md, Step 2 results).
@@ -28,8 +29,8 @@ serve(async (req) => {
   if (!url || !key) return json({ ok: false, error: "Missing env vars" }, 500);
 
   const cronSecret = Deno.env.get("CRON_SECRET");
-  const authorized = req.headers.get("Authorization") === `Bearer ${key}` ||
-    Boolean(cronSecret && req.headers.get("x-cron-secret") === cronSecret);
+  const authorized = (await safeEqual(req.headers.get("Authorization"), `Bearer ${key}`)) ||
+    Boolean(cronSecret && await safeEqual(req.headers.get("x-cron-secret"), cronSecret));
   if (!authorized) return json({ error: "Unauthorized" }, 401);
 
   const body = await req.json().catch(() => ({}));

@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { llmJson, hasLlmKey, isLlmCreditError } from "../../../packages/core/llm/index.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -254,6 +255,7 @@ async function notify(text: string) {
   if (!TG_TOKEN || !TG_CHAT) return;
   const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
   await fetch(url, {
+    signal: AbortSignal.timeout(10_000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -286,6 +288,7 @@ async function mtPost(path: string, body: any) {
 async function mtGet(path: string) {
   const url = `https://mt-client-api-v1.${REGION}.agiliumtrade.ai/users/current/accounts/${META_ACCOUNT}${path}`;
   const res = await fetch(url, {
+    signal: AbortSignal.timeout(20_000),
     headers: {
       "auth-token": META_TOKEN,
       "Accept": "application/json",
@@ -339,6 +342,7 @@ async function verifyWithTavily(query: string): Promise<string | null> {
   if (!TAVILY_API_KEY) return null;
   try {
     const res = await fetch("https://api.tavily.com/search", {
+      signal: AbortSignal.timeout(60_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -372,9 +376,9 @@ serve(async (req) => {
   const cronSecretHeader = req.headers.get("x-cron-secret");
   const cronSecretEnv = Deno.env.get("CRON_SECRET");
 
-  const isCronAuthorized = cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv;
-  const isBearerAuthorized = authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
-  const isWebhookAuthorized = WEBHOOK_SECRET && secret === WEBHOOK_SECRET;
+  const isCronAuthorized = Boolean(cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv));
+  const isBearerAuthorized = Boolean(SUPABASE_SERVICE_ROLE_KEY) && await safeEqual(authHeader, `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`);
+  const isWebhookAuthorized = Boolean(WEBHOOK_SECRET) && await safeEqual(secret, WEBHOOK_SECRET);
 
   if (!isCronAuthorized && !isBearerAuthorized && !isWebhookAuthorized) {
     return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), { status: 401 });
@@ -393,7 +397,7 @@ serve(async (req) => {
     });
 
     // 1. Fetch Forex Factory JSON
-    const ffResponse = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json");
+    const ffResponse = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json", { signal: AbortSignal.timeout(10_000) });
     if (!ffResponse.ok) throw new Error("Failed to fetch Forex Factory calendar");
     const events = await ffResponse.json();
 
@@ -597,6 +601,7 @@ serve(async (req) => {
             try {
               console.log(`[Macro Scout] [Trace: ${traceId}] Querying Tavily: "${query}"...`);
               const tavilyRes = await fetch("https://api.tavily.com/search", {
+                signal: AbortSignal.timeout(60_000),
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -634,7 +639,7 @@ serve(async (req) => {
 
         for (const feedUrl of rssFeeds) {
           try {
-            const rssRes = await fetch(feedUrl);
+            const rssRes = await fetch(feedUrl, { signal: AbortSignal.timeout(10_000) });
             if (rssRes.ok) {
               const xml = await rssRes.text();
               const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];

@@ -246,6 +246,7 @@ async function notifyTelegram(htmlText: string) {
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
     await fetch(url, {
+      signal: AbortSignal.timeout(10_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: TG_CHAT, text: htmlText, parse_mode: "HTML", disable_web_page_preview: true }),
@@ -1404,7 +1405,7 @@ for (const [orderId, trade] of orderMap) {
              } else {
                  const posRes = await fetch(
                    `${META_API_BASE_URL}/users/current/accounts/${META_API_ACCOUNT_ID}/positions/${orderId}`,
-                   { headers: { "auth-token": META_API_TOKEN } }
+                   { signal: AbortSignal.timeout(20_000), headers: { "auth-token": META_API_TOKEN } }
                  );
 
                  if (!posRes.ok) {
@@ -1901,6 +1902,7 @@ for (const [orderId, trade] of orderMap) {
           const lines = [`📐 <b>Position Manager — SL Updates</b>`, ``, ...moves.map(m => `• <b>${m.symbol}</b> ${m.action}: ${m.from} → <b>${m.to}</b>`)];
           if (errors.length > 0) lines.push(``, `⚠️ ${errors.length} errors`);
           await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
+            signal: AbortSignal.timeout(10_000),
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ chat_id: TG_CHAT, text: lines.join("\n"), parse_mode: "HTML" }),

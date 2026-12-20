@@ -5,6 +5,7 @@ import { barsFromPtiRows } from "../../../packages/backtest/data.ts";
 import { scoreOpportunity, timeframeMs, type LiveScore } from "../../../packages/backtest/live-scoring.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 import { resolveProposal, type OutcomeBar } from "../../../packages/strategy/analyst-outcome.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
  * Scores open managed-analyst proposals (invest.analyst_proposals) against the cached
@@ -201,8 +202,8 @@ serve(async (req) => {
   const cronSecretEnv = Deno.env.get("CRON_SECRET");
   
   const isAuthorized = 
-    authHeader === `Bearer ${key}` || 
-    (cronSecretHeader && cronSecretEnv && cronSecretHeader === cronSecretEnv);
+    (await safeEqual(authHeader, `Bearer ${key}`)) ||
+    Boolean(cronSecretHeader && cronSecretEnv && await safeEqual(cronSecretHeader, cronSecretEnv));
 
   if (!isAuthorized) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });

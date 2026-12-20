@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { withSolvencyVerdict } from "../../../packages/core/treasury.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -27,9 +28,9 @@ serve(async (req) => {
     const adminSecretHeader = req.headers.get("x-admin-secret");
 
     const isAuthorized =
-      authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` ||
-      (cronSecretHeader && CRON_SECRET && cronSecretHeader === CRON_SECRET) ||
-      (adminSecretHeader && ADMIN_SECRET && adminSecretHeader === ADMIN_SECRET);
+      (await safeEqual(authHeader, `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`)) ||
+      Boolean(cronSecretHeader && CRON_SECRET && await safeEqual(cronSecretHeader, CRON_SECRET)) ||
+      Boolean(adminSecretHeader && ADMIN_SECRET && await safeEqual(adminSecretHeader, ADMIN_SECRET));
 
     if (!isAuthorized) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
