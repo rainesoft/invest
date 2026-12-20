@@ -32,6 +32,9 @@ interface Open extends Pending {
   fillIndex: number;
   fillPrice: number;
   risk: number;
+  /** PARTIAL_BREAKEVEN only: TP1 level when it applies to this trade, and the leg closed there. */
+  tp1?: number;
+  partial?: { index: number; price: number };
 }
 
 type ExitReason = NonNullable<TradeRecord["exitReason"]>;
@@ -62,21 +65,36 @@ function fillPrice(signal: Signal, bar: Bar): number | null {
   return bar.l <= entry ? Math.min(bar.o, entry) : null;
 }
 
+/**
+ * Levels that override the signal's for one exit check (managed exits): the target (TP1 before
+ * the partial) or a breakeven stop, which is always enforced intrabar.
+ */
+interface LevelOverride {
+  tp?: number;
+  breakevenStop?: number;
+}
+
 /** Decide whether `bar` closes the open trade, and at what price. */
 function exitOnBar(
   pos: Open,
   bar: Bar,
   isFillBar: boolean,
   cfg: BacktestConfig,
+  override?: LevelOverride,
 ): { price: number; reason: ExitReason } | null {
-  const { side, takeProfit: tp, stop } = pos.signal;
+  const { side, stop } = pos.signal;
+  const tp = override?.tp ?? pos.signal.takeProfit;
   const long = side === "LONG";
-  const intraLevel = cfg.stopMode === "INTRABAR"
+  const be = override?.breakevenStop;
+  const stopMode = be === undefined ? cfg.stopMode : "INTRABAR";
+  const intraLevel = be !== undefined
+    ? be
+    : stopMode === "INTRABAR"
     ? stop
     : long
     ? stop - cfg.catastrophicMultiple * pos.risk
     : stop + cfg.catastrophicMultiple * pos.risk;
-  const intraReason: ExitReason = cfg.stopMode === "INTRABAR" ? "STOP_INTRABAR" : "CATASTROPHIC";
+  const intraReason: ExitReason = be !== undefined ? "BREAKEVEN" : stopMode === "INTRABAR" ? "STOP_INTRABAR" : "CATASTROPHIC";
 
   // A fill that happened intrabar (limit/stop order) has an unknown position within the bar.
   const intrabarFill = isFillBar && pos.signal.entryType !== "MARKET";
@@ -96,7 +114,56 @@ function exitOnBar(
   }
   if (intraHit) return { price: intraLevel, reason: intraReason };
   if (tpHit) return { price: tp, reason: "TAKE_PROFIT" };
-  if (cfg.stopMode === "BAR_CLOSE" && (long ? bar.c <= stop : bar.c >= stop)) return { price: bar.c, reason: "STOP_CLOSE" };
+  if (stopMode === "BAR_CLOSE" && (long ? bar.c <= stop : bar.c >= stop)) return { price: bar.c, reason: "STOP_CLOSE" };
+  return null;
+}
+
+/** Share closed at TP1 under the PARTIAL_BREAKEVEN policy, or null for a single exit. */
+function partialFraction(cfg: BacktestConfig): number | null {
+  const p = cfg.exitPolicy;
+  if (!p || p.kind !== "PARTIAL_BREAKEVEN") return null;
+  const f = p.fraction ?? 0.5;
+  if (!(f > 0 && f < 1)) throw new RangeError("exitPolicy.fraction must be in (0, 1)");
+  return f;
+}
+
+/** TP1 for this fill when it is usable: strictly between the fill price and the final target. */
+function usableTp1(signal: Signal, fill: number): number | undefined {
+  const t1 = signal.takeProfit1;
+  if (t1 === undefined || !Number.isFinite(t1)) return undefined;
+  const ok = signal.side === "LONG" ? fill < t1 && t1 < signal.takeProfit : signal.takeProfit < t1 && t1 < fill;
+  return ok ? t1 : undefined;
+}
+
+/**
+ * One bar of a PARTIAL_BREAKEVEN trade. Before TP1 it is the normal exit check with TP1 as the
+ * target: a stop (or a same-bar stop-and-TP1 under WORST) closes the whole position. On the bar
+ * that reaches TP1 the remainder's order of events is unknown, so it is resolved conservatively:
+ * a gap beyond the final target exits there at the open; otherwise a touch of the entry on that
+ * bar stops the rest at breakeven (WORST) before a touch of the final target counts.
+ * Mutates `pos.partial` when TP1 is taken.
+ */
+function managedExitOnBar(
+  pos: Open,
+  bar: Bar,
+  i: number,
+  isFillBar: boolean,
+  cfg: BacktestConfig,
+): { price: number; reason: ExitReason } | null {
+  if (pos.partial) return exitOnBar(pos, bar, isFillBar, cfg, { breakevenStop: pos.fillPrice });
+  const ex = exitOnBar(pos, bar, isFillBar, cfg, { tp: pos.tp1 });
+  if (!ex || ex.reason !== "TAKE_PROFIT") return ex;
+
+  pos.partial = { index: i, price: ex.price };
+  const long = pos.signal.side === "LONG";
+  const tp = pos.signal.takeProfit;
+  const be = pos.fillPrice;
+  if (long ? bar.o >= tp : bar.o <= tp) return { price: bar.o, reason: "TAKE_PROFIT" };
+  const beHit = long ? bar.l <= be : bar.h >= be;
+  const tpHit = long ? bar.h >= tp : bar.l <= tp;
+  if (beHit && tpHit) return cfg.sameBarPolicy === "BEST" ? { price: tp, reason: "TAKE_PROFIT" } : { price: be, reason: "BREAKEVEN" };
+  if (beHit) return { price: be, reason: "BREAKEVEN" };
+  if (tpHit) return { price: tp, reason: "TAKE_PROFIT" };
   return null;
 }
 
@@ -116,6 +183,7 @@ export function runBacktest(opts: RunOptions): BacktestResult {
     }
   }
 
+  const fraction = partialFraction(cfg);
   const trades: TradeRecord[] = [];
   const equity: EquityPoint[] = [];
   let eq = cfg.startingEquity;
@@ -143,15 +211,30 @@ export function runBacktest(opts: RunOptions): BacktestResult {
 
   const close = (pos: Open, exitIndex: number, price: number, reason: ExitReason) => {
     const long = pos.signal.side === "LONG";
-    const grossR = (long ? price - pos.fillPrice : pos.fillPrice - price) / pos.risk;
-    const costPrice = cfg.spread + ((pos.fillPrice + price) * cfg.slippageBps) / 10_000;
-    const costR = costPrice / pos.risk;
+    const legR = (px: number) => (long ? px - pos.fillPrice : pos.fillPrice - px) / pos.risk;
+    const legCost = (px: number) => cfg.spread + ((pos.fillPrice + px) * cfg.slippageBps) / 10_000;
+    let grossR: number;
+    let costR: number;
+    let outcome: TradeRecord["outcome"];
+    let partialExit: TradeRecord["partialExit"];
+    if (pos.partial && fraction !== null) {
+      // Two legs: `fraction` closed at TP1, the rest here. Costs are charged on each leg pro rata.
+      const p = pos.partial;
+      grossR = fraction * legR(p.price) + (1 - fraction) * legR(price);
+      costR = (fraction * legCost(p.price) + (1 - fraction) * legCost(price)) / pos.risk;
+      partialExit = { fraction, index: p.index, time: bars[p.index].t, price: p.price };
+      outcome = reason === "TAKE_PROFIT" ? "WON" : reason === "BREAKEVEN" ? (grossR - costR > 0 ? "WON" : "LOST") : outcomeFor(reason);
+    } else {
+      grossR = legR(price);
+      costR = legCost(price) / pos.risk;
+      outcome = outcomeFor(reason);
+    }
     const netR = grossR - costR;
     const ret = netR * cfg.riskPerTrade;
     eq = Math.max(0, eq * (1 + ret));
     trades.push({
       ...base(pos),
-      outcome: outcomeFor(reason),
+      outcome,
       fillIndex: pos.fillIndex,
       fillTime: bars[pos.fillIndex].t,
       fillPrice: pos.fillPrice,
@@ -165,6 +248,7 @@ export function runBacktest(opts: RunOptions): BacktestResult {
       ret,
       equityAfter: eq,
       barsHeld: exitIndex - pos.fillIndex + 1,
+      ...(partialExit ? { partialExit } : {}),
     });
     equity.push({ t: bars[exitIndex].t, equity: eq });
   };
@@ -187,6 +271,7 @@ export function runBacktest(opts: RunOptions): BacktestResult {
             noTrade(pending, "INVALID");
           } else {
             open = { ...pending, fillIndex: i, fillPrice: px, risk: Math.abs(px - stop) };
+            if (fraction !== null) open.tp1 = usableTp1(pending.signal, px);
           }
           pending = null;
         }
@@ -202,7 +287,7 @@ export function runBacktest(opts: RunOptions): BacktestResult {
         open = null;
         close(pos, i, bar.o, "TTL");
       } else {
-        const ex = exitOnBar(open, bar, isFillBar, cfg);
+        const ex = open.tp1 !== undefined ? managedExitOnBar(open, bar, i, isFillBar, cfg) : exitOnBar(open, bar, isFillBar, cfg);
         if (ex) {
           const pos: Open = open;
           open = null;

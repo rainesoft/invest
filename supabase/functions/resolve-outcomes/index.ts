@@ -2,7 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { barsFromPtiRows } from "../../../packages/backtest/data.ts";
-import { scoreOpportunity, timeframeMs, type LiveScore } from "../../../packages/backtest/live-scoring.ts";
+import { scoreManaged, scoreOpportunity, timeframeMs, type LiveScore } from "../../../packages/backtest/live-scoring.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 import { resolveProposal, type OutcomeBar } from "../../../packages/strategy/analyst-outcome.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
@@ -67,6 +67,13 @@ async function resolveAnalystProposals(supabase: any): Promise<{ resolved: numbe
 // Daily rule signals live up to 60 bars (about 85 calendar days for markets closed at weekends).
 const SCORE_WINDOW_DAYS = 120;
 const MAX_BARS = 5000;
+
+/**
+ * Also score each signal under the managed-exit policy (50% at TP1, rest to breakeven) and store
+ * it in managed_r / managed_exit_reason, for comparison with the track record. Off by default:
+ * those columns come from migration invest_19, which must be applied before turning this on.
+ */
+const SCORE_MANAGED_EXIT = (Deno.env.get("SCORE_MANAGED_EXIT") ?? "").toLowerCase() === "true";
 
 /**
  * Scores published signals (invest.trade_opportunities) once each with the backtest harness's
@@ -137,7 +144,13 @@ async function scoreSignals(supabase: any): Promise<{ scored: number; pending: n
       let aiSummary = sig.ai_summary;
       if (score.status === "LOST" && score.filled_at && hasLlmKey()) aiSummary = await postMortem(sig, score, bars).catch(() => sig.ai_summary);
 
+      // Comparison only: never changes status or r_multiple. Null if it is somehow not final yet.
+      const managed = SCORE_MANAGED_EXIT
+        ? scoreManaged(sig, bars, now) ?? { managed_r: null, managed_exit_reason: null }
+        : null;
+
       const { error: upError } = await supabase.from("trade_opportunities").update({
+        ...(managed ?? {}),
         status: score.status,
         r_multiple: score.r_multiple,
         gross_r: score.gross_r,
@@ -161,7 +174,7 @@ async function scoreSignals(supabase: any): Promise<{ scored: number; pending: n
         action: "OUTCOME_RESOLVED",
         entity_type: "trade_opportunity",
         entity_id: sig.id,
-        payload_json: { symbol, timeframe: tf, ...score },
+        payload_json: { symbol, timeframe: tf, ...score, ...(managed ?? {}) },
       });
     }
   }

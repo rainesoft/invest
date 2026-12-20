@@ -8,6 +8,10 @@
  * Grade what the live agents actually sent (replay of trade_opportunities):
  *   deno run -A packages/backtest/cli.ts --replay --symbol XAUUSD --timeframe 30m --from 2026-06-01
  *
+ * Compare the published single exit with 50% at TP1 + breakeven on the same published signals
+ * (same scorer and per-symbol costs as resolve-outcomes; prints a table, exits 0):
+ *   deno run -A packages/backtest/cli.ts --replay --compare-managed --symbol XAUUSD --timeframe 30m
+ *
  * Use a CSV export instead of Supabase:   --csv data/XAUUSD_M30.csv
  * Write the full report as JSON:          --json out/report.json
  * Write the markdown summary:             --md out/report.md
@@ -23,7 +27,8 @@ import type { RevisionPolicy } from "./data.ts";
 import { replaySignals } from "./replay.ts";
 import { STRATEGIES } from "./strategies.ts";
 import type { BacktestConfig, SameBarPolicy, StopMode } from "./types.ts";
-import { clientFromEnv, loadBars, loadRecordedSignals } from "./supabase-loader.ts";
+import { clientFromEnv, loadBars, loadOpportunityRows, loadRecordedSignals } from "./supabase-loader.ts";
+import { compareExitPolicies, comparisonMarkdown } from "./managed-compare.ts";
 
 /** Minimal `--key value` / `--flag` parser (no dependencies). */
 function parseFlags(argv: string[], booleans: string[]): Record<string, string | boolean | undefined> {
@@ -40,14 +45,15 @@ function parseFlags(argv: string[], booleans: string[]): Record<string, string |
 }
 
 const DEFAULTS = { timeframe: "30m", strategy: "sma-cross", split: "0.7", risk: "0.02", spread: "0", "slippage-bps": "0", periods: "252" };
-const args = { ...DEFAULTS, ...parseFlags(Deno.args, ["replay", "help"]) } as Record<string, string | undefined> & {
+const args = { ...DEFAULTS, ...parseFlags(Deno.args, ["replay", "help", "compare-managed"]) } as Record<string, string | undefined> & {
   replay?: boolean;
+  "compare-managed"?: boolean;
   help?: boolean;
 };
 
 if (args.help || !args.symbol) {
   console.log(`Usage: deno run -A packages/backtest/cli.ts --symbol XAUUSD [--timeframe 30m]
-  [--strategy ${Object.keys(STRATEGIES).join("|")}] | [--replay [--statuses WON,LOST,EXPIRED,APPROVED]]
+  [--strategy ${Object.keys(STRATEGIES).join("|")}] | [--replay [--statuses WON,LOST,EXPIRED,APPROVED] [--compare-managed]]
   [--csv file] [--from ISO] [--to ISO] [--revision FIRST|LATEST]
   [--risk 0.02] [--spread 0.30] [--slippage-bps 1] [--stop-mode BAR_CLOSE|INTRABAR] [--same-bar WORST|BEST]
   [--split 0.7] [--periods 252|365] [--dd-limit 0.15] [--daily-limit 0.05] [--min-trades 100]
@@ -82,6 +88,15 @@ const bars = args.csv
 if (bars.length < 100) {
   console.error(`Only ${bars.length} bars for ${symbol} ${timeframe}; need at least 100.`);
   Deno.exit(2);
+}
+
+if (args.replay && args["compare-managed"]) {
+  if (!supabase) throw new Error("--compare-managed reads trade_opportunities from Supabase; it cannot be combined with --csv");
+  const rows = await loadOpportunityRows(supabase, symbol, timeframe, { from: args.from, to: args.to });
+  const md = comparisonMarkdown(`Exit policies on ${rows.length} published ${symbol} ${timeframe} signals`, compareExitPolicies(rows, bars));
+  console.log(md);
+  if (args.md) await Deno.writeTextFile(String(args.md), md + "\n");
+  Deno.exit(0);
 }
 
 let title: string;

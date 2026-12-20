@@ -16,10 +16,26 @@ import {
   brokerProfit,
   readBrokerList,
   readBrokerPosition,
+  readBrokerAccount,
   reverseSyncGate,
   weekendDefenseDecision,
   type PositionRead,
 } from "../../../packages/execution/broker-reads.ts";
+import {
+  ACTIVE_TRADE_STATUSES,
+  cappedRiskPct,
+  dailyLossDecision,
+  executionRewardRisk,
+  invalidRiskSettings,
+  manualClaimDecision,
+  maxTradeRiskUsd,
+  openRiskCheck,
+  pointValueUsd,
+  riskBasisStop,
+  sizePosition,
+  sizingCapital,
+  sumOpenRisk,
+} from "../../../packages/risk/execution-guards.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 import { insertAuditLogSafe, type AuditEntry } from "../../../packages/core/audit.ts";
@@ -55,6 +71,30 @@ interface WebhookPayload {
 // Never throws: agent-trade keeps going when an audit write fails.
 function insertAuditLog(supabase: any, entry: AuditEntry) {
   return insertAuditLogSafe(supabase, entry, "[Audit Log]");
+}
+
+/**
+ * Refuse to execute a signal: mark it REJECTED with the reason and write an audit row.
+ * Used by the fail-closed risk guards, so a refusal is always visible after the fact.
+ */
+async function rejectExecution(supabase: any, signal: any, action: string, reason: string, details: Record<string, unknown> = {}) {
+  const msg = `[Execution Desk] REJECTED: ${reason}`;
+  const { error } = await supabase.from("trade_opportunities").update({
+    status: "REJECTED",
+    ai_summary: `${signal.ai_summary || ""}\n\n${msg}`,
+    ai_risks: msg,
+    closed_at: new Date().toISOString(),
+  }).eq("id", signal.id);
+  if (error) console.error(`[Execution Desk] Could not mark ${signal.id} REJECTED: ${error.message}`);
+  await insertAuditLog(supabase, {
+    actor_type: "SYSTEM",
+    action,
+    entity_type: "trade_opportunity",
+    entity_id: signal.id,
+    payload_json: { symbol: signal.symbol, side: signal.side, reason, ...details },
+  });
+  console.warn(`[Execution Desk] ${signal.symbol}: ${msg}`);
+  return new Response(JSON.stringify({ success: true, message: msg }), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
 async function isAutoTradingEnabled(supabase: any): Promise<boolean> {
@@ -1591,7 +1631,7 @@ for (const [orderId, trade] of orderMap) {
              if (profit > 0 && entryPrice) {
                  const isLong = trade.side === "LONG" || trade.side === "BUY";
                  const dec = getDecimals(trade.symbol);
-                 const origStop = opp.stop_plan_json?.stop || entryPrice * 0.99;
+                 const origStop = riskBasisStop(opp.stop_plan_json) || entryPrice * 0.99;
                  const risk = Math.abs(entryPrice - origStop);
                  const buffer = getMinFrictionBuffer(trade.symbol, dec, risk);
                  const beSl = Number((isLong ? entryPrice + buffer : entryPrice - buffer).toFixed(dec));
@@ -1640,7 +1680,7 @@ for (const [orderId, trade] of orderMap) {
             if (profit > 0 && entryPrice) {
               const isLong = trade.side === "LONG" || trade.side === "BUY";
               const dec = getDecimals(trade.symbol);
-              const origStop = opp.stop_plan_json?.stop || entryPrice * 0.99;
+              const origStop = riskBasisStop(opp.stop_plan_json) || entryPrice * 0.99;
               const risk = Math.abs(entryPrice - origStop);
               const buffer = getMinFrictionBuffer(trade.symbol, dec, risk);
               const beSl = Number((isLong ? entryPrice + buffer : entryPrice - buffer).toFixed(dec));
@@ -1692,7 +1732,8 @@ for (const [orderId, trade] of orderMap) {
           // --- 3. TRAILING STOP LOGIC ---
 
           const entryPrice = Number(trade.open_price) || Number(position.openPrice) || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
-          const originalSl = opp.stop_plan_json?.initial || opp.stop_plan_json?.stop;
+          // R is measured from the stop actually sent at execution, not the agent's tighter plan (E1).
+          const originalSl = riskBasisStop(opp.stop_plan_json);
           const originalTp = opp.take_profit_json?.tp;
 
           if (!entryPrice || !originalSl) continue;
@@ -1900,6 +1941,18 @@ for (const [orderId, trade] of orderMap) {
       const { data: oppData } = await supabase.from("trade_opportunities").select("*").eq("id", payload.opportunity_id).single();
       if (!oppData) return new Response("Signal not found", { status: 404 });
       signal = oppData;
+      // One execution per signal (E5). Refuse when trade legs already exist or another run holds
+      // the claim, then claim with a compare-and-set on the execution_claimed_at value read above,
+      // so two clicks (or a click and the APPROVED webhook) cannot both execute it.
+      const { count: legCount, error: legErr } = await supabase
+        .from("user_trades")
+        .select("id", { count: "exact", head: true })
+        .eq("opportunity_id", signal.id);
+      const decision = manualClaimDecision(signal, legErr ? null : (legCount ?? 0));
+      if (!decision.claim) {
+        console.log(`[Manual Execution] Refused for ${signal.symbol} (${signal.id}): ${decision.reason}`);
+        return new Response(JSON.stringify({ success: false, message: `Not executed: ${decision.reason}` }), { status: 409, headers: { "Content-Type": "application/json" } });
+      }
       // Mark the signal as claimed in the same update that (re-)approves it, so the
       // APPROVED trigger's webhook finds it claimed and does not execute it again.
       const claimUpdate: Record<string, any> = { execution_claimed_at: new Date().toISOString() };
@@ -1907,8 +1960,16 @@ for (const [orderId, trade] of orderMap) {
         console.log(`[Manual Execution] Re-approving ${signal.symbol} (ID: ${signal.id}) for manual operator execution.`);
         Object.assign(claimUpdate, { status: "APPROVED", closed_at: null });
       }
-      const { error: claimErr } = await supabase.from("trade_opportunities").update(claimUpdate).eq("id", signal.id);
+      let claimQuery = supabase.from("trade_opportunities").update(claimUpdate).eq("id", signal.id);
+      claimQuery = signal.execution_claimed_at
+        ? claimQuery.eq("execution_claimed_at", signal.execution_claimed_at)
+        : claimQuery.is("execution_claimed_at", null);
+      const { data: claimedRows, error: claimErr } = await claimQuery.select("id");
       if (claimErr) return new Response(`Could not claim signal: ${claimErr.message}`, { status: 500 });
+      if (!claimedRows || claimedRows.length === 0) {
+        console.log(`[Manual Execution] ${signal.symbol} (${signal.id}) was claimed by another run. Not executing twice.`);
+        return new Response(JSON.stringify({ success: false, message: "Not executed: signal already claimed for execution." }), { status: 409, headers: { "Content-Type": "application/json" } });
+      }
       signal.status = "APPROVED";
     } else {
       if (payload.type !== "INSERT" && payload.type !== "UPDATE") return new Response("Ignored non-actionable webhook", { status: 200 });
@@ -1974,7 +2035,8 @@ for (const [orderId, trade] of orderMap) {
       .select("*")
       .gt("portfolio_capital", 0);
 
-    // Fetch Global Pyramiding with House Money (PHM) Settings
+    // Fetch Global Pyramiding with House Money (PHM) Settings. PHM can only lower risk now
+    // (cappedRiskPct), so an unreadable setting is safe to ignore.
     const { data: sysSettings } = await supabase.from("system_settings").select("value").eq("key", "phm_settings").maybeSingle();
     const phmSettings = sysSettings?.value || { active: false, floor_capital: 0, risk_pct: 0.01 };
 
@@ -1982,6 +2044,33 @@ for (const [orderId, trade] of orderMap) {
       const rejectReason = `Rejected: No funded PAMM users found.`;
       await supabase.from("trade_opportunities").update({ status: "REJECTED", ai_summary: signal.ai_summary + "\n\n[Execution Desk] " + rejectReason, ai_risks: rejectReason }).eq("id", signal.id);
       return new Response("No funded PAMM users found.", { status: 200 });
+    }
+
+    // --- LIVE BROKER EQUITY (sizing source for real orders) ---
+    // Live orders are sized from min(stored capital, broker equity), never from a stored or default
+    // capital alone. When any account in this run would trade live and the equity read fails,
+    // nothing is traded (fail closed).
+    const runUsers = users.filter((u: any) => !(isManual && payload.user_id && payload.user_id !== u.user_id));
+    const userIsLive = (u: any) => Boolean(u.is_live_execution_enabled && (u.auto_trade_enabled || isManual));
+    let liveEquity: number | null = null;
+    if (runUsers.some(userIsLive)) {
+      let reason: string;
+      try {
+        const read = await readBrokerAccount(metaApiConfig());
+        if (read.ok) {
+          liveEquity = read.equity;
+          reason = "";
+          console.log(`[PAMM Router] Broker equity ${read.equity} (balance ${read.balance}, free margin ${read.freeMargin}).`);
+        } else {
+          reason = read.reason;
+        }
+      } catch (e: any) {
+        reason = e?.message ?? String(e);
+      }
+      if (liveEquity === null) {
+        return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_NO_BROKER_EQUITY",
+          `live broker equity could not be read (${reason}), so the trade cannot be sized safely.`);
+      }
     }
 
     // Prepare execution parameters
@@ -2276,6 +2365,23 @@ for (const [orderId, trade] of orderMap) {
       }
     }
 
+    // === EXECUTION GUARD 2R: NET R:R AFTER STOP ADJUSTMENTS (E1) ===
+    // The guards above can widen the stop (ATR floor, spread buffer, minimum distance, pivot buffer)
+    // after the agent checked R:R, and none of them moves the target. Re-check net R:R to Target 2
+    // with the stop that will actually be sent, at every entry, and refuse below MIN_NET_RR.
+    {
+      const target2 = Number(signal.take_profit_json?.tp2 || takeProfit || 0);
+      const entries = scaledEntries.map((e: any) => Number(e.price || defaultEntryPrice));
+      for (const entry of entries) {
+        const rr = executionRewardRisk(signal.symbol, signal.side, entry, Number(stopLoss), target2);
+        if (!rr.ok) {
+          return await rejectExecution(supabase, signal, "EXECUTION_REJECTED_RR_AFTER_STOP_ADJUST", rr.reason, {
+            entry, executed_stop: stopLoss, original_stop: signal.stop_plan_json?.initial ?? null, target2, net_rr: rr.net,
+          });
+        }
+      }
+    }
+
     // === EXECUTION GUARD 2C: MINIMUM EXPECTED PROFIT HURDLE RATE ===
     // Prevents micro-scalping where expected reward to TP1 is consumed by fixed broker friction ($0.04-$0.05 commission + spread).
     // Gross target distance must be at least 1.0x MIN_DISTANCES[symbol] (e.g. $150 on BTC, $15 on ETH, 30 pts on US30).
@@ -2335,12 +2441,13 @@ for (const [orderId, trade] of orderMap) {
     }
 
     // --- SYMBOL EXPOSURE & IDEMPOTENCY BURST GUARD ---
-    const { data: existingActiveTrades } = await supabase
+    const { data: existingActiveTrades, error: existingActiveErr } = await supabase
       .from("user_trades")
       .select("id, opportunity_id, status, created_at, risk_amount")
       .eq("symbol", signal.symbol)
       .neq("opportunity_id", signal.id)
       .in("status", ["OPEN", "PENDING", "VPS_PENDING", "VPS_PROCESSING"]);
+    if (existingActiveErr) return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED", `risk check "symbol exposure" could not run (${existingActiveErr.message}).`);
 
     if (existingActiveTrades && existingActiveTrades.length > 0) {
       // 1. Idempotency Lock: If ANY trade for this symbol was dispatched within the last 2 minutes, block duplicate burst firing
@@ -2391,7 +2498,7 @@ for (const [orderId, trade] of orderMap) {
 
     // --- 12-HOUR ASSET STOP-LOSS COOLDOWN GUARD (Anti-Revenge & Cascade Invalidation) ---
     const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
-    const { data: recentLosses } = await supabase
+    const { data: recentLosses, error: recentLossesErr } = await supabase
       .from("user_trades")
       .select("id, symbol, side, closed_at, status")
       .eq("symbol", signal.symbol)
@@ -2400,6 +2507,7 @@ for (const [orderId, trade] of orderMap) {
       .gte("closed_at", twelveHoursAgo)
       .order("closed_at", { ascending: false })
       .limit(1);
+    if (recentLossesErr) return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED", `risk check "stop-loss cooldown" could not run (${recentLossesErr.message}).`);
 
     if (recentLosses && recentLosses.length > 0) {
       const lastLoss = recentLosses[0];
@@ -2415,13 +2523,14 @@ for (const [orderId, trade] of orderMap) {
     }
 
     // --- VELOCITY / FLASH-FILL LOCKOUT GUARD ---
-    const { data: velocityLockout } = await supabase
+    const { data: velocityLockout, error: velocityErr } = await supabase
       .from("market_context")
       .select("id, expires_at")
       .in("symbol", [signal.symbol, "GLOBAL"])
       .eq("macro_bias", "VELOCITY_LOCKOUT")
       .gt("expires_at", new Date().toISOString())
       .limit(1);
+    if (velocityErr) return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED", `risk check "velocity lockout" could not run (${velocityErr.message}).`);
 
     if (velocityLockout && velocityLockout.length > 0) {
       const rejectReason = `Rejected by Execution Desk: Active VELOCITY_LOCKOUT circuit breaker engaged until ${velocityLockout[0].expires_at}. Rapid execution cascade detected.`;
@@ -2506,12 +2615,13 @@ for (const [orderId, trade] of orderMap) {
 
       // --- DUPLICATE ASSET LOCK ---
       // Prevents stacking multiple trades for the exact same asset if one is already open or pending.
-      const { data: existingOpenTrades } = await supabase
+      const { data: existingOpenTrades, error: existingOpenErr } = await supabase
         .from("user_trades")
         .select("id")
         .eq("symbol", signal.symbol)
         .neq("opportunity_id", signal.id)
         .in("status", ["OPEN", "VPS_PENDING", "VPS_PROCESSING"]);
+      if (existingOpenErr) return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED", `risk check "duplicate asset lock" could not run (${existingOpenErr.message}).`);
       
       if (existingOpenTrades && existingOpenTrades.length > 0) {
         const rejectReason = `Rejected by Execution Desk: Duplicate lock. An open or pending position already exists for ${signal.symbol}.`;
@@ -2529,10 +2639,11 @@ for (const [orderId, trade] of orderMap) {
 
       const candUsdWeight = USD_BASKET_WEIGHTS[signal.symbol];
       if (candUsdWeight !== undefined) {
-        const { data: allActiveTrades } = await supabase
+        const { data: allActiveTrades, error: allActiveErr } = await supabase
           .from("user_trades")
           .select("symbol, side, risk_amount, opportunity_id")
           .in("status", ["OPEN", "PENDING", "VPS_PENDING", "VPS_PROCESSING"]);
+        if (allActiveErr) return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED", `risk check "USD basket" could not run (${allActiveErr.message}).`);
 
         // Group risk by opportunity_id to avoid double counting split legs
         const oppRisks: Record<string, { symbol: string, side: string, risk: number }> = {};
@@ -2560,13 +2671,19 @@ for (const [orderId, trade] of orderMap) {
         const candUsdDir = candDir * candUsdWeight; // +1 = Long USD, -1 = Short USD
 
         // Master capital and max USD budget (2.0% of capital, e.g. $20.42 on $1021)
-        const { data: masterRec } = await supabase
+        const { data: masterRec, error: masterErr } = await supabase
           .from("user_risk_settings")
           .select("portfolio_capital")
           .eq("is_master_account", true)
           .maybeSingle();
 
-        const masterCapital = Number(masterRec?.portfolio_capital || 1000.0);
+        // Fail closed: no readable master capital means no USD budget, so no trade. Live equity caps it.
+        const storedMasterCapital = Number(masterRec?.portfolio_capital);
+        if (masterErr || !(storedMasterCapital > 0)) {
+          return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED",
+            `risk check "USD basket" has no master account capital (${masterErr?.message ?? "missing"}).`);
+        }
+        const masterCapital = liveEquity !== null ? Math.min(storedMasterCapital, liveEquity) : storedMasterCapital;
         const maxUsdRiskBudget = masterCapital * 0.020;
 
         // If proposed trade pushes in the same direction as saturated exposure:
@@ -2598,11 +2715,12 @@ for (const [orderId, trade] of orderMap) {
       if (group) {
         const otherSymbolsInGroup = group.filter(s => s !== signal.symbol);
         
-        const { data: openCorrelatedTrades } = await supabase
+        const { data: openCorrelatedTrades, error: correlatedErr } = await supabase
           .from("user_trades")
           .select("side, symbol")
           .in("symbol", otherSymbolsInGroup)
           .in("status", ["OPEN", "VPS_PENDING", "VPS_PROCESSING"]);
+        if (correlatedErr) return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED", `risk check "correlation limits" could not run (${correlatedErr.message}).`);
 
         if (openCorrelatedTrades && openCorrelatedTrades.length > 0) {
            let sameDirectionCount = 0;
@@ -2668,24 +2786,6 @@ for (const [orderId, trade] of orderMap) {
     };
     const volumeStep = minVolumes[signal.symbol] || 0.01;
 
-    // --- FOMC WINDOW SIZE MULTIPLIER (1.5x) ---
-    // agent-day and agent-swing set this flag when a Fed/central bank event
-    // is active (±90 min pre-event or 6h post-event). We increase position
-    // sizing to capitalise on macro-driven volatility expansion.
-    // All downstream safety caps (MAX_LOT_CAP, drawdown, blowout) still apply.
-    let fomcSizeMultiplier = 1.0;
-    try {
-      const { data: fomcFlag } = await supabase
-        .from("system_settings")
-        .select("value")
-        .eq("key", "fomc_window_active")
-        .single();
-      if (fomcFlag?.value === true) {
-        fomcSizeMultiplier = 1.5;
-        console.log(`[FOMC] fomc_window_active = true. Applying 1.5x size multiplier.`);
-      }
-    } catch (_) { /* non-critical — default to 1.0 */ }
-
     let blockedByRiskManager = false;
 
     // --- PROBABILITY & KELLY CALIBRATION SIZING ---
@@ -2743,30 +2843,51 @@ for (const [orderId, trade] of orderMap) {
       AAPL: 1, MSFT: 1, NVDA: 1, AMZN: 1, TSLA: 1, META: 1, GOOGL: 1,
     };
 
+    // --- OPEN RISK ACROSS THE BOOK (E4) ---
+    // Fail closed: if open legs cannot be read, open risk is unknown and nothing is traded.
+    const { data: activeLegs, error: activeLegsErr } = await supabase
+      .from("user_trades")
+      .select("user_id, status, risk_amount")
+      .in("status", [...ACTIVE_TRADE_STATUSES]);
+    if (activeLegsErr || !activeLegs) {
+      return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED",
+        `risk check "portfolio open risk" could not run (${activeLegsErr?.message ?? "no data"}).`);
+    }
+    const allocatedByUser = new Map<string, number>();
+    let allocatedLive = 0;
+    const blockReasons: string[] = [];
+
     for (const scaledEntry of scaledEntries) {
       const entryPrice = scaledEntry.price;
       const entryWeight = scaledEntry.weight || 1.0;
       const pointsAtRisk = Math.abs(entryPrice - stopLoss);
-      
-      const contractSize = contractSizes[signal.symbol] || 100000;
-      let pointValueUsd = contractSize;
-      if (signal.symbol === "JP225") {
-        // Nikkei 225: 1 lot = 100 contracts (100 JPY per index point).
-        // Standard CME/Exness conversion: JPY point value divided by live USDJPY rate (~154.0).
-        pointValueUsd = contractSize / usdjpyLiveRate;
-      } else if (signal.symbol.endsWith("JPY") && entryPrice > 0) {
-        pointValueUsd = contractSize / entryPrice;
-      } else if (signal.symbol === "GER30" || signal.symbol === "EURGBP") {
-        pointValueUsd = contractSize * 1.1;
-      }
 
-      for (const user of users) {
-        if (isManual && payload.user_id && payload.user_id !== user.user_id) continue;
+      // Profit is paid in the quote currency: CHF, CAD and JPY quotes are converted to dollars (E6).
+      const pvUsd = pointValueUsd(signal.symbol, entryPrice, usdjpyLiveRate, contractSizes[signal.symbol]);
+      if (pvUsd === null) {
+        return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED",
+          `no dollar point value for ${signal.symbol} at ${entryPrice}, so the trade cannot be sized.`);
+      }
+      const pointValueUsdForSymbol = pvUsd;
+
+      for (const user of runUsers) {
+        const isLiveUser = userIsLive(user);
+        const block = (reason: string) => {
+          blockReasons.push(`${user.user_id}: ${reason}`);
+          console.log(`[Risk Manager] Blocking user ${user.user_id} for ${signal.symbol}: ${reason}`);
+        };
+
+        // E2: missing or invalid risk settings mean no trade for this user.
+        const settingsProblem = invalidRiskSettings(user);
+        if (settingsProblem) { block(settingsProblem); continue; }
+
+        // Live accounts size from min(stored capital, broker equity); paper from stored capital.
+        const userCapital = sizingCapital(user.portfolio_capital, liveEquity, isLiveUser);
+        if (userCapital === null) { block("no usable capital or live equity"); continue; }
+        const baseRiskPct = Number(user.risk_per_trade_pct);
 
         let tierRiskModifier = 1.0;
         if (signalTier === "B-Tier") tierRiskModifier = 0.5;
-
-
 
         // --- ALL-TIME DRAWDOWN BREAKER & TIERED RECOVERY MODE ---
         let drawdownModifier = 1.0;
@@ -2774,21 +2895,16 @@ for (const [orderId, trade] of orderMap) {
         const hwm = Number(user.high_water_mark_equity) || Number(user.portfolio_capital);
         const maxDrawdownPct = Number(user.max_drawdown_pct) || 0.10;
         const hardDrawdownStopPct = maxDrawdownPct * 1.5; // e.g. 15% hard stop
-        
+
         let effectiveHwm = hwm;
-        let effectiveRiskPct = Number(user.risk_per_trade_pct);
-        
-        // Global House Money Logic
+        // House money (PHM) may lower risk but never raise it above the user's own risk (E6).
+        const phmApplies = Boolean(phmSettings.active && phmSettings.floor_capital > 0 && userCapital > Number(phmSettings.floor_capital));
+        const effectiveRiskPct = cappedRiskPct(baseRiskPct, phmSettings.risk_pct, phmApplies);
         if (phmSettings.active && phmSettings.floor_capital > 0) {
-            if (Number(user.portfolio_capital) > Number(phmSettings.floor_capital)) {
-                effectiveRiskPct = Number(phmSettings.risk_pct) || effectiveRiskPct;
-                console.log(`[PHM Active] User ${user.user_id} is playing with House Money! Risk escalated to ${effectiveRiskPct * 100}%`);
-            }
             // Override HWM to force a soft-landing at the PHM Floor
             effectiveHwm = Math.max(hwm, Number(phmSettings.floor_capital));
         }
 
-        const userCapital = Number(user.portfolio_capital);
         const currentDrawdownPct = effectiveHwm > 0 ? (effectiveHwm - userCapital) / effectiveHwm : 0;
 
         if (!isManual && userCapital < effectiveHwm * (1 - maxDrawdownPct)) {
@@ -2801,24 +2917,33 @@ for (const [orderId, trade] of orderMap) {
               drawdownModifier = signalTier === "S-Tier" ? 0.50 : 0.35;
               console.log(`[Drawdown Recovery Mode] User ${user.user_id} in ${(currentDrawdownPct * 100).toFixed(1)}% drawdown. High-conviction ${signalTier || 'A-Tier'} trade permitted at ${(drawdownModifier * 100).toFixed(0)}% recovery scale.`);
            } else {
-              console.log(`[Drawdown Breaker] User ${user.user_id} breached ${(currentDrawdownPct * 100).toFixed(1)}% drawdown (HWM: $${effectiveHwm})! Blocking execution for ${signalTier || 'trade'}.`);
+              block(`breached ${(currentDrawdownPct * 100).toFixed(1)}% drawdown (HWM $${effectiveHwm})`);
               continue; // Skips allocating volume to this user
            }
         }
 
-        // --- DAILY DRAWDOWN BREAKER (PROP FIRM RULE) ---
-        if (!isManual && user.daily_starting_equity != null) {
-            const dailyStart = Number(user.daily_starting_equity);
-            const maxDailyLoss = Number(user.max_daily_drawdown_pct) || 0.05;
-            if (Number(user.portfolio_capital) < dailyStart * (1 - maxDailyLoss)) {
-               console.log(`[Drawdown Breaker] User ${user.user_id} breached ${maxDailyLoss*100}% DAILY drawdown limit! Blocking new execution until 5PM reset.`);
-               continue; // Skips allocating volume to this user
-            }
+        // --- DAILY DRAWDOWN BREAKER (PROP FIRM RULE, E3) ---
+        // Measured on equity (live: min(capital, broker equity)), never skipped: with no starting
+        // equity for today, record it first and block if that write fails.
+        const daily = dailyLossDecision(userCapital, user.daily_starting_equity, user.max_daily_drawdown_pct);
+        if (daily.action === "initialise") {
+          const { error: initErr } = await supabase
+            .from("user_risk_settings")
+            .update({ daily_starting_equity: daily.startingEquity })
+            .eq("user_id", user.user_id)
+            .is("daily_starting_equity", null);
+          if (initErr) { block(`daily starting equity could not be recorded (${initErr.message})`); continue; }
+          user.daily_starting_equity = daily.startingEquity;
+          console.log(`[Drawdown Breaker] Initialised daily starting equity for ${user.user_id} at ${daily.startingEquity}.`);
+        } else if (daily.action === "block" && !isManual) {
+          block(daily.reason);
+          continue; // Skips allocating volume to this user
         }
-        
-        const riskPerTrade = Number(user.portfolio_capital) * effectiveRiskPct * entryWeight * tierRiskModifier * confluenceMultiplier * drawdownModifier * fomcSizeMultiplier * probabilityModifier;
-        let volume = pointsAtRisk > 0 ? riskPerTrade / (pointsAtRisk * pointValueUsd) : volumeStep;
-        
+
+        const riskPerTrade = userCapital * effectiveRiskPct * entryWeight * tierRiskModifier * confluenceMultiplier * drawdownModifier * probabilityModifier;
+        // Never above the user's own risk per trade, and never above 3% (multipliers cannot raise it).
+        const riskBudget = Math.min(riskPerTrade, maxTradeRiskUsd(userCapital, baseRiskPct) * entryWeight);
+
         // --- ASSET-CLASS HARD VOLUME CAPS (Commodity Multiplier & Volatility Governors) ---
         const assetLotCaps: Record<string, number> = {
           UKOIL: 0.01,
@@ -2861,62 +2986,60 @@ for (const [orderId, trade] of orderMap) {
           hardLotCeiling = Math.min(hardLotCeiling, 0.02);
         }
 
-        volume = Math.min(hardLotCeiling, volume);
-        volume = Math.max(volumeStep, Math.floor(volume / volumeStep) * volumeStep);
-        
-        let effectivePointsAtRisk = pointsAtRisk;
-        let riskAmount = effectivePointsAtRisk * volume * pointValueUsd;
-        
-        // --- PRE-FLIGHT DOLLAR RISK HARD CAP (VAN THARP 3.0% FIXED FRACTIONAL BUDGET) ---
-        // Prevents high-point-value instruments (Gold, Oil) from risking more than 3% of capital on wide stops.
-        const maxPermissibleRisk = Number(user.portfolio_capital) * 0.03;
-        
-        if (riskAmount > maxPermissibleRisk) {
-          // 1. Try reducing volume down to safe lot size
-          if (volume > volumeStep) {
-            const safeVolume = Math.floor(maxPermissibleRisk / (effectivePointsAtRisk * pointValueUsd) / volumeStep) * volumeStep;
-            if (safeVolume >= volumeStep) {
-              console.log(`[Risk Manager] Clamping ${signal.symbol} volume (${volume} → ${safeVolume}) to satisfy 3.0% dollar risk cap ($${maxPermissibleRisk.toFixed(2)}).`);
-              volume = safeVolume;
-              riskAmount = effectivePointsAtRisk * volume * pointValueUsd;
-            }
-          }
+        // --- POSITION SIZE (E6): round down to the step; never clamp up to the minimum lot ---
+        let volume: number;
+        let riskAmount: number;
+        const sized = sizePosition({ riskBudgetUsd: riskBudget, pointsAtRisk, pointValueUsd: pointValueUsdForSymbol, volumeStep, lotCeiling: hardLotCeiling });
+        if (sized.ok) {
+          volume = sized.volume;
+          riskAmount = sized.riskUsd;
+        } else {
+          // The minimum lot risks more than the budget. A high-confidence limit order may move its
+          // entry closer to the stop so the minimum lot fits the budget; otherwise refuse.
+          const isLimitOrder = aiOrderType.includes("LIMIT");
+          const isHighConfidence = (signal.confidence || 0) >= 80;
+          const maxPointsAtRisk = riskBudget / (volumeStep * pointValueUsdForSymbol);
+          const allowableCompressionFactor = signal.symbol === "XAGUSD" ? 4.50 : (signal.confidence || 0) >= 90 ? 2.50 : 1.75;
 
-          // 2. If at minimum 0.01 lot the dollar risk STILL exceeds 3% (e.g. Silver/Gold wide stop), fine-tune limit entry if within allowable compression factor (S-Tier/A-Tier) or block cleanly
-          if (riskAmount > maxPermissibleRisk) {
-            const isLimitOrder = aiOrderType.includes("LIMIT");
-            const isHighConfidence = (signal.confidence || 0) >= 80;
-            const maxPointsAtRisk = maxPermissibleRisk / (volumeStep * pointValueUsd);
-            const allowableCompressionFactor = signal.symbol === "XAGUSD" ? 4.50 : (signal.confidence || 0) >= 90 ? 2.50 : 1.75;
-            
-            if (isLimitOrder && isHighConfidence && maxPointsAtRisk > 0 && pointsAtRisk <= maxPointsAtRisk * allowableCompressionFactor) {
-              const isLong = signal.side === "LONG" || signal.side === "BUY";
-              const optimizedEntryPrice = isLong
-                ? Number((stopLoss + maxPointsAtRisk).toFixed(5))
-                : Number((stopLoss - maxPointsAtRisk).toFixed(5));
+          if (isLimitOrder && isHighConfidence && maxPointsAtRisk > 0 && pointsAtRisk <= maxPointsAtRisk * allowableCompressionFactor) {
+            const isLong = signal.side === "LONG" || signal.side === "BUY";
+            const optimizedEntryPrice = isLong
+              ? Number((stopLoss + maxPointsAtRisk).toFixed(5))
+              : Number((stopLoss - maxPointsAtRisk).toFixed(5));
 
-              console.log(`[Smart Order Sizing] Fine-Tuning ${signal.symbol} Limit Entry: Refined entry closer to SL ($${entryPrice} → $${optimizedEntryPrice}) to satisfy 3% cap ($${maxPermissibleRisk.toFixed(2)}). Compression ratio: ${(pointsAtRisk / maxPointsAtRisk).toFixed(2)}x.`);
-              
-              scaledEntry.price = optimizedEntryPrice;
-              defaultEntryPrice = optimizedEntryPrice;
-              effectivePointsAtRisk = maxPointsAtRisk;
-              riskAmount = effectivePointsAtRisk * volumeStep * pointValueUsd;
-              volume = volumeStep;
-              
-              // Backfill the optimized entry price into signal record and database for tracking
-              if (signal.entry_plan_json) {
-                signal.entry_plan_json.price = optimizedEntryPrice;
-                await supabase.from("trade_opportunities").update({
-                  entry_plan_json: signal.entry_plan_json,
-                }).eq("id", signal.id);
-              }
-            } else {
-              console.log(`[Risk Manager] Blocking User ${user.user_id}: ${signal.symbol} risk ($${riskAmount.toFixed(2)}) exceeds 3.0% maximum risk budget ($${maxPermissibleRisk.toFixed(2)}) at 0.01 lot minimum.`);
-              blockedByRiskManager = true;
-              continue;
+            console.log(`[Smart Order Sizing] Fine-Tuning ${signal.symbol} Limit Entry: Refined entry closer to SL ($${entryPrice} → $${optimizedEntryPrice}) to fit the $${riskBudget.toFixed(2)} risk budget at the minimum lot. Compression ratio: ${(pointsAtRisk / maxPointsAtRisk).toFixed(2)}x.`);
+
+            scaledEntry.price = optimizedEntryPrice;
+            defaultEntryPrice = optimizedEntryPrice;
+            riskAmount = maxPointsAtRisk * volumeStep * pointValueUsdForSymbol;
+            volume = volumeStep;
+
+            // Backfill the optimized entry price into signal record and database for tracking
+            if (signal.entry_plan_json) {
+              signal.entry_plan_json.price = optimizedEntryPrice;
+              await supabase.from("trade_opportunities").update({
+                entry_plan_json: signal.entry_plan_json,
+              }).eq("id", signal.id);
             }
+          } else {
+            block(sized.reason);
+            blockedByRiskManager = true;
+            continue;
           }
         }
+
+        // --- PORTFOLIO OPEN RISK CAP (E4): open + pending legs + this trade <= 6% of equity ---
+        const userOpen = sumOpenRisk(activeLegs, { userId: user.user_id }) + (allocatedByUser.get(user.user_id) ?? 0);
+        const userCap = openRiskCheck(userOpen, riskAmount, userCapital);
+        if (!userCap.ok) { block(userCap.reason); blockedByRiskManager = true; continue; }
+        if (isLiveUser) {
+          // The broker account carries every live leg, whoever it belongs to.
+          const liveOpen = sumOpenRisk(activeLegs, { liveOnly: true }) + allocatedLive;
+          const accountCap = openRiskCheck(liveOpen, riskAmount, liveEquity as number);
+          if (!accountCap.ok) { block(`broker account ${accountCap.reason}`); blockedByRiskManager = true; continue; }
+          allocatedLive += riskAmount;
+        }
+        allocatedByUser.set(user.user_id, (allocatedByUser.get(user.user_id) ?? 0) + riskAmount);
 
         // Only send to Master Broker if auto-execution is on for the user and they aren't paper trading, OR if manual operator execution
         if ((user.auto_trade_enabled && user.is_live_execution_enabled) || isManual) {
@@ -2929,52 +3052,29 @@ for (const [orderId, trade] of orderMap) {
           risk_amount: riskAmount,
           is_recovery_mode: isRecoveryMode,
           // Real orders need live execution switched on, even for manual trades.
-          is_live: Boolean(user.is_live_execution_enabled && (user.auto_trade_enabled || isManual)),
+          is_live: isLiveUser,
           sync_trailing_stops: Boolean(user.sync_trailing_stops),
         });
       }
     }
 
     if (totalMasterVolume <= 0) {
-      // Operator manual execution guarantee: assign minimum volume step to the operator who asked
-      const targetUser = isManual ? users.find((u: any) => u.user_id === payload.user_id) : undefined;
-      if (targetUser) {
-        const manualVol = minVolumes[signal.symbol] || 0.01;
-        const ptsAtRisk = Math.abs((defaultEntryPrice || 0) - (stopLoss || 0));
-        let manualPointValueUsd = contractSizes[signal.symbol] || 100000;
-        if (signal.symbol === "JP225") {
-          manualPointValueUsd = manualPointValueUsd / usdjpyLiveRate;
-        } else if (signal.symbol.endsWith("JPY") && defaultEntryPrice > 0) {
-          manualPointValueUsd = manualPointValueUsd / defaultEntryPrice;
-        } else if (signal.symbol === "GER30" || signal.symbol === "EURGBP") {
-          manualPointValueUsd = manualPointValueUsd * 1.1;
-        }
-        const manualRisk = ptsAtRisk * manualVol * manualPointValueUsd;
-        totalMasterVolume = manualVol;
-        userAllocations.push({
-          user_id: targetUser.user_id,
-          volume: manualVol,
-          risk_amount: manualRisk,
-          is_recovery_mode: true,
-          is_live: Boolean(targetUser.is_live_execution_enabled),
-          sync_trailing_stops: Boolean(targetUser.sync_trailing_stops),
-        });
-        console.log(`[PAMM Router] Manual Execution Override: Allocated ${manualVol} lots for user ${targetUser.user_id}`);
-      } else {
-        console.log(`[PAMM Router] Skipping execution. Total Volume: ${totalMasterVolume}.`);
-        let rejectReason = `Execution Skipped: No volume allocated (Circuit Breaker / Max Drawdown reached for all users).`;
-        if (blockedByRiskManager) {
-          rejectReason = `Execution Skipped: No volume allocated (10% Account Blowout Protection hard cap reached for users).`;
-        }
-        // Reconcile status to REJECTED so opportunity is not left hanging as orphaned APPROVED
-        await supabase.from("trade_opportunities").update({
-          status: "REJECTED",
-          ai_summary: signal.ai_summary + "\n\n[Execution Desk] " + rejectReason,
-          ai_risks: rejectReason,
-          closed_at: new Date().toISOString(),
-        }).eq("id", signal.id);
-        return new Response(JSON.stringify({ ok: true, message: rejectReason }), { status: 200, headers: { "Content-Type": "application/json" } });
+      // Every account was blocked. A manual execution is not forced through at the minimum lot any
+      // more: that bypassed the risk budget, the breakers and the open-risk cap (E6).
+      console.log(`[PAMM Router] Skipping execution. Total Volume: ${totalMasterVolume}.`);
+      let rejectReason = `Execution Skipped: No volume allocated (Circuit Breaker / Max Drawdown reached for all users).`;
+      if (blockedByRiskManager) {
+        rejectReason = `Execution Skipped: No volume allocated (risk budget or open-risk cap reached for all users).`;
       }
+      return await rejectExecution(supabase, signal, "EXECUTION_SKIPPED_NO_VOLUME", rejectReason, { blocks: blockReasons.slice(0, 20) });
+    }
+
+    // The stop actually sent is the R basis for the position manager (E1). Persist it before routing.
+    {
+      const updatedStopJson = { ...(signal.stop_plan_json || {}), stop: stopLoss, stop_price: stopLoss, executed_stop: stopLoss };
+      const { error: stopErr } = await supabase.from("trade_opportunities").update({ stop_plan_json: updatedStopJson }).eq("id", signal.id);
+      if (stopErr) console.error(`[PAMM Router] Could not record executed stop for ${signal.id}: ${stopErr.message}`);
+      signal.stop_plan_json = updatedStopJson;
     }
 
     // --- EXECUTION ROUTING (EXECUTION_PROVIDER: metaapi or vps) ---

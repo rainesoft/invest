@@ -24,6 +24,11 @@ export interface Signal {
   entry: number;
   stop: number;
   takeProfit: number;
+  /**
+   * First target (TP1), used only by the PARTIAL_BREAKEVEN exit policy: it must lie strictly
+   * between the fill and `takeProfit`, otherwise the trade is managed as a single exit.
+   */
+  takeProfit1?: number;
   /** Bars the setup stays valid, pending or open (live rule: 20). Defaults to config.ttlBars. */
   ttlBars?: number;
   /** Free-form label for the setup (e.g. "RANGE_BOUNDARY_FADE"). */
@@ -64,6 +69,18 @@ export type StopMode = "BAR_CLOSE" | "INTRABAR";
  */
 export type SameBarPolicy = "WORST" | "BEST";
 
+/**
+ * How an open trade is closed.
+ * - SINGLE (default): the whole position exits at `takeProfit`, the stop or the time limit.
+ * - PARTIAL_BREAKEVEN: when TP1 (`Signal.takeProfit1`) is touched, `fraction` of the position
+ *   closes there and the stop on the rest moves to the fill price (breakeven, always enforced
+ *   intrabar). The rest exits at `takeProfit`, the breakeven stop or the time limit. Before TP1
+ *   the original stop and the same intrabar, gap and same-bar rules apply as for SINGLE.
+ */
+export type ExitPolicy =
+  | { kind: "SINGLE" }
+  | { kind: "PARTIAL_BREAKEVEN"; /** Share closed at TP1, in (0, 1). Default 0.5. */ fraction?: number };
+
 export interface BacktestConfig {
   /** Fraction of current equity risked per trade (as `risk_per_trade_pct`). Default 0.01. */
   riskPerTrade: number;
@@ -82,6 +99,8 @@ export interface BacktestConfig {
   lookback: number;
   /** Bars to skip at the start before asking the strategy (indicator warm-up). */
   warmupBars: number;
+  /** Exit management. Omitted = SINGLE, the scorer used for the published track record. */
+  exitPolicy?: ExitPolicy;
 }
 
 export const DEFAULT_CONFIG: BacktestConfig = {
@@ -117,7 +136,12 @@ export interface TradeRecord {
   exitIndex?: number;
   exitTime?: string;
   exitPrice?: number;
-  exitReason?: "TAKE_PROFIT" | "STOP_CLOSE" | "STOP_INTRABAR" | "CATASTROPHIC" | "TTL" | "END_OF_DATA";
+  exitReason?: "TAKE_PROFIT" | "STOP_CLOSE" | "STOP_INTRABAR" | "CATASTROPHIC" | "BREAKEVEN" | "TTL" | "END_OF_DATA";
+  /**
+   * Only with the PARTIAL_BREAKEVEN policy, once TP1 was taken: the share closed at TP1 and where.
+   * exitPrice / exitReason then describe the remainder.
+   */
+  partialExit?: { fraction: number; index: number; time: string; price: number };
   /** R before costs: price move / initial risk per unit. */
   grossR: number;
   /** Costs expressed in R. */

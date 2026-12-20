@@ -14,6 +14,7 @@ import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../pa
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fillMissingTargets } from "../../../packages/strategy/target-fill.ts";
+import { concentrationBlock, concentrationSymbols, fetchLiveSignals } from "../../../packages/strategy/signal-discipline.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 import { safeEqual } from "../../../packages/core/auth.ts";
@@ -1514,31 +1515,9 @@ serve(async (req) => {
           try {
             evaluation = await evaluateSwingOpportunity(symbol as string, snapshot, fib, timeframe, historicalMemory, macroContext, fomcModeActive, inflectionThresholdPct);
             
-            // --- SHADOW LEDGER: Log raw AI prediction instantly ---
-            if (evaluation && evaluation.recommended_direction !== "NONE") {
-               let rawEntry = Number(evaluation.execution_parameters?.suggested_entry_price);
-               let rawTP = Number(evaluation.execution_parameters?.take_profit_2 || evaluation.execution_parameters?.take_profit_1);
-               let rawSL: number | null = Number((evaluation.execution_parameters as any)?.suggested_stop_loss) || null;
-               
-               // Fallback to snapshot if AI omitted them
-               if (!rawEntry) rawEntry = snapshot.current_price;
-               if (!rawSL) rawSL = evaluation.recommended_direction === "LONG" ? (snapshot.safe_long_stop_loss || null) : (snapshot.safe_short_stop_loss || null);
-               
-               const recDirRaw = String(evaluation.recommended_direction || "").toUpperCase();
-               const shadowSide: "LONG" | "SHORT" = (recDirRaw.includes("LONG") || recDirRaw.includes("BUY") || recDirRaw.includes("BULLISH")) ? "LONG" : "SHORT";
-               const { error: shadowErr } = await supabase.from("shadow_ledger").insert({
-                  symbol: symbol as string,
-                  timeframe: timeframe.toLowerCase(),
-                  side: shadowSide,
-                  entry_price: rawEntry,
-                  take_profit: rawTP || null,
-                  stop_loss: rawSL || null,
-                  status: "PENDING"
-               });
-               if (shadowErr) {
-                 console.error(`[Shadow Ledger] Failed to insert raw signal for ${symbol as string}: ${shadowErr.message}`);
-               }
-            }
+            // shadow_ledger is retired (20 Dec 2026 review): it was never scored (its only scorer,
+            // agent-post-mortem CRO_REPORT, has no cron and ignored fills). Every AI decision that
+            // reaches the desk is already stored in trade_opportunities, scored or REJECTED with levels.
           } catch (err: any) {
             console.error(`[AI Error] [Trace: ${traceId}] ${symbol as string}: ${err.message}`);
             const isQuotaError = isLlmCreditError(err);
@@ -2119,6 +2098,7 @@ serve(async (req) => {
             isHighMomentum,
             symbol as string,
             false, // expandTarget: never move TP2 or the stop to reach the R:R floor
+            entry, // structuralEntry: the model's own level, never one solved to reach the floor
           );
 
           // Apply Trading Central levels in honest mode: the structural stop and targets are kept; the
@@ -2215,6 +2195,17 @@ serve(async (req) => {
             tp3 ? `TP3 @ $${tp3.toLocaleString()}: ${r.tp3_rationale}` : null,
             `R:R to TP2: 1:${finalRrToTp2.toFixed(1)} | Fib Swing: $${fib.swing_low.toLocaleString()} → $${fib.swing_high.toLocaleString()}`,
           ].filter(Boolean).join(" | ");
+
+          // Concentration limit: one live idea per symbol (either side, any agent) and per
+          // correlated group and side (packages/strategy/signal-discipline.ts).
+          if (!isManual) {
+            const live = await fetchLiveSignals(supabase, concentrationSymbols(symbol as string)).catch(() => []);
+            const concentrated = concentrationBlock({ symbol: symbol as string, side: dbSide as "LONG" | "SHORT" }, live);
+            if (concentrated) {
+              await rejectPlan(`Concentration limit: ${concentrated}.`, "Signal Discipline");
+              return;
+            }
+          }
 
           // Edge gate: see packages/strategy/edge-gate.ts.
           const edge = isManual ? null : publishDecision(
