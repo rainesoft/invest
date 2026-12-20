@@ -246,6 +246,10 @@ serve(async (req) => {
       if (record.status === "REJECTED") {
         return new Response("Ignored REJECTED signal", { status: 200 });
       }
+      // Shadow rows (edge gate, rule-signals research) are scored but never published.
+      if (record.edge_shadow === true || (record.source && String(record.source).startsWith("rule-"))) {
+        return new Response("Ignored shadow signal", { status: 200 });
+      }
 
       // Extract tier from ai_summary early to filter out noise (only S-Tier and A-Tier are broadcasted)
       const tierMatch = (record.ai_summary || "").match(/(S|A|B|C)-Tier/);
