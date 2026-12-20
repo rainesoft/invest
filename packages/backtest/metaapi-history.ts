@@ -112,7 +112,15 @@ export async function fetchHistory(symbol: string, timeframe: string, o: History
     let pages = 1;
     while (oldest > fromMs) {
       if (o.pauseMs) await sleep(o.pauseMs);
-      const page = await fetchPage(brokerSymbol, timeframe, new Date(oldest - stepMs).toISOString(), o);
+      let page: Bar[];
+      try {
+        page = await fetchPage(brokerSymbol, timeframe, new Date(oldest - stepMs).toISOString(), o);
+      } catch (e) {
+        // MetaApi errors (rather than returning []) when asked for candles before the start of the
+        // broker's history; keep what we have.
+        log(`${symbol} ${timeframe}: stopped paging at ${new Date(oldest).toISOString()} (${(e as Error).message})`);
+        break;
+      }
       const older = page.filter((b) => Date.parse(b.t) < oldest);
       if (older.length === 0) break;
       all.push(...older);

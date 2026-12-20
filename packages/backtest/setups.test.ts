@@ -111,3 +111,17 @@ test("donchianBreakout fires on the first close above the 55-bar high only", () 
   bars.push(bar(n + 1, 106, 107.5, 105.8, 107)); // second close beyond: no new signal
   assert.equal(donchianBreakout({ symbol: "TEST", timeframe: "4h", index: n + 1, bars }), null);
 });
+
+test("fetchHistory keeps the pages it has when MetaApi fails further back", async () => {
+  const step = 3_600_000;
+  const end = Date.UTC(2026, 0, 10);
+  let n = 0;
+  const fake = (async () => {
+    n++;
+    if (n > 1) return new Response("{}", { status: 404 });
+    const candles = Array.from({ length: 50 }, (_, k) => ({ time: new Date(end - (49 - k) * step).toISOString(), open: 1, high: 2, low: 0.5, close: 1.5 }));
+    return new Response(JSON.stringify(candles), { status: 200 });
+  }) as unknown as typeof fetch;
+  const bars = await fetchHistory("XAUUSD", "1h", { token: "t", accountId: "a", region: "london", from: new Date(end - 500 * step).toISOString(), to: new Date(end).toISOString(), fetchImpl: fake });
+  assert.equal(bars.length, 50);
+});
