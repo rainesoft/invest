@@ -26,7 +26,7 @@ with the SEC.
 | Product (README) | Layer today | What has to change |
 | :--- | :--- | :--- |
 | Performance Plan (30% profit split) | 3 | Fees collected through the broker's PAMM performance-fee mechanism with the existing high-water mark, never from a RaineInvest-held wallet |
-| Autopilot Pro ($80/mo, automated execution) | 3 (it trades the client's account) | Either licence it as layer 3, or offer a signals-only tier (layer 2) where the client confirms each trade |
+| Managed / autopilot (20% performance fee, automated execution) | 3 (it trades the client's account) | Either licence it as layer 3, or offer a signals-only tier (layer 2) where the client confirms each trade |
 | Developer API (shelved) | 2 | Signals only; no execution on behalf of clients |
 
 ## 2. The money rule

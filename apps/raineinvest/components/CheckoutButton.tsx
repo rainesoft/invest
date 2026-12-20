@@ -192,7 +192,7 @@ export default function CheckoutButton({
         ) : (
           <>
             <CreditCard size={18} />
-            Upgrade to Alpha
+            Upgrade to Pro Signals
           </>
         )}
       </button>
