@@ -13,16 +13,22 @@ This skill outlines the process for executing the full multi-agent trading pipel
 > - `on_signal_generated` calls `telegram-broadcast` (users with a `telegram_chat_id` only).
 > - `on_signal_rejected` calls `agent-trade` `AUTO_EJECT`.
 >
-> Before a run, check funded users, Telegram-linked users and `SCOUT_DRY_RUN`:
+> Before a run, check funded users, live-execution users, Telegram-linked users and the auto-trading switch:
 > ```sql
-> select count(*) filter (where portfolio_capital > 0) funded from invest.user_risk_settings;
+> select
+>   (select count(*) filter (where portfolio_capital > 0) from invest.user_risk_settings) as funded_users,
+>   (select count(*) filter (where is_live_execution_enabled) from invest.user_risk_settings) as live_exec_users,
+>   (select count(*) filter (where telegram_chat_id is not null) from invest.user_risk_settings) as telegram_users,
+>   (select value from invest.system_settings where key = 'auto_trading_enabled') as auto_trading;
 > ```
+> `telegram_chat_id` lives on `invest.user_risk_settings`; `invest.users` has no such column.
 > Never run against production while funded users exist unless the owner has approved live execution.
 
 > [!WARNING]
 > **Known side effects of a manual run** (as of Dec 2026):
 > - `agent-news` posts MACRO CATALYST cards to the `TELEGRAM_CHAT_ID` channel even when `SCOUT_DRY_RUN=true`. Dry run gates only its rule-based queueing.
-> - `agent-day` inserts signals as `APPROVED` even with `is_manual: true`, which is eligible for execution. `agent-swing` uses `PENDING_APPROVAL` when manual.
+> - With `is_manual: true`, both `agent-day` and `agent-swing` insert signals as `PENDING_APPROVAL`, so `on_signal_execute` (APPROVED only) never fires and `published_at` stays null.
+> - Manual runs **skip the edge gate** (`edge_shadow = false`). `telegram-broadcast` ignores only `REJECTED`, `edge_shadow = true` and `rule-*` rows, so an S/A-Tier manual signal would be sent to every Pro subscriber with Telegram linked. Check `telegram_users` first; if it is above 0, tell the owner before running.
 > - Example prices further down (gold $4,400, BTC $79k, UKOIL $102) are historical. Never reuse them as current levels; pull live prices (see `.agents/AGENTS.md` data hierarchy).
 
 ---
@@ -84,7 +90,41 @@ Run `agent-news` (body `{}`) first, then `agent-day` (`"timeframe":"30m"`) and `
 
 ### 2.3 Data the agents need
 - `market_data_pti` must hold recent bars from the VPS. If it is empty, the agents fall back to MetaAPI, which needs the MetaAPI token and a deployed account.
-- Check freshness first: `select symbol, max(time) from invest.market_data_pti group by 1;`
+- Check freshness first (the time column is `ts`):
+  ```sql
+  select symbol, timeframe, count(*) bars, max(ts) last_bar
+  from invest.market_data_pti
+  where symbol in ('XAUUSD','XAGUSD','UKOIL','BTCUSD') and ts > now() - interval '30 days'
+  group by 1, 2 order by 1, 2;
+  ```
+- Over the weekend, metals, oil, FX and indices stop at Friday's last bar (around 21:30 UTC) until Sunday 22:00 UTC. Only crypto keeps updating. That Friday close is the current price for those symbols; say so in the report.
+
+### 2.4 Run the whole pareto set in one SQL call
+Fire one request per agent and symbol; they run in parallel. Then read the results after about two minutes:
+```sql
+with s as (select decrypted_secret as k from vault.decrypted_secrets where name = 'invest_cron_secret'),
+calls as (select * from (values
+  ('agent-day','XAUUSD','30m'),('agent-day','XAGUSD','30m'),('agent-day','UKOIL','30m'),('agent-day','BTCUSD','30m'),
+  ('agent-swing','XAUUSD','1D'),('agent-swing','XAGUSD','1D'),('agent-swing','UKOIL','1D'),('agent-swing','BTCUSD','1D')) v(agent, sym, tf))
+select c.agent, c.sym, net.http_post(
+  url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/' || c.agent,
+  headers := jsonb_build_object('Content-Type','application/json','x-cron-secret',(select k from s)),
+  body := jsonb_build_object('symbols', jsonb_build_array(c.sym), 'is_manual', true, 'timeframe', c.tf),
+  timeout_milliseconds := 150000) as request_id
+from calls c;
+-- then: select id, status_code, left(content, 1800) from net._http_response where id between <first> and <last> order by id;
+```
+
+### 2.5 Check the news input before trusting it
+`agent-news` writes `MACRO_SCOUT` rows into `market_context` with a 4-hour TTL. A run with no live row gets no news boost:
+```sql
+select symbol, created_at, expires_at, macro_bias, left(narrative, 200)
+from invest.market_context
+where agent_persona = 'MACRO_SCOUT' and expires_at > now()
+order by created_at desc;
+```
+- `agent-news` returning `"processed": []` with `skipped_stale_headlines` > 0 is normal on weekends: nothing new was high-impact enough.
+- Many stored headlines come from social posts (Instagram, Facebook) that are only "Tavily verified". Treat them as weak evidence.
 
 ---
 
@@ -173,8 +213,11 @@ SELECT
     ai_summary, 
     ai_risks, 
     created_at 
-FROM trade_opportunities 
-WHERE created_at >= NOW() - INTERVAL '24 hours' 
+    source,
+    edge_shadow,
+    published_at
+FROM invest.trade_opportunities
+WHERE created_at >= NOW() - INTERVAL '24 hours'
 ORDER BY confidence DESC;
 ```
 
@@ -247,6 +290,14 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 
 ---
 
+## 9a. Evidence-first publishing (since PR #99)
+
+- `SIGNAL_PUBLISH_MODE` (function secret, default `evidence`) decides what goes public. Agent signals from a segment (source + symbol + timeframe + side) without a proven scored record are stored with `edge_shadow = true` and `PENDING_APPROVAL`, then scored like any other signal. The audit log records `SIGNAL_SHADOWED_BY_EDGE_GATE`.
+- The `invest_stamp_published` trigger sets `published_at` only when a row becomes `APPROVED`. The track record and landing page count published rows only.
+- `rule-signals` (shadow Donchian, `source` starting with `rule-`) is always shadow.
+- Manual runs skip this gate entirely (see the warning at the top), so they never test it. To check the gate, read a scheduled run's results.
+- A tier label is not evidence. A signal earns trust from the scored record (`packages/core/track-record.ts`, 30 scored before any numbers are shown), not from its confidence score.
+
 ## 9b. Troubleshooting: zero signals
 
 1. **Every rejection reads "Claude declined this request (refusal)"**:
@@ -258,6 +309,10 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 2. **Every rejection reads "No funded PAMM users found"**: the signal was generated, but `agent-trade` had no one to execute for. That is the expected safe state before launch.
 3. **Empty `market_data_pti`**: the VPS feed is down. Fix the feed rather than trading on web prices.
 4. **News quality**: `agent-news` can ingest stale headlines (months old), quiz or junk titles, and contradicting biases for the same symbol (for example XAUUSD BULLISH and BEARISH in one run). Check `market_context` before trusting a +20 news boost.
+5. **Weekend manual runs on closed markets**: the model sees Friday's last bar and reasons as if it were "Friday off-hours", with "weekend gap risk inside the 10-hour window". The snapshot doesn't tell it the current time or when the market reopens. Expect C-Tier rejections for metals and oil between Friday 22:00 and Sunday 22:00 UTC. Run them after the Sunday open instead.
+6. **Assumed macro**: the `agent-day` metals rule forbids longs "if agent_context, macro headlines, or HTF trend reflect a strong USD or hawkish Fed". With no live news, the model reads a bearish HTF trend as "hawkish Fed", so the rule turns into "no metals longs in a downtrend". Check the rejection text for macro claims that no `market_context` row supports.
+7. **Swing rejections hide the proposal**: `agent-swing` returns only `Confidence 55 below swing minimum (75)`, without the side, levels or rationale. Read the function logs (Supabase dashboard, Edge Functions, agent-swing, Logs) to see what it proposed.
+8. **All four pareto symbols in one daily downtrend** (price < SMA20 < SMA50 < SMA100) and in the bottom quarter of the 60-day range: counter-trend longs are vetoed, and with-trend shorts sit right on support. "No trade" is the correct output there.
 
 > [!CAUTION]
 > Sections 8, 9 and 15-30 describe ways to "elevate" setups into S-Tier: limit-order re-anchoring, +20 boosts and solver tricks. Moving the entry improves R:R, but it does not make a setup more likely to work, and an unfilled limit order earns nothing. Treat S-Tier as earned confluence (trend + level + catalyst aligned) and never as a target to optimise towards.
