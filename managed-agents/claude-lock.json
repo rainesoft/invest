@@ -35,8 +35,8 @@
     "./deployments/news-hourly.yaml": {
       "kind": "deployment",
       "id": "depl_01WeCJsUayu5zqbrMqhQZ5Cz",
-      "hash": "af2e521e9ce0c0e03c8674d27d67ccb5",
-      "stamp": "2026-12-20T21:26:50.597494Z"
+      "hash": "3c4bd92a1dc2a01fb9b63d80b5e4f7eb",
+      "stamp": "2026-12-20T21:49:16.761660Z"
     },
     "./environments/analyst.yaml": {
       "kind": "environment",
