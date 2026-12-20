@@ -251,10 +251,25 @@ What the runs show:
    next.
 4. **4h is weaker but has the same sign** (+0.17R with the trend filter; XAUUSD +0.70R, t 2.4, 44 trades).
 
+**Follow-up on 21 markets (20 Dec 2026):** the same daily runs on 10 FX pairs, NAS100, SPX500, GER30,
+JP225 and the original 7 markets (about 7 to 10 years each).
+
+| Setup (daily, pooled) | Trades | Win rate | R per trade | t | PF |
+|---|---|---|---|---|---|
+| Donchian breakout + trend | 268 | 34% | +0.09 | 0.9 | 1.14 |
+| Donchian breakout | 390 | 33% | +0.07 | 0.8 | 1.10 |
+| random entries (baseline) | 328 | 34% | −0.15 | −2.3 | 0.77 |
+
+With more markets the edge falls to +0.07R and is no longer statistically different from zero. It is
+still about 0.2R better than random entries, but it does not pass the gate. FX is mostly negative
+(GBPUSD, AUDUSD, NZDUSD, GBPJPY about −0.3R); the stock indices are mixed. The earlier +0.57R came from
+gold, silver, BTC and ETH during their 2023–26 bull runs. So there is no tested setup to publish as a
+trade signal yet. Trend following on gold and crypto alone is a hypothesis, picked after seeing the data,
+that only fresh data can confirm.
+
 Next for this candidate, before any live use:
 
-- test it on more markets (FX majors, other indices) to get several hundred trades and see whether it
-  survives outside the 2023–26 metals and crypto trend;
+- ~~test it on more markets~~ done above: across 21 markets it does not pass;
 - run it in shadow (no orders) and score it with `live-scoring.ts`;
 - retire the intraday fade and sweep setups as published signals, or label them clearly as unproven.
 
