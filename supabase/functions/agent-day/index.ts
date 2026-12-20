@@ -8,6 +8,8 @@ import { correlationGroup, runPreAiGates } from "../../../packages/strategy/anal
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
 import { edgeDecision, fetchSegmentStats } from "../../../packages/strategy/edge-gate.ts";
+import { closedBars, trendDisagreement, orderTypeFor, netRewardRisk, repeatBlock, fetchRecentSameSideSignals, MIN_NET_RR } from "../../../packages/strategy/signal-discipline.ts";
+import { timeframeMs } from "../../../packages/backtest/replay.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fetchAllMacroEvents, generateMacroContext, fetchRealtimeNews, detectCentralBankEvent, detectUpcomingFedEvent, computeMacroConfidenceBoost, fetchETFFlowSentiment } from "../../../packages/core/news.ts";
@@ -812,13 +814,15 @@ serve(async (req) => {
             if (timeframe !== '1D') {
               try {
                 const result = await fetchPaperBars(symbol, '1D', 300, supabase);
+                // Trend from closed daily bars only: today's candle is still moving.
+                const dailyClosed = closedBars(result, 86_400_000);
                 const dailySnapshot = getContextSnapshot(
-                  result.map((b: any) => b.t),
-                  result.map((b: any) => b.o),
-                  result.map((b: any) => b.h),
-                  result.map((b: any) => b.l),
-                  result.map((b: any) => b.c),
-                  result.map((b: any) => b.v),
+                  dailyClosed.map((b: any) => b.t),
+                  dailyClosed.map((b: any) => b.o),
+                  dailyClosed.map((b: any) => b.h),
+                  dailyClosed.map((b: any) => b.l),
+                  dailyClosed.map((b: any) => b.c),
+                  dailyClosed.map((b: any) => b.v),
                   symbol
                 );
                 if (dailySnapshot.trend_alignment.startsWith('BULLISH')) htf_trend = 'BULLISH';
@@ -841,7 +845,7 @@ serve(async (req) => {
                 
                 // Fetch MTFA (1H or 4H) for confluence
                 const mtfaTf = timeframe === '15Min' ? '1H' : '4H';
-                const mtfaResult = await fetchPaperBars(symbol, mtfaTf, 300, supabase);
+                const mtfaResult = closedBars(await fetchPaperBars(symbol, mtfaTf, 300, supabase), timeframeMs(mtfaTf));
                 const mtfaSnapshot = getContextSnapshot(
                   mtfaResult.map((b: any) => b.t),
                   mtfaResult.map((b: any) => b.o),
@@ -862,15 +866,21 @@ serve(async (req) => {
               }
             }
 
+            // Indicators, patterns and sweeps come from CLOSED bars; the forming bar only supplies
+            // the live price. Reading them from the forming bar let signals fire on moves that
+            // reversed before the bar closed.
+            const livePrice = bars[bars.length - 1].c;
+            const snapBars = closedBars(bars, timeframeMs(timeframe));
             const rawSnapshot = getContextSnapshot(
-              bars.map((b) => b.t),
-              bars.map((b) => b.o),
-              bars.map((b) => b.h),
-              bars.map((b) => b.l),
-              bars.map((b) => b.c),
-              bars.map((b) => b.v),
+              snapBars.map((b) => b.t),
+              snapBars.map((b) => b.o),
+              snapBars.map((b) => b.h),
+              snapBars.map((b) => b.l),
+              snapBars.map((b) => b.c),
+              snapBars.map((b) => b.v),
               symbol
             );
+            rawSnapshot.current_price = livePrice;
             if (htf_pivot) rawSnapshot.htf_pivot = htf_pivot;
             rawSnapshot.htf_trend = htf_trend;
             rawSnapshot.mtfa_trend = mtfa_trend;
@@ -1063,6 +1073,36 @@ serve(async (req) => {
                   rejections.push({ symbol, reason: rejectReason, layer: "HTF Alignment Gate" });
                   return;
                 }
+              }
+            }
+
+            // --- TREND AGREEMENT & ONE IDEA PER SYMBOL/SIDE (packages/strategy/signal-discipline.ts) ---
+            // Trade only when the daily trend and an active 30m trend point the same way. That leaves at
+            // most one permitted side, so check it and any earlier same-side signal before paying for
+            // the LLM. Manual runs are analysis only and skip this.
+            const permittedSide: "LONG" | "SHORT" | null =
+              htfTrend === "BULLISH" ? "LONG" : htfTrend === "BEARISH" ? "SHORT" : null;
+            if (!isManual) {
+              const disagreement = permittedSide
+                ? trendDisagreement(permittedSide, htfTrend, snapshot.trend_alignment)
+                : `daily trend is ${htfTrend || "CHOP"}`;
+              let blockReason = disagreement ? `Trend agreement: ${disagreement}. Stand aside.` : null;
+              if (!blockReason && permittedSide) {
+                const recent = await fetchRecentSameSideSignals(supabase, { source: "agent-day", symbol, side: permittedSide }).catch(() => []);
+                const repeat = repeatBlock(recent);
+                if (repeat) blockReason = `One idea per symbol and side: ${repeat}.`;
+              }
+              if (blockReason) {
+                console.log(`[${symbol}] [Signal Discipline] ${blockReason}`);
+                sendEvent({ type: 'progress', message: `[${symbol}] ${blockReason} LLM skipped.` });
+                await insertAuditLog(supabase, {
+                  actor_type: "SYSTEM",
+                  action: "REJECTED_BY_SIGNAL_DISCIPLINE",
+                  entity_type: "research",
+                  payload_json: { symbol, reason: blockReason, htf_trend: htfTrend, trend_alignment: snapshot.trend_alignment },
+                });
+                rejections.push({ symbol, reason: blockReason, layer: "Signal Discipline" });
+                return;
               }
             }
 
@@ -1827,13 +1867,8 @@ serve(async (req) => {
                return;
             }
 
-            // Volatility-Normalized Minimum Take Profit Target (1.55x Risk Floor)
-            const minReward = Math.max(risk * 1.55, (snapshot.atr_14 || 0) * 1.0);
-            if (dbSide === "LONG" && take_profit < entry_price + minReward) {
-               take_profit = Number((entry_price + minReward).toFixed(3));
-            } else if (dbSide === "SHORT" && take_profit > entry_price - minReward) {
-               take_profit = Number((entry_price - minReward).toFixed(3));
-            }
+            // The AI's structural target is kept as is. It used to be pushed out to 1.55 x risk, which
+            // made the R:R check pass by construction; the final net R:R check below decides instead.
 
             const reward = Math.abs(take_profit - entry_price);
             let rrRatio = risk > 0 ? (reward / risk) : 0;
@@ -1981,7 +2016,8 @@ serve(async (req) => {
               1.50,
               snapshot.atr_14 || undefined,
               isHighMomentum,
-              symbol
+              symbol,
+              false, // never move the structural target
             );
 
             entry_price = tcLevels.suggested_entry_price;
@@ -2114,6 +2150,33 @@ serve(async (req) => {
                 : Number((snapshot.current_price + atrOffset).toFixed(5));
               console.log(`[NY Open Guard] Converted ${symbol} market entry to ${order_type} @ ${entry_price} to prevent opening-cross slippage.`);
             }
+
+            // Final discipline (after every entry adjustment above):
+            // - the side must be the one both trends allow;
+            // - the order type follows the side of the market (no SELL LIMIT below the price);
+            // - reward to risk to Target 2 after spread and slippage must be at least MIN_NET_RR.
+            if (!isManual && permittedSide && dbSide !== permittedSide) {
+              const msg = `Trend agreement: the AI chose ${dbSide} but only ${permittedSide} agrees with both trends.`;
+              console.log(`[Layer C: Execution Desk] REJECTED ${symbol}: ${msg}`);
+              rejections.push({ symbol, reason: msg, layer: "Signal Discipline" });
+              return;
+            }
+            order_type = orderTypeFor(dbSide as "LONG" | "SHORT", Number(entry_price), Number(snapshot.current_price));
+            const netRr = netRewardRisk(symbol, dbSide as "LONG" | "SHORT", Number(entry_price), Number(stop_loss), Number(finalTp2));
+            if (netRr.net < MIN_NET_RR) {
+              const msg = `Net R:R ${netRr.net} to Target 2 after costs (${netRr.costR}R) is below ${MIN_NET_RR} (gross ${netRr.gross}).`;
+              console.log(`[Layer C: Execution Desk] REJECTED ${symbol}: ${msg}`);
+              sendEvent({ type: 'progress', message: `[Layer C: Execution Desk] REJECTED: ${msg}` });
+              rejections.push({ symbol, reason: msg, layer: "Execution Desk" });
+              await insertAuditLog(supabase, {
+                actor_type: "SYSTEM",
+                action: "REJECTED_BY_NET_RR",
+                entity_type: "research",
+                payload_json: { symbol, side: dbSide, entry: entry_price, stop: stop_loss, tp2: finalTp2, ...netRr },
+              });
+              return;
+            }
+            institutional_rationale += ` Net R:R after costs: 1:${netRr.net} (costs ${netRr.costR}R).`;
 
             // Final guard: never save levels that are non-finite or on the wrong side of entry.
             const levelError = validateLevels(dbSide, Number(entry_price), Number(stop_loss), Number(finalTp1), Number(finalTp2));

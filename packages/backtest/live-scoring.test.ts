@@ -61,29 +61,39 @@ test("a filled short that reaches the target wins, net of costs", () => {
   assert.ok(Math.abs(s.r_multiple! - (s.gross_r! - s.cost_r!)) < 0.002);
 });
 
-test("a bar-close stop is scored at the real close, worse than -1R", () => {
+test("a hard stop exits at the planned level, -1R plus costs", () => {
   const b = bars([
     ...flat(1),
     [3640, 3647, 3639, 3645], // fills at 3646
-    [3645, 3670, 3644, 3669], // closes 5 beyond the 3664 stop
+    [3645, 3670, 3644, 3669], // touches the 3664 stop
   ]);
   const s = scoreOpportunity(shortLimit, b, new Date(T0 + 10 * STEP));
   assert.ok(s);
   assert.equal(s.status, "LOST");
-  assert.equal(s.exit_reason, "STOP_CLOSE");
-  assert.ok(s.r_multiple! < -1.2);
+  assert.equal(s.exit_reason, "STOP_INTRABAR");
+  assert.equal(s.exit_price, 3664);
+  assert.ok(Math.abs(s.gross_r! + 1) < 0.001, `gross ${s.gross_r}`);
+  assert.ok(s.r_multiple! < -1);
 });
 
-test("target and catastrophic stop on one bar count as a loss", () => {
+test("a gap through the stop exits at the open, worse than -1R", () => {
+  const b = bars([...flat(1), [3640, 3647, 3639, 3645], [3680, 3690, 3675, 3685]]);
+  const s = scoreOpportunity(shortLimit, b, new Date(T0 + 10 * STEP));
+  assert.ok(s);
+  assert.equal(s.exit_price, 3680);
+  assert.ok(s.gross_r! < -1.5);
+});
+
+test("target and stop on one bar count as a loss", () => {
   const b = bars([
     ...flat(1),
     [3640, 3647, 3639, 3645], // fills
-    [3645, 3705, 3610, 3640], // touches the target and the 2x catastrophic stop (3700)
+    [3645, 3705, 3610, 3640], // touches the target and the stop
   ]);
   const s = scoreOpportunity(shortLimit, b, new Date(T0 + 10 * STEP));
   assert.ok(s);
   assert.equal(s.status, "LOST");
-  assert.equal(s.exit_reason, "CATASTROPHIC");
+  assert.equal(s.exit_reason, "STOP_INTRABAR");
 });
 
 test("an open trade with no exit yet stays pending", () => {
