@@ -122,3 +122,67 @@ export function reverseSyncGate(positions: ListRead, orders: ListRead): ReverseS
   if (!positions.ok || !orders.ok) return { proceed: false, reason: failed.join("; ") };
   return { proceed: true, positions: positions.items, orders: orders.items };
 }
+
+// ----------------------------------------------------------------------------------------------
+// Broker reconciliation (read-only)
+// ----------------------------------------------------------------------------------------------
+
+export interface BrokerItemSummary {
+  id: string;
+  symbol: string | null;
+  type: string | null;
+  volume: number | null;
+}
+
+export interface BrokerReconciliation {
+  broker_positions: number;
+  broker_orders: number;
+  tracked_open_trades: number;
+  /** Open at the broker but not in user_trades: manual trades, or ones the platform lost track of. */
+  untracked_positions: BrokerItemSummary[];
+  untracked_orders: BrokerItemSummary[];
+  /** OPEN or PENDING in user_trades but neither a position nor an order at the broker. */
+  missing_at_broker: string[];
+  in_sync: boolean;
+  /** Stable key for the mismatch set, so an unchanged mismatch is not re-reported every sweep. */
+  signature: string;
+}
+
+function summarize(item: any): BrokerItemSummary {
+  const volume = Number(item?.volume);
+  return {
+    id: String(item?.id),
+    symbol: item?.symbol ?? null,
+    type: item?.type ?? null,
+    volume: Number.isFinite(volume) ? volume : null,
+  };
+}
+
+/**
+ * Compare what the broker holds with what the platform tracks. Pure: the caller reads positions and
+ * orders with readBrokerList (and must skip this when either read failed) and passes the
+ * meta_api_order_id of every OPEN/PENDING user_trades row.
+ */
+export function reconcileBroker(positions: any[], orders: any[], trackedIds: Iterable<string>): BrokerReconciliation {
+  const tracked = new Set([...trackedIds].map(String));
+  const brokerIds = new Set([...positions, ...orders].map((x) => String(x?.id)));
+  const untracked_positions = positions.filter((p) => !tracked.has(String(p?.id))).map(summarize);
+  const untracked_orders = orders.filter((o) => !tracked.has(String(o?.id))).map(summarize);
+  const missing_at_broker = [...tracked].filter((id) => !brokerIds.has(id)).sort();
+  const in_sync = untracked_positions.length === 0 && untracked_orders.length === 0 && missing_at_broker.length === 0;
+  const signature = [
+    ...untracked_positions.map((p) => `p:${p.id}`),
+    ...untracked_orders.map((o) => `o:${o.id}`),
+    ...missing_at_broker.map((id) => `m:${id}`),
+  ].sort().join(",");
+  return {
+    broker_positions: positions.length,
+    broker_orders: orders.length,
+    tracked_open_trades: tracked.size,
+    untracked_positions,
+    untracked_orders,
+    missing_at_broker,
+    in_sync,
+    signature,
+  };
+}

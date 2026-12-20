@@ -278,6 +278,76 @@ Next for this candidate, before any live use:
 - run it in shadow (no orders) and score it with `live-scoring.ts`;
 - retire the intraday fade and sweep setups as published signals, or label them clearly as unproven.
 
+## Step 3 review: signals, trades and broker sync (20 Dec 2026)
+
+**Data reviewed:** the 12 signals in `trade_opportunities`, the last 40 managed-analyst proposals, the last
+20 rejections in `audit_log`, `shadow_ledger`, `user_trades` and the Exness account state.
+
+**Broker sync.**
+- `user_trades` is empty, so the platform has never executed a trade. That is expected: live trading is
+  off and `invest-agent-trade` is unscheduled.
+- The position manager runs every 5 minutes and found no open platform positions or pending orders.
+  Exness reports free margin of $613.
+- Gap: nothing compared the whole broker account with `user_trades`. Manual trades, or trades the
+  platform lost track of, went unnoticed, and `exness-history-sync` returned early whenever nothing was
+  open.
+
+**Scored signals (all from 18 Dec, before Step 1).** 4 filled, all losses, −3.38R in total.
+
+| Signal | R | What happened next |
+|---|---|---|
+| US30 short | −1.07 | Faded a range at 07:30, then the index rallied 900 points into the NY session. Wrong idea. |
+| UKOIL long | −1.17 | Stop placed on the pivot (87.07). A wick to 86.96 stopped it, then price ran to 88.99, past TP2. Right idea, stop at an obvious level. |
+| XAUUSD short | −0.03 | Ran to 0.9R, 1.1 short of TP1, then expired at breakeven. |
+| XAGUSD short | −1.11 | Shorted an oversold market with a bullish divergence. Price closed above the stop. Wrong idea. |
+
+**Root causes still open after Step 1.**
+1. **Entries were solved, not chosen** (S2). Every published agent-day signal shows R:R 1.55 exactly,
+   because the levels engine solved a limit price from the stop and target to reach the floor, even in
+   honest mode. Six of 12 never filled.
+2. **Correlated stacking.** Gold and silver shorts were issued together five times in eight hours.
+   `repeatBlock` covers one symbol and side from one agent only.
+3. **Expired signals counted as live.** Signals that have expired but are not scored yet (over a
+   weekend, for example) blocked new ideas.
+4. **Revalidation wrote its own R** (M6). Bar-close "LOST −1" and theoretical "WON" labels fed the
+   agents' memory before the scorer ran.
+5. **The managed analyst:** 8 filled, 1 win and 7 losses (−6.1R). Stops were too tight for 30m noise.
+   This matches Step 2: intraday setups show no edge after costs.
+
+**Rejections (ratings out of 10).**
+- Signal discipline: 8.
+- Pre-LLM filters: 7. They are fast and correct, but their messages are cryptic.
+- AI rejections: 6. The reasoning is good, but a rejection is still labelled `[S-Tier] [NONE -> NONE]`,
+  and one cited a "hawkish Fed" with no evidence for it.
+
+`shadow_ledger` is never scored. Its only scorer is the `CRO_REPORT` mode of `agent-post-mortem`, which
+has no cron job and ignores fills.
+
+**Implemented in this change** (each item is industry practice):
+
+| Fix | Practice | Where |
+|---|---|---|
+| A limit entry comes only from the model's structural level, on the passive side and within 1 ATR. Otherwise the entry stays at market and the net R:R check decides. | R:R is a filter, not a solver | `structuralLimitEntry`, honest mode of `calculateInstitutionalTradingCentralLevels`, agent-day |
+| One live idea per symbol (either side, any agent), and per correlated group and side. Groups: metals, oil, US indices, EU indices and crypto. BTC is not a USD asset (C1). The check runs after the side is fixed (C2). | Concentration limits | `concentrationBlock`, agent-day pre-LLM gate |
+| Only APPROVED, PENDING_APPROVAL or ACTIVE unscored signals count as live. | Correct state machine | `isLiveSignal`, `repeatBlock` |
+| Revalidation no longer writes `r_multiple`. Agent memory reads scored outcomes only. | One source of truth for outcomes | agent-day Phase 1 and memory |
+| Every sweep compares broker positions and orders with `user_trades` (GET only). A mismatch is logged as `BROKER_RECONCILIATION_MISMATCH` once per distinct set, and the summary is in every response. | Daily broker reconciliation | `reconcileBroker`, `exness-history-sync` |
+
+**Changed separately:** agent-swing's levels (target expansion, the silver stop clamp, and entries
+anchored to the account cap) are in their own PR.
+
+**Recommended, not implemented**
+
+These need live trading, more data or a decision first:
+- E1 to E6, before go-live. In particular, size from **broker equity**: the default capital is $5,000,
+  but the account shows $613 of free margin.
+- Partial take-profit at TP1 with the stop moved to breakeven. This is a policy choice and would change
+  how the track record is scored.
+- Calibrating confidence once about 100 signals are scored.
+- Score `shadow_ledger` with `live-scoring.ts`, or retire it.
+- Shift published signals towards the daily trend-following system from Step 2, and keep intraday
+  signals in shadow until a segment passes the go-live gate.
+
 ## Recommended next steps, in order
 
 1. ~~Remove TP manufacturing (S1)~~ Done in agent-day (Step 1 above). Compare segment expectancy before and

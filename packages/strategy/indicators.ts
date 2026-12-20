@@ -556,6 +556,7 @@ export function calculateVolumeProfile(
 
 export { detectVolumeSurge, type VolumeSurgeResult } from "./volume.ts";
 import { detectVolumeSurge } from "./volume.ts";
+import { structuralLimitEntry } from "./signal-discipline.ts";
 
 export function detectLiquiditySweeps(
   high: number[], low: number[], close: number[], open: number[],
@@ -2025,6 +2026,12 @@ export function calculateInstitutionalTradingCentralLevels(
    * target being pushed out to manufacture 1.55R (see packages/strategy/signal-discipline.ts).
    */
   expandTarget = true,
+  /**
+   * The model's own entry level (an order block, FVG midpoint or S/R flip). In honest mode
+   * (expandTarget = false) a limit entry is taken only from this structural level, never solved
+   * backwards from the stop and target to hit minRr.
+   */
+  structuralEntry?: number,
 ): TradingCentralLevels {
   const isLong = direction === "LONG";
   const riskDist = Math.abs(currentPrice - pivotSl);
@@ -2055,10 +2062,14 @@ export function calculateInstitutionalTradingCentralLevels(
     // If the calculated pullback limit is too distant (> maxOffset), do NOT pull entry unreachable distances away.
     // Instead, clamp entry tight to market price (<= maxOffset) and adaptively expand TP2 to satisfy >= 1.55 R:R!
     if (!expandTarget) {
-      // Honest mode: use the structural pullback only if it is within one ATR of the price.
+      // Honest mode: R:R is a filter, not a solver. A limit entry is used only when the model
+      // named a structural level on the passive side of the price (below it for a long, above
+      // it for a short), between the price and the stop, and within one ATR. Otherwise the
+      // entry stays at the market and the caller's R:R check rejects the plan.
       const reach = atr && atr > 0 ? atr : currentPrice * 0.005;
-      if (offsetFromCurrent <= reach) {
-        suggestedEntry = calculatedLimit;
+      const level = structuralLimitEntry(direction, currentPrice, pivotSl, structuralEntry, reach);
+      if (level !== null) {
+        suggestedEntry = level;
         orderType = isLong ? "BUY LIMIT" : "SELL LIMIT";
       }
     } else if (offsetFromCurrent > maxOffset || isHighMomentum) {

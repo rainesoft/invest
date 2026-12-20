@@ -4,6 +4,7 @@ import { isVpsActive, modifyPosition, parseExecutionProvider } from "../../../pa
 import { withBrokerMargin } from "../../../packages/core/treasury.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { insertSystemAuditLog, type SystemAuditEntry } from "../../../packages/core/audit.ts";
+import { readBrokerList, reconcileBroker, type BrokerReconciliation } from "../../../packages/execution/broker-reads.ts";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
@@ -126,6 +127,55 @@ serve(async (req) => {
       console.warn("[History Sync] MetaAPI account information fetch warning:", accErr?.message || accErr);
     }
 
+    // --- STEP 1B: Read-only broker reconciliation (GET /positions and /orders, never a trade) ---
+    // Compares what Exness holds with what user_trades tracks, every sweep, even when nothing is open.
+    // A mismatch (manual trade, stray order, or a tracked trade the broker no longer holds) is written
+    // to audit_log once per distinct set; the summary is in every response.
+    let reconciliation: BrokerReconciliation | { skipped: string } = { skipped: "not run" };
+    try {
+      const cfg = { token: masterToken, accountId: masterAccountId, baseUrl };
+      const [positionsRead, ordersRead] = await Promise.all([readBrokerList(cfg, "/positions"), readBrokerList(cfg, "/orders")]);
+      const { data: trackedRows, error: trackedErr } = await supabase
+        .from("user_trades")
+        .select("meta_api_order_id")
+        .in("status", ["OPEN", "PENDING", "VPS_PENDING", "VPS_PROCESSING"])
+        .not("meta_api_order_id", "is", null);
+      if (!positionsRead.ok || !ordersRead.ok || trackedErr) {
+        // A failed read means "we do not know", never "the broker is empty".
+        reconciliation = {
+          skipped: [
+            !positionsRead.ok ? `positions: ${positionsRead.reason}` : null,
+            !ordersRead.ok ? `orders: ${ordersRead.reason}` : null,
+            trackedErr ? `user_trades: ${trackedErr.message}` : null,
+          ].filter(Boolean).join("; "),
+        };
+      } else {
+        const rec = reconcileBroker(positionsRead.items, ordersRead.items, (trackedRows ?? []).map((r: any) => String(r.meta_api_order_id)));
+        reconciliation = rec;
+        if (!rec.in_sync) {
+          const { data: lastMismatch } = await supabase
+            .from("audit_log")
+            .select("payload_json, created_at")
+            .eq("action", "BROKER_RECONCILIATION_MISMATCH")
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          const sameAsLast = lastMismatch?.payload_json?.signature === rec.signature &&
+            Date.now() - Date.parse(lastMismatch.created_at) < 24 * 3_600_000;
+          if (!sameAsLast) {
+            console.warn(`[History Sync] Broker reconciliation mismatch: ${rec.untracked_positions.length} untracked positions, ${rec.untracked_orders.length} untracked orders, ${rec.missing_at_broker.length} tracked trades missing at the broker.`);
+            await insertAudit(supabase, {
+              action: "BROKER_RECONCILIATION_MISMATCH",
+              entity_type: "user_trades",
+              payload_json: { ...rec, checked_at: nowIso },
+            });
+          }
+        }
+      }
+    } catch (recErr: any) {
+      reconciliation = { skipped: recErr?.message || String(recErr) };
+    }
+
     const report = [];
 
     // Setup time window (last 48 hours to ensure we catch everything)
@@ -181,7 +231,7 @@ serve(async (req) => {
       const msg = isVpsPrimaryActive
         ? "No closed trades awaiting reconciliation. Zero-latency MT5 VPS EA is active and handling live deal callbacks."
         : "No open trades to sync. Account balance reconciled.";
-      return new Response(JSON.stringify({ status: "success", message: msg }), {
+      return new Response(JSON.stringify({ status: "success", message: msg, reconciliation }), {
         status: 200,
         headers: { "Content-Type": "application/json" }
       });
@@ -387,6 +437,7 @@ serve(async (req) => {
     return new Response(JSON.stringify({
       success: true,
       report: report,
+      reconciliation,
       debug_deals: historyDeals
     }), {
       status: 200,

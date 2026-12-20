@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  brokerProfit, classifyListRead, classifyPositionRead, readBrokerList, readBrokerPosition, reverseSyncGate, weekendDefenseDecision,
+  brokerProfit, classifyListRead, classifyPositionRead, readBrokerList, readBrokerPosition, reconcileBroker, reverseSyncGate,
+  weekendDefenseDecision,
 } from "./broker-reads.ts";
 
 /** Fake MetaApi GET: a route maps to { status, body }, an Error (dropped connection) or a hang (timeout). */
@@ -123,4 +124,32 @@ test("brokerProfit never defaults to zero", () => {
   assert.equal(brokerProfit({ profit: NaN }), null);
   assert.equal(brokerProfit({}), null);
   assert.equal(brokerProfit(null), null);
+});
+
+test("reconcileBroker: an empty broker and no tracked trades is in sync", () => {
+  const r = reconcileBroker([], [], []);
+  assert.equal(r.in_sync, true);
+  assert.equal(r.signature, "");
+  assert.deepEqual([r.broker_positions, r.broker_orders, r.tracked_open_trades], [0, 0, 0]);
+});
+
+test("reconcileBroker flags manual positions, stray orders and trades the broker no longer holds", () => {
+  const positions = [
+    { id: "101", symbol: "XAUUSD", type: "POSITION_TYPE_SELL", volume: 0.01 },
+    { id: "202", symbol: "BTCUSD", type: "POSITION_TYPE_BUY", volume: "0.02" },
+  ];
+  const orders = [{ id: "303", symbol: "XAGUSD", type: "ORDER_TYPE_SELL_LIMIT", volume: 0.01 }];
+  const r = reconcileBroker(positions, orders, ["101", "999"]);
+  assert.equal(r.in_sync, false);
+  assert.deepEqual(r.untracked_positions, [{ id: "202", symbol: "BTCUSD", type: "POSITION_TYPE_BUY", volume: 0.02 }]);
+  assert.deepEqual(r.untracked_orders.map((o) => o.id), ["303"]);
+  assert.deepEqual(r.missing_at_broker, ["999"]);
+  assert.equal(r.signature, "m:999,o:303,p:202");
+});
+
+test("reconcileBroker matches ids as strings and its signature ignores order", () => {
+  const a = reconcileBroker([{ id: 7 }, { id: 8 }], [], []);
+  const b = reconcileBroker([{ id: 8 }, { id: 7 }], [], []);
+  assert.equal(a.signature, b.signature);
+  assert.equal(reconcileBroker([{ id: 7 }], [], ["7"]).in_sync, true);
 });

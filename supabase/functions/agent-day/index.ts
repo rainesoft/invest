@@ -8,7 +8,7 @@ import { correlationGroup, runPreAiGates } from "../../../packages/strategy/anal
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
 import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
-import { closedBars, trendDisagreement, orderTypeFor, netRewardRisk, repeatBlock, fetchRecentSameSideSignals, MIN_NET_RR } from "../../../packages/strategy/signal-discipline.ts";
+import { closedBars, trendDisagreement, orderTypeFor, netRewardRisk, repeatBlock, fetchRecentSameSideSignals, concentrationBlock, concentrationSymbols, fetchLiveSignals, MIN_NET_RR } from "../../../packages/strategy/signal-discipline.ts";
 import { timeframeMs } from "../../../packages/backtest/replay.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
@@ -572,9 +572,10 @@ serve(async (req) => {
                 const isBarCloseLostShort = signal.side === 'SHORT' && (currentClose >= stopLoss || (catastrophicSlShort !== null && currentHigh >= catastrophicSlShort));
 
                 if (isBarCloseLostLong || isBarCloseLostShort) {
+                  // No r_multiple here: resolve-outcomes is the only source of outcome R (hard
+                  // stops, fills and costs). Revalidation only ends the signal early (gap M6).
                   await supabase.from("trade_opportunities").update({ 
                     status: "LOST", 
-                    r_multiple: -1, 
                     ai_risks: "Technical Invalidation: Confirmed bar close beyond Stop Loss / Pivot level." 
                   }).eq("id", signal.id);
                   console.log(`[Validation] LOST ${signal.symbol}: Confirmed bar close beyond stop loss.`);
@@ -590,7 +591,7 @@ serve(async (req) => {
                     const risk = Math.abs(entryPrice - stopLoss);
                     if (risk > 0) rMult = Math.abs(takeProfit - entryPrice) / risk;
                   }
-                  await supabase.from("trade_opportunities").update({ status: "WON", r_multiple: Number(rMult.toFixed(2)), ai_risks: "Technical Validation: Take Profit hit!" }).eq("id", signal.id);
+                  await supabase.from("trade_opportunities").update({ status: "WON", ai_risks: "Technical Validation: Take Profit hit!" }).eq("id", signal.id);
                   console.log(`[Validation] WON ${signal.symbol}: Take Profit crossed by live price. (+${rMult.toFixed(2)}R)`);
                   continue;
                 }
@@ -621,7 +622,6 @@ serve(async (req) => {
                 }
                 await supabase.from("trade_opportunities").update({
                   status: "WON",
-                  r_multiple: Number(rMult.toFixed(2)),
                   ai_risks: `Profit Secured by AI Risk Officer: ${evalResult.reason}`
                 }).eq("id", signal.id);
                 console.log(`[Validation] TAKE_PROFIT (WON) ${signal.symbol} by AI: ${evalResult.reason}`);
@@ -1087,6 +1087,12 @@ serve(async (req) => {
                 const repeat = repeatBlock(recent);
                 if (repeat) blockReason = `One idea per symbol and side: ${repeat}.`;
               }
+              if (!blockReason && permittedSide) {
+                // Any agent, either side on this symbol, or the same side on a correlated symbol.
+                const live = await fetchLiveSignals(supabase, concentrationSymbols(symbol)).catch(() => []);
+                const concentrated = concentrationBlock({ symbol, side: permittedSide }, live);
+                if (concentrated) blockReason = `Concentration limit: ${concentrated}.`;
+              }
               if (blockReason) {
                 console.log(`[${symbol}] [Signal Discipline] ${blockReason}`);
                 sendEvent({ type: 'progress', message: `[${symbol}] ${blockReason} LLM skipped.` });
@@ -1189,6 +1195,8 @@ serve(async (req) => {
               .select("status, side, ai_summary, ai_risks, r_multiple")
               .eq("symbol", symbol)
               .in("status", ["WON", "LOST", "REJECTED"])
+              // Learn from scored outcomes only (resolve-outcomes), not revalidation's own labels.
+              .or("scored_at.not.is.null,status.eq.REJECTED")
               .order("created_at", { ascending: false })
               .limit(5);
 
@@ -2013,6 +2021,7 @@ serve(async (req) => {
               isHighMomentum,
               symbol,
               false, // never move the structural target
+              entry_price, // the model's structural entry; never a price solved to hit the R:R floor
             );
 
             entry_price = tcLevels.suggested_entry_price;

@@ -118,8 +118,18 @@ export interface RecentSignal {
  * Block a new signal when an earlier one for the same symbol and side is still live (published and
  * not yet scored), or when one closed at a loss within LOSS_COOLDOWN_HOURS. Returns a reason or null.
  */
+/**
+ * Statuses of a signal whose order can still fill or is open. EXPIRED, LOST, WON and REJECTED rows
+ * are over even while resolve-outcomes has not scored them yet (for example over a weekend).
+ */
+export const LIVE_STATUSES = ["APPROVED", "PENDING_APPROVAL", "ACTIVE"] as const;
+
+export function isLiveSignal(r: { status: string | null; scored_at: string | null }): boolean {
+  return r.scored_at == null && (LIVE_STATUSES as readonly string[]).includes(String(r.status));
+}
+
 export function repeatBlock(recent: RecentSignal[], now: Date = new Date(), cooldownHours = LOSS_COOLDOWN_HOURS): string | null {
-  const live = recent.find((r) => r.scored_at == null && r.status !== "REJECTED");
+  const live = recent.find(isLiveSignal);
   if (live) return `an earlier signal from ${live.created_at} for this symbol and side is still live`;
   const cutoff = now.getTime() - cooldownHours * 3_600_000;
   const loss = recent.find((r) => r.r_multiple != null && Number(r.r_multiple) < 0 && Date.parse(r.closed_at ?? r.scored_at ?? r.created_at) >= cutoff);
@@ -143,6 +153,102 @@ export async function fetchRecentSameSideSignals(
     .limit(10);
   if (error) throw new Error(error.message);
   return (data ?? []) as RecentSignal[];
+}
+
+// ----------------------------------------------------------------------------------------------
+// Structural entry (honest levels)
+// ----------------------------------------------------------------------------------------------
+
+/**
+ * A limit entry taken from the model's own structural level, or null for "stay at the market".
+ * The level must be on the passive side of the price (below it for a long, above it for a short),
+ * between the price and the stop, and within `reach` (one ATR). R:R is then checked on this entry;
+ * an entry is never solved backwards from the stop and target to reach the R:R floor.
+ */
+export function structuralLimitEntry(
+  side: Side,
+  price: number,
+  stop: number,
+  level: number | null | undefined,
+  reach: number,
+): number | null {
+  const l = Number(level);
+  if (!Number.isFinite(l) || l <= 0 || !Number.isFinite(price) || !Number.isFinite(stop)) return null;
+  const passive = side === "LONG" ? l < price && l > stop : l > price && l < stop;
+  return passive && Math.abs(price - l) <= reach ? l : null;
+}
+
+// ----------------------------------------------------------------------------------------------
+// Concentration: one live idea per symbol and per correlated group and side
+// ----------------------------------------------------------------------------------------------
+
+/**
+ * Symbols that move together. Two same-side signals in one group are one bet sized twice
+ * (on 18 Dec, gold and silver shorts were issued together five times). BTC is not in a USD basket
+ * (gap C1): crypto is its own group.
+ */
+export const CORRELATION_GROUPS: Record<string, readonly string[]> = {
+  PRECIOUS_METALS: ["XAUUSD", "XAGUSD"],
+  CRUDE_OIL: ["UKOIL", "USOIL"],
+  US_INDICES: ["US30", "NAS100", "SPX500", "US500", "USTEC"],
+  EU_INDICES: ["GER30", "GER40", "DE40", "UK100"],
+  CRYPTO: ["BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD"],
+};
+
+export function correlationGroupOf(symbol: string): string | null {
+  for (const [group, members] of Object.entries(CORRELATION_GROUPS)) {
+    if (members.includes(symbol)) return group;
+  }
+  return null;
+}
+
+/** The symbols to check for a candidate: itself plus its correlated group. */
+export function concentrationSymbols(symbol: string): string[] {
+  const group = correlationGroupOf(symbol);
+  return group ? [...CORRELATION_GROUPS[group]] : [symbol];
+}
+
+export interface LiveSignal {
+  symbol: string;
+  side: string;
+  source?: string | null;
+  status: string | null;
+  scored_at: string | null;
+  created_at: string;
+}
+
+/**
+ * Block a candidate when any live signal (from any agent) is open on the same symbol, either side,
+ * or on a correlated symbol in the same direction. Returns a reason or null.
+ */
+export function concentrationBlock(candidate: { symbol: string; side: Side }, live: LiveSignal[]): string | null {
+  const open = live.filter(isLiveSignal);
+  const same = open.find((r) => r.symbol === candidate.symbol);
+  if (same) return `a ${same.side} signal on ${same.symbol} from ${same.created_at}${same.source ? ` (${same.source})` : ""} is still live`;
+  const group = correlationGroupOf(candidate.symbol);
+  if (!group) return null;
+  const correlated = open.find((r) => r.side === candidate.side && correlationGroupOf(r.symbol) === group);
+  if (correlated) {
+    return `a ${correlated.side} signal on correlated ${correlated.symbol} (${group}) from ${correlated.created_at} is still live`;
+  }
+  return null;
+}
+
+/** Live published or shadowed signals from any agent on the given symbols in the last 3 days. */
+export async function fetchLiveSignals(supabase: any, symbols: string[]): Promise<LiveSignal[]> {
+  const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const { data, error } = await supabase
+    .from("trade_opportunities")
+    .select("symbol, side, source, status, scored_at, created_at")
+    .in("symbol", symbols)
+    .in("status", [...LIVE_STATUSES])
+    .is("scored_at", null)
+    .or("published_at.not.is.null,edge_shadow.eq.true")
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as LiveSignal[];
 }
 
 const round = (x: number) => Math.round(x * 100) / 100;
