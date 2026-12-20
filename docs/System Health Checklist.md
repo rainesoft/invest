@@ -200,7 +200,7 @@ SELECT cron.alter_job(
 
 ### Step 4 — Check Database Triggers for Agent Handoffs
 
-Edge Functions also receive webhook handoffs directly from database triggers (e.g., `trigger_trade_executor` calling `agent-trade`). Ensure these triggers dynamically fetch the `webhook_secret` from the vault, avoiding hardcoded legacy keys (`r4in3_...`).
+Edge Functions also receive webhook handoffs directly from database triggers (e.g., `trigger_trade_executor` calling `agent-trade`). Ensure these triggers dynamically fetch the `webhook_secret` from the vault, avoiding hardcoded legacy keys (a legacy key was once hardcoded here; it has been removed).
 
 - ✅ **CORRECT:**
 ```sql

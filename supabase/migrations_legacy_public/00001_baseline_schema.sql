@@ -436,7 +436,7 @@ declare
   webhook_url text;
   payload jsonb;
   request_id bigint;
-  secret_val text := 'r4in3_s3cur3_w3bh00k_k3y';
+  secret_val text := '<removed: read the secret from vault>';
 begin
   webhook_url := current_setting('app.settings.edge_functions_base_url', true);
   
@@ -508,7 +508,7 @@ declare
   webhook_url text := 'https://ktezlusdkqlfdwqrldtn.supabase.co/functions/v1';
   payload jsonb;
   request_id bigint;
-  secret_val text := 'r4in3_s3cur3_w3bh00k_k3y';
+  secret_val text := '<removed: read the secret from vault>';
 begin
   payload := jsonb_build_object(
     'type', TG_OP,
@@ -539,7 +539,7 @@ declare
   webhook_url text := 'https://ktezlusdkqlfdwqrldtn.supabase.co/functions/v1';
   payload jsonb;
   request_id bigint;
-  secret_val text := 'r4in3_s3cur3_w3bh00k_k3y';
+  secret_val text := '<removed: read the secret from vault>';
 begin
   payload := jsonb_build_object(
     'type', TG_OP,

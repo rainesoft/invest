@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,7 +20,8 @@ jobs:
         with:
           node-version: 20
       - run: pnpm install
-      - run: pnpm -r lint || true
+      # Lint is a real gate now (config: apps/raineinvest/.eslintrc.json).
+      - run: pnpm -r lint
       - run: pnpm -r build
         env:
           # Placeholders: route modules create Supabase clients at import time.
@@ -34,4 +38,59 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test packages/risk/*.test.ts packages/backtest/*.test.ts packages/execution/*.test.ts
+      # Every package test suite, including core (billing, treasury, track record,
+      # signal access) and strategy (analyst gates, edge gate), which CI skipped before.
+      - run: >-
+          node --test
+          packages/core/*.test.ts
+          packages/strategy/*.test.ts
+          packages/risk/*.test.ts
+          packages/backtest/*.test.ts
+          packages/execution/*.test.ts
+
+  deno-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      # Type-checks every edge function (and the packages they import) before
+      # deploy-supabase-functions ships them. DENO_NO_PACKAGE_JSON keeps Deno on
+      # npm: specifiers instead of the pnpm workspace's package.json files.
+      - name: deno check supabase/functions
+        working-directory: supabase/functions
+        env:
+          DENO_NO_PACKAGE_JSON: "1"
+        run: deno check */index.ts
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.28.0
+      GITLEAKS_SHA256: a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The gitleaks CLI (MIT). The gitleaks GitHub Action needs a paid licence
+      # for organisation repos, so download the pinned release and verify it.
+      - name: Install gitleaks
+        run: |
+          curl -sSL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
+          tar xzf gitleaks.tgz gitleaks
+          rm gitleaks.tgz
+      - name: Scan the current tree
+        run: ./gitleaks dir . --redact --no-banner --exit-code 1
+      # Only the new commits: older history holds keys that were rotated or whose
+      # project was removed, and rewriting public history would not unpublish them.
+      - name: Scan new commits
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then RANGE="${BASE_SHA}..HEAD"; else RANGE="${BEFORE_SHA}..HEAD"; fi
+          if ! git cat-file -e "${RANGE%%..*}^{commit}" 2>/dev/null; then RANGE="HEAD~1..HEAD"; fi
+          ./gitleaks git . --redact --no-banner --exit-code 1 --log-opts="$RANGE"

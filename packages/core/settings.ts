@@ -1,4 +1,8 @@
-import { SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
+import { SupabaseClient as BaseSupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
+
+// Accept a client bound to any schema (the functions use the invest schema).
+// deno-lint-ignore no-explicit-any
+type SupabaseClient = BaseSupabaseClient<any, any, any>;
 
 export async function isAutoTradingEnabled(supabase: SupabaseClient): Promise<boolean> {
   try {

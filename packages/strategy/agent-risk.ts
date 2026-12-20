@@ -1,4 +1,8 @@
-import { SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
+import { SupabaseClient as BaseSupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
+
+// Accept a client bound to any schema (the functions use the invest schema).
+// deno-lint-ignore no-explicit-any
+type SupabaseClient = BaseSupabaseClient<any, any, any>;
 import { LogicContext } from "./indicators.ts";
 import { llmToolDecision, hasLlmKey } from "../core/llm/index.ts";
 
