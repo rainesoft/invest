@@ -1,5 +1,13 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { requireAdmin } from '@lib/require-admin';
+import { parseJsonBody } from '@lib/validation';
+
+// One symbol or a comma-separated list, e.g. "XAUUSD" or "XAUUSD,BTCUSD".
+const Body = z.object({
+  symbol: z.string().regex(/^[A-Za-z0-9._]{2,20}(,[A-Za-z0-9._]{2,20}){0,19}$/, 'Symbol is required'),
+  timeframe: z.string().regex(/^[A-Za-z0-9]{1,6}$/, 'Invalid timeframe').nullish(),
+});
 
 export async function POST(req: Request) {
   // Every call runs the AI agents, which costs money
@@ -7,11 +15,9 @@ export async function POST(req: Request) {
   if (response) return response;
 
   try {
-    const { symbol, timeframe } = await req.json();
-
-    if (!symbol) {
-      return NextResponse.json({ ok: false, error: 'Symbol is required' }, { status: 400 });
-    }
+    const parsed = await parseJsonBody(req, Body, { ok: true });
+    if (parsed.response) return parsed.response;
+    const { symbol, timeframe } = parsed.data;
 
     const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY;

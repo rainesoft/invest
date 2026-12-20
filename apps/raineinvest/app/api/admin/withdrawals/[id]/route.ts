@@ -2,6 +2,14 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { requireAdmin } from '@lib/require-admin';
 import { insertAuditLog } from '@core/audit';
+import { z } from 'zod';
+import { badRequest, invalidId, parseJsonBody } from '@lib/validation';
+
+const Body = z.object({
+  action: z.unknown(),
+  payoutReference: z.string().max(200).nullish(),
+  reason: z.string().max(1000).nullish(),
+});
 
 /** Close a withdrawal: mark it as paid, or cancel it and refund the customer. */
 export async function POST(req: Request, props: { params: Promise<{ id: string }> }) {
@@ -9,9 +17,14 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
   const { user, response } = await requireAdmin(req);
   if (response) return response;
 
-  const { action, payoutReference, reason } = await req.json().catch(() => ({}));
+  const badId = invalidId(params.id);
+  if (badId) return badId;
+
+  const parsed = await parseJsonBody(req, Body, { emptyAs: {} });
+  if (parsed.response) return parsed.response;
+  const { action, payoutReference, reason } = parsed.data;
   if (action !== 'paid' && action !== 'cancel') {
-    return NextResponse.json({ error: 'Action must be "paid" or "cancel"' }, { status: 400 });
+    return badRequest('Action must be "paid" or "cancel"');
   }
 
   const supabase = createClient(

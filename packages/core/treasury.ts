@@ -45,3 +45,17 @@ export function treasuryAllowsTrading(value: unknown): boolean {
   if (s.solvency_ratio !== undefined && Number.isFinite(ratio) && ratio < 1.0) return false;
   return s.is_solvent === true;
 }
+
+/**
+ * agent-treasury's snapshot sets the solvency verdict. Keep the broker margin fields the
+ * heartbeats (vps-poll, exness-history-sync) wrote, instead of overwriting them with the
+ * treasury_accounts total.
+ */
+export function withSolvencyVerdict(
+  previous: unknown,
+  verdict: { is_solvent: boolean; solvency_ratio: number },
+  nowIso: string,
+): TreasuryStatus {
+  const prev = parseTreasuryStatus(previous);
+  return { ...prev, is_solvent: verdict.is_solvent, solvency_ratio: verdict.solvency_ratio, updated_at: nowIso };
+}

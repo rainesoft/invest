@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { withBrokerMargin } from "../../../packages/core/treasury.ts";
+import { safeEqual } from "../../../packages/core/auth.ts";
 
 async function computeHash(input: string) {
   const data = new TextEncoder().encode(input);
@@ -44,7 +45,7 @@ async function insertAudit(supabase: any, entry: { action: string; entity_type?:
 
 serve(async (req) => {
   try {
-    if (req.headers.get("x-vps-secret") !== Deno.env.get("VPS_SECRET_KEY")) {
+    if (!(await safeEqual(req.headers.get("x-vps-secret"), Deno.env.get("VPS_SECRET_KEY")))) {
       return new Response("Unauthorized", { status: 401 });
     }
     const url = new URL(req.url);

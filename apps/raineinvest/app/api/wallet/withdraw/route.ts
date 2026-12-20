@@ -1,6 +1,18 @@
 import { NextResponse } from 'next/server';
 import { lazyServiceClient } from '@lib/supabase-admin';
 import crypto from 'crypto';
+import { z } from 'zod';
+import { badRequest, issueMessage, uuidSchema } from '@lib/validation';
+
+// Far above any real balance; the database checks the actual funds.
+const WITHDRAWAL_MAX = 1_000_000_000;
+
+const Body = z.object({
+  amount: z.union([z.number(), z.string().trim()]).nullish(),
+  currency: z.string().regex(/^[A-Za-z]{3}$/, 'Currency must be a 3-letter code').nullish(),
+  walletId: z.union([uuidSchema, z.literal('')]).nullish(),
+  destination: z.record(z.unknown()).nullish(),
+});
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY!;
 const supabase = lazyServiceClient();
@@ -19,7 +31,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { amount: rawAmount, currency, walletId, destination: rawDestination } = await req.json();
+    const raw = await req.json().catch(() => undefined);
+    if (raw === undefined) return badRequest('Request body must be JSON');
+    const parsed = Body.safeParse(raw);
+    if (!parsed.success) return badRequest(issueMessage(parsed.error));
+    const { amount: rawAmount, currency, walletId, destination: rawDestination } = parsed.data;
     if (!rawAmount || !currency || !walletId || !rawDestination) {
       return NextResponse.json({ error: 'Amount, currency, walletId, and destination are required' }, { status: 400 });
     }
@@ -27,6 +43,9 @@ export async function POST(req: Request) {
     const amount = Math.round(Number(rawAmount) * 100) / 100;
     if (!Number.isFinite(amount) || amount < 1) {
       return NextResponse.json({ error: 'The smallest withdrawal is 1.00' }, { status: 400 });
+    }
+    if (amount > WITHDRAWAL_MAX) {
+      return NextResponse.json({ error: 'That amount is too large' }, { status: 400 });
     }
 
     // An admin pays by hand, so these have to be details a person can send money to.
