@@ -92,7 +92,7 @@ Severity scale:
 | M5 | The backtest loader queried the `public` schema. | `packages/backtest/supabase-loader.ts` | **Fixed** |
 | M6 | agent-day and agent-swing Phase 1 revalidation does three things wrong. It writes WON or LOST with a positive R on exits it judges itself. It marks filled limits as unfilled. It reads the forming bar. | `agent-day` Phase 1, `revalidation.ts` | Open. Its labels no longer feed the track record, but it should stop writing `r_multiple` |
 | M7 | The backtest only runs toy rules, not the live LLM decision, and it is not a CI gate. | `packages/backtest` | Open. Replaying recorded signals is now the honest grader |
-| M8 | Confidence scores (the threshold of 70) are uncalibrated. | agent-day prompt | Open. Needs about 100 scored signals |
+| M8 | Confidence scores (the threshold of 70) are uncalibrated. | agent-day prompt | Open. The weekly post-mortem now reports calibration (`packages/strategy/calibration.ts`). The mapping stays off until about 100 signals are scored and the owner opts in |
 
 ### Signal quality (P1)
 
