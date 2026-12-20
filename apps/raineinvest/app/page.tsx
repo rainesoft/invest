@@ -38,6 +38,15 @@ function parseAnalysisText(text: string | null) {
   content = content.replace(/\|/g, '').replace(/^[-:\s]+/, '').trim();
   content = content.replace(/\s{2,}/g, ' ');
 
+  // Some agents put a whole sentence inside the [structure -> strategy] tag. A badge only
+  // fits a short label; longer text goes back into the body instead of a squeezed column.
+  const BADGE_MAX = 40;
+  if ((structure && structure.length > BADGE_MAX) || (strategy && strategy.length > BADGE_MAX)) {
+    content = [structure, content].filter(Boolean).join('. ');
+    structure = null;
+    strategy = null;
+  }
+
   return { tier, structure, strategy, content };
 }
 
