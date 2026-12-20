@@ -5,6 +5,7 @@ import { FREE_SIGNAL_DELAY_HOURS } from '@core/signal-access';
 import LandingNavbar from '@components/LandingNavbar';
 import PricingSlider from '@components/PricingSlider';
 import { RISK_DISCLAIMER_SHORT } from '@lib/terms';
+import { formatR, MIN_SCORED_FOR_JUDGEMENT, summarizeTrackRecord } from '@core/track-record';
 import { supabaseServer } from '@lib/supabase-server';
 
 export const dynamic = 'force-dynamic';
@@ -90,48 +91,46 @@ export default async function LandingPage() {
     process.env.SUPABASE_SERVICE_ROLE_KEY!
   , { db: { schema: 'invest' } });
 
-  // 1. Try to fetch a WON S or A tier signal first
-  let { data: wonSignals } = await supabaseAdmin
+  // The hero shows the most recent published signal that free visitors may see, whatever its
+  // outcome: showing only winners would misrepresent the record.
+  const publicBefore = new Date(Date.now() - FREE_SIGNAL_DELAY_HOURS * 3_600_000).toISOString();
+  const { data: latestSignals } = await supabaseAdmin
     .from('trade_opportunities')
-    .select('*')
-    .eq('status', 'WON')
+    .select('symbol, side, status, entry_plan_json, ai_summary, r_multiple, published_at')
     .eq('edge_shadow', false) // shadow signals were never published
-    .or('ai_summary.ilike.%[S-Tier]%,ai_summary.ilike.%[A-Tier]%')
-    .order('created_at', { ascending: false })
+    .not('published_at', 'is', null)
+    .lte('published_at', publicBefore)
+    .order('published_at', { ascending: false })
     .limit(1);
 
-  let latestSignals = wonSignals;
+  // Every published signal, wins and losses alike, for the public track record.
+  const { data: publishedRows } = await supabaseAdmin
+    .from('trade_opportunities')
+    .select('status, r_multiple, published_at')
+    .eq('edge_shadow', false)
+    .not('published_at', 'is', null);
+  const record = summarizeTrackRecord(publishedRows ?? []);
+  const sinceLabel = record.since
+    ? new Date(record.since).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+    : null;
 
-  // 2. If no WON signals exist, fall back to a non-LOST S or A tier signal that is
-  //    old enough to be public: live levels are for paying subscribers only.
-  if (!latestSignals || latestSignals.length === 0) {
-    const publicBefore = new Date(Date.now() - FREE_SIGNAL_DELAY_HOURS * 3_600_000).toISOString();
-    const { data: fallbackSignals } = await supabaseAdmin
-      .from('trade_opportunities')
-      .select('*')
-      .not('status', 'eq', 'LOST')
-      .eq('edge_shadow', false)
-      .lte('created_at', publicBefore)
-      .or('ai_summary.ilike.%[S-Tier]%,ai_summary.ilike.%[A-Tier]%')
-      .order('created_at', { ascending: false })
-      .limit(1);
-    
-    latestSignals = fallbackSignals;
-  }
-
-  const signal = latestSignals?.[0] || {
-    symbol: 'MARKETS IDLE',
-    side: 'MONITORING',
+  const signal: any = latestSignals?.[0] || {
+    symbol: 'NO SIGNAL YET',
+    side: 'WAITING',
     status: 'STANDBY',
-    entry_plan_json: { price: 'Awaiting Breakout' },
-    ai_summary: '[A-Tier] [Macro Alignment -> Searching]\nThe Risk AI Agent is continuously analyzing cross-asset volatility and institutional order flow. We are currently holding cash and waiting for a strictly defined, high-probability structural break before deploying capital. No active trades meet our minimum Risk:Reward thresholds at this precise moment.'
+    entry_plan_json: { price: 'n/a' },
+    r_multiple: null,
+    published_at: null,
+    ai_summary: 'Nothing has been published yet. A signal is only published when a setup passes the risk checks and its strategy has earned a track record.',
   };
+  const signalR = signal.r_multiple === null || signal.r_multiple === undefined ? null : Number(signal.r_multiple);
 
-  const displayStatus = signal.status === 'REJECTED' ? 'ANALYSIS COMPLETE' :
-                        signal.status === 'PENDING_APPROVAL' ? 'EVALUATING' : 
+  const displayStatus = signal.status === 'EXPIRED' ? 'NOT FILLED' :
+                        signal.status === 'PENDING_APPROVAL' ? 'EVALUATING' :
                         signal.status;
 
-  const statusColor = displayStatus === 'APPROVED' || displayStatus === 'WON' ? '#4ade80' :
+  const statusColor = displayStatus === 'LOST' ? '#f87171' :
+    displayStatus === 'APPROVED' || displayStatus === 'WON' ? '#4ade80' :
     displayStatus === 'ANALYSIS COMPLETE' ? '#c084fc' : '#38bdf8';
 
   return (
@@ -184,7 +183,7 @@ export default async function LandingPage() {
               }}
             >
               <div className="flex justify-between items-center mb-6">
-                <div className="text-sm text-gray-400 font-semibold">LIVE AI SIGNAL</div>
+                <div className="text-sm text-gray-400 font-semibold">LATEST PUBLIC SIGNAL</div>
                 <div className="px-3 py-1 rounded-full text-xs font-bold" style={{ background: `${statusColor}15`, color: statusColor }}>
                   {displayStatus || 'ACTIVE'}
                 </div>
@@ -195,6 +194,12 @@ export default async function LandingPage() {
               <div className="text-2xl text-sky-400 font-semibold mb-8">
                 {signal.side?.toUpperCase()} @ {signal.entry_plan_json?.price}
               </div>
+              {signal.published_at && (
+                <div className="text-sm text-gray-400 -mt-6 mb-6">
+                  Published {new Date(signal.published_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC
+                  {signalR !== null && <> · Result <span className={signalR > 0 ? 'text-green-400' : 'text-red-400'}>{formatR(signalR)}</span> after costs</>}
+                </div>
+              )}
 
               <div className="bg-[#0a0a0a] p-4 rounded-xl border border-white/5">
                 <div className="text-xs text-gray-400 mb-3 font-semibold">WHAT THE AI SAID:</div>
@@ -211,9 +216,9 @@ export default async function LandingPage() {
         {/* Features / How it Works Box */}
         <section id="features" className="w-full max-w-6xl mb-24 md:mb-32">
           <div className="text-center mb-16 px-4">
-            <h2 className="text-4xl font-extrabold text-white mb-4 tracking-tight">Institutional Features</h2>
+            <h2 className="text-4xl font-extrabold text-white mb-4 tracking-tight">How it works</h2>
             <p className="text-gray-400 text-lg max-w-2xl mx-auto">
-              Trading doesn't have to be confusing. Here is exactly what our AI does for you behind the scenes.
+              Here is what happens before a signal reaches you, and after it closes.
             </p>
           </div>
 
@@ -242,6 +247,46 @@ export default async function LandingPage() {
               </p>
             </div>
           </div>
+        </section>
+
+        {/* Public track record: every published signal, wins and losses alike */}
+        <section id="track-record" className="w-full max-w-5xl mb-24 md:mb-32 px-4 md:px-0">
+          <div className="text-center mb-12">
+            <h2 className="text-4xl font-extrabold text-white mb-4 tracking-tight">Our track record, in public</h2>
+            <p className="text-gray-400 text-lg max-w-2xl mx-auto">
+              Every published signal is scored against real market prices after it closes, with spread and slippage taken off.
+              Losses stay on the record. Nothing is hidden or hand-picked.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+            {[
+              { label: 'Signals published', value: String(record.published) },
+              { label: 'Scored (reached entry)', value: String(record.scored) },
+              { label: 'Wins / losses', value: `${record.wins} / ${record.losses}` },
+              { label: 'Total result after costs', value: record.scored ? formatR(record.totalR) : 'n/a' },
+            ].map((stat) => (
+              <div key={stat.label} className="bg-[#0a0a0a] border border-white/10 rounded-2xl p-6">
+                <div className="text-3xl font-extrabold text-white mb-1">{stat.value}</div>
+                <div className="text-sm text-gray-400">{stat.label}</div>
+              </div>
+            ))}
+          </div>
+
+          {!record.enoughToJudge && (
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5 text-amber-100 text-sm leading-relaxed mb-4">
+              <strong className="text-amber-300">Too early to judge.</strong> Only {record.scored} signal{record.scored === 1 ? ' has' : 's have'} been
+              scored so far. A record means little until at least {MIN_SCORED_FOR_JUDGEMENT} signals are scored, so please don&apos;t read
+              these numbers as evidence either way yet.
+            </div>
+          )}
+
+          <p className="text-gray-500 text-sm leading-relaxed">
+            {sinceLabel ? <>Since {sinceLabel}. </> : null}
+            {record.notFilled} signal{record.notFilled === 1 ? '' : 's'} closed without reaching entry and {record.open} {record.open === 1 ? 'is' : 'are'} still open; those are not counted as wins or losses.
+            R is the result as a multiple of the risk taken: -1R means the stop loss was hit. These are hypothetical results of trading each signal exactly as published, not what any customer earned.
+            Past results do not guarantee future results.
+          </p>
         </section>
 
         {/* Pricing Grid */}
@@ -280,6 +325,44 @@ export default async function LandingPage() {
 
             {/* Alpha Tier (Dynamic Slider) */}
             <PricingSlider isLoggedIn={isLoggedIn} />
+          </div>
+        </section>
+
+        {/* Roadmap: plans, not promises */}
+        <section id="roadmap" className="w-full max-w-5xl mb-24 md:mb-32 px-4 md:px-0">
+          <div className="text-center mb-12">
+            <h2 className="text-4xl font-extrabold text-white mb-4 tracking-tight">Where we&apos;re going</h2>
+            <p className="text-gray-400 text-lg max-w-2xl mx-auto">
+              Our plans, in the order we intend to work on them. They are plans, not promises: they can change, and we don&apos;t give dates.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {[
+              {
+                stage: 'Now',
+                title: 'Signals you trade yourself',
+                items: ['AI trade ideas with entry, stop and target', 'Every signal scored in public, costs included', 'Free plan, and Pro Signals for real-time alerts'],
+              },
+              {
+                stage: 'Next',
+                title: 'More markets, more evidence',
+                items: ['More markets and timeframes', 'Rule-based strategies tested in public before they are published', 'Deeper track record by market and strategy'],
+              },
+              {
+                stage: 'Later',
+                title: 'Managed accounts',
+                items: ['Accounts we trade on your behalf', 'Only once we hold the required licence from the Securities and Exchange Commission, Ghana', 'Not available today, and we take no deposits for it'],
+              },
+            ].map((col) => (
+              <div key={col.stage} className="bg-[#111] border border-white/5 rounded-3xl p-8">
+                <div className="text-sm font-bold text-sky-400 mb-2 uppercase tracking-wide">{col.stage}</div>
+                <h3 className="text-xl font-bold text-white mb-4">{col.title}</h3>
+                <ul className="flex flex-col gap-3 text-gray-400 text-base list-disc pl-5">
+                  {col.items.map((item) => <li key={item}>{item}</li>)}
+                </ul>
+              </div>
+            ))}
           </div>
         </section>
 
