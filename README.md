@@ -134,6 +134,11 @@ Rainesoft Technology Institute, which owns the `public` schema. Every RaineInves
 - **API:** `invest` must be listed under Dashboard → Settings → API → **Exposed schemas**.
 - **Accounts:** auth users are shared. Signing up on RaineInvest passes `options.data.app = 'raineinvest'`, which creates the `invest.users` row. Existing accounts (for example Institute users) join on their first RaineInvest login via `rpc('ensure_user')`.
 - **Migrations:** `supabase/migrations/` holds only the `invest` schema. The old `public`-schema history is in `supabase/migrations_legacy_public/`. **Never push it to the shared project**: it would replace the Institute's `on_auth_user_created` trigger.
+- **CAPTCHA:** Supabase Auth's built-in CAPTCHA (Cloudflare Turnstile) protects sign-up, password sign-in and password reset. It is a project-wide setting, so it covers the Institute too, and both apps must send a token before it is switched on. Order:
+  1. Cloudflare dashboard → Turnstile → add a widget for `raineinvest.com` and the Institute's domain.
+  2. Set the site key as `NEXT_PUBLIC_TURNSTILE_SITE_KEY` in both apps and redeploy both. Check that sign-up, login and password reset show the widget and still work.
+  3. Then Supabase → Authentication → Bot and Abuse Protection → enable CAPTCHA, provider Turnstile, paste the **secret** key there.
+  Switching it on before step 2 locks everyone out of password login in both apps.
 - **Admins:** promote yourself with `update invest.users set is_admin = true where email = '...';` Only admins can read or change `invest.system_settings`.
 
 - **Security (migration 18):** users can't change privileged columns on their own `user_risk_settings` row (`is_admin`, `is_master_account`, high-water mark, daily starting equity, heartbeat, volume and spread limits, Telegram token and chat), and only admins can turn on live or automatic trading. Anonymous visitors can't write to any `invest` table. Money RPCs run as `service_role` only.
@@ -178,7 +183,6 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `RESEND_API_KEY` | Functions | No (emails are skipped without it) | resend.com → API keys. |
 | `VPS_SECRET_KEY` | Functions | Only with the MT5 VPS bridge | A random string you generate; the VPS EA must use the same value. |
 | `UNKEY_ROOT_KEY` | Web | No (public signals API) | unkey.com → root key. |
-| `TURNSTILE_SECRET_KEY` | Web | Recommended (signup bot check) | Cloudflare dashboard → Turnstile → add your site → secret key. Verified by `/api/auth/signup`. Until it is set, the check is skipped. |
 | `PROMO_COUPON_CODE` | Web | No (coupons are off without it) | Any code you choose. A signed-in user who enters it gets the 90-day Pro trial once per account. Keep it out of the repo. |
 
 **Variables** (Variables tab). Most of these may also be stored as secrets:
@@ -198,7 +202,7 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `PRO_PRICE_USD` | `19` | Pro Signals price in USD. The Paystack webhook only upgrades a user when the GHS payment is at least 95% of this at the current rate. The web deploy copies it to the site, so the landing page, checkout and webhook always agree. |
 | `RESEARCH_SYMBOLS`, `SWING_SYMBOLS` | built-in lists | Comma-separated symbols the agents scan. |
 | `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | none | Paystack public key (`pk_live_...`). **Required** for checkout. |
-| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | none | Cloudflare Turnstile site key for the signup bot check (pairs with `TURNSTILE_SECRET_KEY`). We use Turnstile in the app rather than Supabase's CAPTCHA setting, which would apply to every app in the shared project. |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | none | Cloudflare Turnstile site key for Supabase Auth's CAPTCHA. Its secret key goes in the Supabase dashboard, not GitHub (see *CAPTCHA* under the Supabase section). |
 | `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | `RaineBankBot` | Bot username (without `@`) for the "connect Telegram" link. |
 | `NEXT_PUBLIC_SITE_URL` | `https://raineinvest.com` | Public site URL. |
 | `VERCEL_SCOPE` | `rainesoft` | Vercel team slug. |
