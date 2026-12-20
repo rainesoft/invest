@@ -4,6 +4,7 @@ import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
+import { buildCalibrationTable, calibrationMarkdown, type CalibrationTable } from "../../../packages/strategy/calibration.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -17,6 +18,33 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "
 const CRON_SECRET = Deno.env.get("CRON_SECRET") || "";
 const TG_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
+
+/**
+ * Confidence calibration over ALL scored, filled, published signals (not only this week's): the
+ * table needs about 100 trades before it means anything. Read-only reporting; no signal decision
+ * uses it. A win is a positive net R, as in the weekly figures.
+ */
+async function confidenceCalibration(supabase: any): Promise<CalibrationTable | null> {
+  const { data, error } = await supabase
+    .from("trade_opportunities")
+    .select("confidence, r_multiple")
+    .not("scored_at", "is", null)
+    .not("published_at", "is", null)
+    .not("filled_at", "is", null)
+    .not("r_multiple", "is", null)
+    .not("confidence", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(5000);
+  if (error) {
+    console.error("[Agent Post-Mortem] calibration query failed:", error.message);
+    return null;
+  }
+  return buildCalibrationTable((data ?? []).map((r: any) => ({
+    confidence: Number(r.confidence),
+    r_multiple: Number(r.r_multiple),
+    won: Number(r.r_multiple) > 0,
+  })));
+}
 
 async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HTML") {
   if (!TG_TOKEN || !TG_CHAT) return;
@@ -157,6 +185,24 @@ serve(async (req) => {
       symbol_breakdown: stats,
     };
 
+    const calibration = await confidenceCalibration(supabase).catch((e: any) => {
+      console.error("[Agent Post-Mortem] calibration failed:", e);
+      return null;
+    });
+    const calibrationSummary = calibration && {
+      scored_signals: calibration.n,
+      active: calibration.active,
+      brier: calibration.brier === null ? null : Number(calibration.brier.toFixed(3)),
+      brier_skill: calibration.brierSkill === null ? null : Number(calibration.brierSkill.toFixed(2)),
+      buckets: calibration.buckets.map((b) => ({
+        confidence: b.label,
+        n: b.n,
+        win_rate: b.winRate === null ? null : Number(b.winRate.toFixed(3)),
+        mean_r: b.meanR === null ? null : Number(b.meanR.toFixed(2)),
+        calibrated: b.shrunkWinRate === null ? null : Number(b.shrunkWinRate.toFixed(3)),
+      })),
+    };
+
     let executiveMessageSent = false;
     let croReportSent = false;
 
@@ -264,6 +310,7 @@ serve(async (req) => {
       if (hasLlmKey()) {
         const llmPayload = {
           summary: summaryPayload,
+          confidence_calibration: calibrationSummary,
           shadow_ledger_stats: shadowStats,
           sample_opportunities: opportunities?.slice(0, 30).map((o: any) => ({
             symbol: o.symbol,
@@ -301,6 +348,11 @@ Format in clear, institutional Markdown without wrapping the entire output in co
           console.error("[Agent Post-Mortem] LLM reflection failed:", aiErr);
         }
       }
+
+      // 4D. Confidence calibration (reporting only).
+      if (calibration) {
+        await notifyTelegram(`*Confidence calibration*\n\n\`\`\`\n${calibrationMarkdown(calibration)}\n\`\`\``, "Markdown");
+      }
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -313,6 +365,7 @@ Format in clear, institutional Markdown without wrapping the entire output in co
       payload_json: {
         mode,
         summary: summaryPayload,
+        confidence_calibration: calibrationSummary,
         executiveMessageSent,
         croReportSent,
       },
@@ -323,6 +376,7 @@ Format in clear, institutional Markdown without wrapping the entire output in co
         success: true,
         mode,
         summary: summaryPayload,
+        confidence_calibration: calibrationSummary,
         executive_broadcast: executiveMessageSent,
         cro_report: croReportSent,
       }),
