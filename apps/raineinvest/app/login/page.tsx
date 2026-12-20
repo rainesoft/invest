@@ -6,6 +6,7 @@ import { supabase } from '@lib/supabase';
 import { Terminal, ArrowRight, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import Logo from '@components/Logo';
+import { RISK_DISCLAIMER_SHORT, TERMS_VERSION } from '@lib/terms';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -15,6 +16,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -45,13 +47,17 @@ export default function LoginPage() {
         router.refresh();
         router.push('/dashboard');
       } else {
+        if (!acceptedTerms) {
+          throw new Error('Please accept the Terms of Service and Risk Disclosure to create an account.');
+        }
         const { error: signUpError } = await supabase.auth.signUp({
           email,
           password,
           options: {
             emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
             // Tags the signup so the database creates a RaineInvest account (invest.users) for it.
-            data: { app: 'raineinvest' },
+            // The terms version and time are kept with the account as a record of consent.
+            data: { app: 'raineinvest', terms_version: TERMS_VERSION, terms_accepted_at: new Date().toISOString() },
           },
         });
         if (signUpError) throw signUpError;
@@ -272,9 +278,39 @@ export default function LoginPage() {
               </div>
             </div>
 
+            {!isLogin && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <p
+                  role="note"
+                  style={{
+                    margin: 0, padding: '12px 14px', fontSize: '13px', lineHeight: 1.5,
+                    color: '#fde68a', backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '10px',
+                  }}
+                >
+                  <strong>Risk warning:</strong> {RISK_DISCLAIMER_SHORT}
+                </p>
+                <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', fontSize: '13px', color: '#d1d5db', lineHeight: 1.5, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    required
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    style={{ marginTop: '3px', width: '16px', height: '16px', flexShrink: 0 }}
+                  />
+                  <span>
+                    I have read and agree to the{' '}
+                    <Link href="/terms" target="_blank" style={{ color: '#38bdf8' }}>Terms of Service and Risk Disclosure</Link>.
+                    I understand RaineInvest only publishes signals, that I place and am responsible for my own trades,
+                    and that past results do not guarantee future results.
+                  </span>
+                </label>
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (!isLogin && !acceptedTerms)}
               style={{
                 width: '100%',
                 marginTop: '16px',
