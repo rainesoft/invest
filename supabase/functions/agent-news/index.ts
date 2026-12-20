@@ -2,6 +2,8 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { llmJson, hasLlmKey, isLlmCreditError } from "../../../packages/core/llm/index.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
+import { SOCIAL_NEWS_DOMAINS, contextTtlHours, isSocialSource } from "../../../packages/core/news-quality.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -351,6 +353,7 @@ async function verifyWithTavily(query: string): Promise<string | null> {
         topic: "news",
         search_depth: "advanced",
         include_answer: true,
+        exclude_domains: SOCIAL_NEWS_DOMAINS,
         days: 3
       })
     });
@@ -504,11 +507,24 @@ serve(async (req) => {
             
             const volume = calcLots(action.symbol, entryPx, slPx);
 
+            // Same publication policy as agent-day/agent-swing: only a segment with a proven scored
+            // record goes out as APPROVED (execution + Telegram). Everything else, and every dry run,
+            // is stored as a shadow row and scored.
+            const side = action.side === "BUY" ? "LONG" : "SHORT";
+            const edge = publishDecision(
+              await fetchSegmentStats(supabase, { source: "agent-news", symbol: action.symbol, timeframe: "30m", side }).catch(() => null),
+              publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
+            );
+            const edgeShadow = DRY_RUN || !edge.publish;
+            const shadowReason = DRY_RUN ? "SCOUT_DRY_RUN: macro rule trades are stored and scored, never published." : edge.reason;
+
             const opportunityData = {
               symbol: action.symbol,
               // The rest of the platform (position manager, scorer) uses LONG/SHORT, not BUY/SELL.
-              side: action.side === "BUY" ? "LONG" : "SHORT",
-              status: "APPROVED", // Route to agent-trade execution engine
+              side,
+              // APPROVED routes to agent-trade and Telegram; shadow rows wait unpublished.
+              status: edgeShadow ? "PENDING_APPROVAL" : "APPROVED",
+              edge_shadow: edgeShadow,
               source: "agent-news",
               // Scored on the 30m bars the platform stores (there is no 1m history).
               timeframe: "30m",
@@ -516,8 +532,9 @@ serve(async (req) => {
               stop_plan_json: { stop: slPx, stop_price: slPx, initial: slPx },
               // Dummy take profit; agent-trade Quick Exit logic will override this to 1.0R
               take_profit_json: { tp: action.side === "BUY" ? entryPx + action.slDistance : entryPx - action.slDistance },
-              ai_summary: `[S-Tier] [MACRO] Fast-Execution: ${event.title}. Actual: ${event.actual}, Forecast: ${event.forecast}. ${summaryText}.`,
+              ai_summary: `${edge.label}[S-Tier] [MACRO] Fast-Execution: ${event.title}. Actual: ${event.actual}, Forecast: ${event.forecast}. ${summaryText}.`,
               risk_summary: `${eventIdentifier} Automated news trade execution.`,
+              ai_risks: edgeShadow ? shadowReason : null,
               created_at: new Date().toISOString(),
               trace_id: traceId
             };
@@ -531,6 +548,17 @@ serve(async (req) => {
             if (oppError) {
                console.error(`[Macro Scout] [Trace: ${traceId}] Opportunity Insert Error:`, oppError);
                continue;
+            }
+
+            if (edgeShadow) {
+              console.log(`[Edge Gate] ${action.symbol} ${side} macro trade kept in shadow: ${shadowReason}`);
+              await supabase.from("audit_log").insert({
+                actor_type: "SYSTEM",
+                action: "SIGNAL_SHADOWED_BY_EDGE_GATE",
+                entity_type: "research",
+                entity_id: opp.id,
+                payload_json: { symbol: action.symbol, side, timeframe: "30m", source: "agent-news", reason: shadowReason },
+              });
             }
 
             // Hive Mind: Instantly align the HFT Director with the news catalyst
@@ -548,7 +576,7 @@ serve(async (req) => {
               trace_id: traceId
             });
 
-            if (!DRY_RUN) {
+            if (!edgeShadow) {
               await notify(
                 `⚡ <b>MACRO EVENT TRIGGERED</b>\n` +
                 `<b>${event.title}</b>\n` +
@@ -559,8 +587,8 @@ serve(async (req) => {
               
               results.push({ rule: rule.id, action: action.side, symbol: action.symbol });
             } else {
-              console.log(`[Macro Scout] [Trace: ${traceId}] DRY RUN: Would queue execution for`, action);
-              results.push({ rule: rule.id, action: action.side, symbol: action.symbol, dry_run: true });
+              console.log(`[Macro Scout] [Trace: ${traceId}] Shadow only (${DRY_RUN ? "dry run" : "unproven segment"}):`, action);
+              results.push({ rule: rule.id, action: action.side, symbol: action.symbol, shadow: true, dry_run: DRY_RUN });
             }
           }
         }
@@ -575,6 +603,7 @@ serve(async (req) => {
       try {
         let headlinesToProcess: string[] = [];
         let skippedStale = 0;
+        let skippedSocial = 0;
 
         // 1. Proactive & Retrospective Tavily Macro, Central Bank & Commodity Queries
         if (TAVILY_API_KEY) {
@@ -611,6 +640,8 @@ serve(async (req) => {
                   // returned general web pages, including year-old articles.
                   topic: "news",
                   search_depth: "basic",
+                  // Social reposts (Instagram, Facebook, X...) are opinion, not reporting.
+                  exclude_domains: SOCIAL_NEWS_DOMAINS,
                   days: 1
                 })
               });
@@ -620,7 +651,9 @@ serve(async (req) => {
                 // Keep the two newest results that carry a fresh publish date.
                 const fresh = results.filter((r) => r?.title && isFreshTimestamp(r.published_date));
                 skippedStale += results.length - fresh.length;
-                for (const r of fresh.slice(0, 2)) {
+                const reported = fresh.filter((r) => !isSocialSource(r));
+                skippedSocial += fresh.length - reported.length;
+                for (const r of reported.slice(0, 2)) {
                   if (!headlinesToProcess.includes(r.title)) headlinesToProcess.push(r.title);
                 }
               }
@@ -676,6 +709,7 @@ serve(async (req) => {
 
         debugInfo.headlines = headlinesToProcess;
         debugInfo.skipped_stale_headlines = skippedStale;
+        debugInfo.skipped_social_headlines = skippedSocial;
         if (skippedStale > 0) {
           console.log(`[Macro Scout] [Trace: ${traceId}] Ignored ${skippedStale} headline(s) older than ${MAX_HEADLINE_AGE_HOURS}h or without a publish date.`);
         }
@@ -807,14 +841,23 @@ CRITICAL RULES:
             const lastBias = recentContext?.[0]?.macro_bias;
             const isDuplicate = Boolean(lastBias && lastBias === macroBias);
 
-            // Save macro sentiment context to market_context table (expires in 4 hours)
+            // A headline lives 4 hours; a theme seen twice already in 24 h (e.g. a supply shock) lives 12.
+            const { count: priorSameBias } = await supabase
+              .from("market_context")
+              .select("id", { count: "exact", head: true })
+              .eq("symbol", finalParsed.symbol)
+              .eq("agent_persona", "MACRO_SCOUT")
+              .eq("macro_bias", macroBias)
+              .gte("created_at", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+            const ttlHours = contextTtlHours(priorSameBias ?? 0);
+
             const { error: ctxErr } = await supabase.from("market_context").insert({
               symbol: finalParsed.symbol,
               agent_persona: "MACRO_SCOUT",
               timeframe: "M1",
               macro_bias: macroBias,
               narrative: `Sentiment: ${headlineIdentifier} | ${verifiedContext}`,
-              expires_at: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
+              expires_at: new Date(Date.now() + ttlHours * 60 * 60 * 1000).toISOString(),
               trace_id: traceId
             });
 

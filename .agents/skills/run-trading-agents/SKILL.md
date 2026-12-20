@@ -116,7 +116,7 @@ from calls c;
 ```
 
 ### 2.5 Check the news input before trusting it
-`agent-news` writes `MACRO_SCOUT` rows into `market_context` with a 4-hour TTL. A run with no live row gets no news boost:
+`agent-news` writes `MACRO_SCOUT` rows into `market_context` with a 4-hour TTL, or 12 hours when the same symbol and bias were already seen twice in the last 24 hours (a running theme). A run with no live row gets no news boost:
 ```sql
 select symbol, created_at, expires_at, macro_bias, left(narrative, 200)
 from invest.market_context
@@ -124,7 +124,8 @@ where agent_persona = 'MACRO_SCOUT' and expires_at > now()
 order by created_at desc;
 ```
 - `agent-news` returning `"processed": []` with `skipped_stale_headlines` > 0 is normal on weekends: nothing new was high-impact enough.
-- Many stored headlines come from social posts (Instagram, Facebook) that are only "Tavily verified". Treat them as weak evidence.
+- Social posts (Instagram, Facebook, X and similar) are excluded at the Tavily query and by `isSocialSource` (`packages/core/news-quality.ts`); the response's `skipped_social_headlines` counts them. Rows from before Dec 2026 may still come from such posts.
+- `agent-news` macro-rule trades go through the same edge gate as the other agents. With `SCOUT_DRY_RUN=true` they are always shadow.
 
 ---
 

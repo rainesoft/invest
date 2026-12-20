@@ -1721,7 +1721,23 @@ serve(async (req) => {
               : `Confidence ${adjustedConfidence} below swing minimum (75)`;
             console.log(`[Swing AI] [Trace: ${traceId}] C-TIER / NO SETUP for ${symbol as string}: ${reason}`);
             sendEvent({ type: "progress", message: `[${symbol as string}] Skipped: ${reason}` });
-            rejections.push({ symbol: symbol as string, reason, layer: "Swing AI" });
+            // Return what the model proposed, so a near miss can be reviewed (it is not stored or published).
+            const ep = evaluation.execution_parameters;
+            const proposal = evaluation.recommended_direction === "NONE" ? null : {
+              direction: evaluation.recommended_direction,
+              confidence: adjustedConfidence,
+              market_structure: evaluation.market_structure,
+              entry_type: ep?.entry_type ?? null,
+              entry: ep?.suggested_entry_price ?? null,
+              stop: ep?.suggested_stop_loss ?? null,
+              take_profit_1: ep?.take_profit_1 ?? null,
+              take_profit_2: ep?.take_profit_2 ?? null,
+              macro_alignment: evaluation.swing_rationale?.macro_alignment ?? null,
+              fib_entry_level: evaluation.swing_rationale?.fib_entry_level ?? null,
+              structural_confirmation: evaluation.swing_rationale?.structural_confirmation ?? null,
+              fibonacci_rationale: String(evaluation.fibonacci_rationale ?? "").slice(0, 600),
+            };
+            rejections.push({ symbol: symbol as string, reason, layer: "Swing AI", ...(proposal ? { proposal } : {}) });
             return;
           }
 
