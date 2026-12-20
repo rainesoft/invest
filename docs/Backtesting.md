@@ -132,6 +132,38 @@ and per-symbol round-trip spread plus slippage (`SYMBOL_COSTS`). Each signal sto
 and the net `r_multiple`. Limit orders that never fill are `EXPIRED` with no R and are not counted as
 trades. Per-segment results are in the `invest.signal_segment_performance` view.
 
+### Managed-exit score (comparison only, off by default)
+
+`exitPolicy: { kind: "PARTIAL_BREAKEVEN", fraction: 0.5 }` closes half the position at TP1
+(`take_profit_json.tp1`) and moves the stop on the rest to the fill price. The rest exits at the final
+target, the breakeven stop (always intrabar) or the TTL. Before TP1 the normal rules apply. On the bar
+that reaches TP1, a touch of the entry stops the rest at breakeven (stop first, as `WORST`), and a limit
+fill bar cannot also bank TP1. Costs are charged on both legs pro rata. Signals without a usable TP1
+(missing, or not between the fill and the target) score as a single exit. The default policy is the
+single exit, so the published `r_multiple` and `status` do not change (a snapshot test pins this).
+
+`resolve-outcomes` stores the managed result in `managed_r` and `managed_exit_reason` only when
+`SCORE_MANAGED_EXIT=true`. Apply migration `invest_19_managed_exit_score` first: the function writes
+those columns when the variable is on. To compare on recorded signals (read-only):
+
+```bash
+deno run -A packages/backtest/cli.ts --replay --compare-managed --symbol XAUUSD --timeframe 30m
+```
+
+On a synthetic zero-edge random walk (2,091 XAUUSD-cost trades, TP1 at 1R and target at 2R), the
+managed policy raised the win rate from 39% to 47% and cut the R standard deviation from 1.54 to 1.33.
+Mean R fell from −0.09R to −0.13R, mostly because of the stop-first rule on the TP1 bar. A partial exit
+does not create an edge. Decide on recorded signals, not on this.
+
+### Confidence calibration (reporting only)
+
+`packages/strategy/calibration.ts` buckets scored signals by stated confidence (<50, 50–69, 70–84,
+85–100). For each bucket it reports the win rate, mean R and Brier score, plus a Brier skill score
+against always guessing the average. `calibratedConfidence` maps a raw confidence to its bucket's win
+rate, shrunk toward the overall win rate with a beta prior worth 20 trades. It returns the raw value
+until 100 signals are scored. The weekly `agent-post-mortem` CRO report shows the table. No signal
+decision uses it yet.
+
 Known remaining difference: agent-day's own Phase 1 revalidation still sets the catastrophic stop at
 2 × ATR and writes its own outcome labels. See [Gap Analysis](Gap%20Analysis.md).
 

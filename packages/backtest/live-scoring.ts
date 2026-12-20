@@ -11,9 +11,14 @@
  * - a round-trip spread plus slippage is charged in R on every filled trade;
  * - a trade still open at the time-to-live is closed and marked to market.
  *
+ * `scoreManaged` scores the same signal a second way, for comparison only: half the position
+ * closes at TP1 and the stop on the rest moves to breakeven (exit policy PARTIAL_BREAKEVEN). The
+ * published track record (`r_multiple`, `status`) still comes from `scoreOpportunity` with the
+ * default single-exit policy.
+ *
  * Pure: no I/O. resolve-outcomes loads the bars and writes the result.
  */
-import type { Bar, TradeRecord } from "./types.ts";
+import type { Bar, ExitPolicy, TradeRecord } from "./types.ts";
 import { fromOpportunityRow, replaySignals, timeframeMs, type OpportunityRow } from "./replay.ts";
 
 export interface SymbolCost {
@@ -93,13 +98,21 @@ export interface ScoreInput extends OpportunityRow {
   timeframe?: string | null;
 }
 
+export interface ScoreOptions {
+  /** Omitted = single exit, the published track record. */
+  exitPolicy?: ExitPolicy;
+}
+
+/** The managed-exit policy scored alongside the track record: 50% at TP1, rest to breakeven. */
+export const MANAGED_EXIT_POLICY: ExitPolicy = { kind: "PARTIAL_BREAKEVEN", fraction: 0.5 };
+
 /**
  * Score one signal against bars of its timeframe (ascending, already cleaned, may start before
  * the signal). Returns null while the outcome is not known yet (the trade is still pending or
  * open within its time-to-live, or the bars after it have not arrived). Returns an EXPIRED
  * "UNSCOREABLE" result for rows without usable levels, so they are not retried forever.
  */
-export function scoreOpportunity(row: ScoreInput, bars: Bar[], now: Date = new Date()): LiveScore | null {
+export function scoreOpportunity(row: ScoreInput, bars: Bar[], now: Date = new Date(), opts: ScoreOptions = {}): LiveScore | null {
   const tf = (row.timeframe ?? "30m").toLowerCase();
   const maxHold = Number((row.entry_plan_json as Record<string, unknown> | null)?.max_holding_bars);
   const ttl = Number.isFinite(maxHold) && maxHold > 0 ? Math.round(maxHold) : DEFAULT_TTL_BARS;
@@ -118,6 +131,7 @@ export function scoreOpportunity(row: ScoreInput, bars: Bar[], now: Date = new D
     ttlBars: ttl,
     spread: cost.spread,
     slippageBps: cost.slippageBps,
+    ...(opts.exitPolicy ? { exitPolicy: opts.exitPolicy } : {}),
   });
   const t: TradeRecord | undefined = result.trades[0];
   if (!t) return null; // no bar at or after the signal yet
@@ -145,6 +159,31 @@ export function scoreOpportunity(row: ScoreInput, bars: Bar[], now: Date = new D
     fill_price: t.fillPrice ?? null,
     closed_at: t.exitTime ?? now.toISOString(),
     exit_price: t.exitPrice ?? null,
-    exit_reason: t.exitReason ?? t.outcome,
+    // With a partial exit the reason describes the remainder, after TP1 (e.g. TP1+BREAKEVEN).
+    exit_reason: t.partialExit ? `TP1+${t.exitReason}` : t.exitReason ?? t.outcome,
   };
+}
+
+/** Managed-exit outcome as stored next to the track record (managed_r, managed_exit_reason). */
+export interface ManagedScore {
+  /** Net R after costs under the managed policy; null when the order never filled. */
+  managed_r: number | null;
+  /** TP1+TAKE_PROFIT, TP1+BREAKEVEN, TP1+TTL, or the single-exit reason when TP1 was never reached. */
+  managed_exit_reason: string;
+}
+
+/**
+ * Score a signal under the managed-exit policy (default: 50% at TP1, rest to breakeven), with
+ * the same fills, intrabar and gap rules, same-bar WORST rule and costs as scoreOpportunity.
+ * Signals without a usable TP1 (missing, or not between the fill and the final target) score
+ * exactly as the single exit. Returns null while the outcome is not known yet.
+ */
+export function scoreManaged(
+  row: ScoreInput,
+  bars: Bar[],
+  now: Date = new Date(),
+  policy: ExitPolicy = MANAGED_EXIT_POLICY,
+): ManagedScore | null {
+  const s = scoreOpportunity(row, bars, now, { exitPolicy: policy });
+  return s ? { managed_r: s.r_multiple, managed_exit_reason: s.exit_reason } : null;
 }

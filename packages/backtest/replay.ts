@@ -53,6 +53,8 @@ export function fromOpportunityRow(row: OpportunityRow, ttlBars?: number): Recor
   const entry = num(ep.price ?? ep.limit_price ?? ep.entry_price ?? ep.suggested_entry_price);
   const stop = num(row.stop_plan_json?.stop ?? row.stop_plan_json?.stop_price);
   const tp = num(row.take_profit_json?.tp ?? row.take_profit_json?.tp1);
+  // TP1 only matters to the PARTIAL_BREAKEVEN exit policy; the engine ignores it otherwise.
+  const tp1 = num(row.take_profit_json?.tp1);
   const side = String(row.side).toUpperCase();
   const s: Side | null = side === "LONG" || side === "BULLISH" || side === "BUY" ? "LONG" : side === "SHORT" || side === "BEARISH" || side === "SELL" ? "SHORT" : null;
   if (!s || ![entry, stop, tp].every(Number.isFinite)) return null;
@@ -65,6 +67,7 @@ export function fromOpportunityRow(row: OpportunityRow, ttlBars?: number): Recor
     entry,
     stop,
     takeProfit: tp,
+    ...(Number.isFinite(tp1) && tp1 !== tp ? { takeProfit1: tp1 } : {}),
     ttlBars,
     confidence: row.confidence ?? undefined,
     sourceId: row.id,
@@ -126,6 +129,7 @@ export function replaySignals(
         signalIndex: idx,
         fillIndex: toFull(t.fillIndex),
         exitIndex: toFull(t.exitIndex),
+        ...(t.partialExit ? { partialExit: { ...t.partialExit, index: toFull(t.partialExit.index) as number } } : {}),
       });
     }
   }

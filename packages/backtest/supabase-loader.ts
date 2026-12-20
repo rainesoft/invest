@@ -9,6 +9,7 @@ import { barsFromPtiRows } from "./data.ts";
 import type { PtiRow, RevisionPolicy } from "./data.ts";
 import { fromOpportunityRow } from "./replay.ts";
 import type { OpportunityRow, RecordedSignal } from "./replay.ts";
+import type { ScoreInput } from "./live-scoring.ts";
 
 export function clientFromEnv(): SupabaseClient {
   const url = Deno.env.get("SUPABASE_URL");
@@ -70,6 +71,36 @@ export async function loadRecordedSignals(
       const s = fromOpportunityRow(row, opts.ttlBars);
       if (s) out.push(s);
     }
+    if (!data || data.length < PAGE) break;
+  }
+  return out;
+}
+
+/**
+ * Published (or edge-shadow) trade_opportunities rows for one symbol/timeframe, as resolve-outcomes
+ * selects them, for comparing exit policies with live-scoring.ts. Read-only.
+ */
+export async function loadOpportunityRows(
+  supabase: SupabaseClient,
+  symbol: string,
+  timeframe: string,
+  opts: { from?: string; to?: string } = {},
+): Promise<ScoreInput[]> {
+  const out: ScoreInput[] = [];
+  for (let page = 0;; page++) {
+    let q = supabase
+      .from("trade_opportunities")
+      .select("id, symbol, side, timeframe, created_at, entry_plan_json, stop_plan_json, take_profit_json, confidence")
+      .eq("symbol", symbol)
+      .eq("timeframe", timeframe)
+      .or("published_at.not.is.null,edge_shadow.eq.true")
+      .order("created_at", { ascending: true })
+      .range(page * PAGE, page * PAGE + PAGE - 1);
+    if (opts.from) q = q.gte("created_at", opts.from);
+    if (opts.to) q = q.lte("created_at", opts.to);
+    const { data, error } = await q;
+    if (error) throw new Error(`trade_opportunities: ${error.message}`);
+    out.push(...((data ?? []) as ScoreInput[]));
     if (!data || data.length < PAGE) break;
   }
   return out;
