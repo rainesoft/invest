@@ -259,6 +259,21 @@ SELECT cron.schedule('invest-rule-signals', '20 0 * * *', $cron$
       timeout_milliseconds := 120000
     );
 $cron$);
+-- Hourly at :45: agent-treasury SNAPSHOT (default action). Recomputes the solvency ratio from
+-- customer liability and treasury accounts, saves a treasury_snapshots row and updates the
+-- verdict in system_settings.treasury_status (agent-trade refuses to trade when it is not
+-- solvent). It moves no money: clearing deposits needs an explicit CLEAR_DEPOSIT call.
+SELECT cron.schedule('invest-agent-treasury', '45 * * * *', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-treasury',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"action": "SNAPSHOT"}'::jsonb,
+      timeout_milliseconds := 60000
+    );
+$cron$);
 SELECT cron.schedule('invest-weekend-defense', '30 20 * * 5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-trade',

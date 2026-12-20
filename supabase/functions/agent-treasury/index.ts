@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
+import { withSolvencyVerdict } from "../../../packages/core/treasury.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
@@ -165,16 +166,21 @@ serve(async (req) => {
     }
 
     // 3. Update Treasury Health Flag for Execution Engine
+    // Only the verdict changes: the broker margin fields come from the heartbeats.
     const isSolvent = solvencyRatio >= 1.0;
+    const { data: currentStatus } = await supabase
+      .from("system_settings")
+      .select("value")
+      .eq("key", "treasury_status")
+      .maybeSingle();
     const { error: settingsError } = await supabase.from("system_settings").upsert(
       {
         key: "treasury_status",
-        value: {
-          is_solvent: isSolvent,
-          solvency_ratio: solvencyRatio,
-          free_margin: exnessTotal,
-          updated_at: new Date().toISOString(),
-        },
+        value: withSolvencyVerdict(
+          currentStatus?.value,
+          { is_solvent: isSolvent, solvency_ratio: solvencyRatio },
+          new Date().toISOString(),
+        ),
       },
       { onConflict: "key" }
     );
