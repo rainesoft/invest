@@ -91,3 +91,57 @@ export function isMarketOpen(symbol: string, now: Date = new Date()): boolean {
   return true;
 }
 
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** First time at or after `now` (15-minute steps, up to 4 days ahead) when the market is open. */
+export function nextMarketOpen(symbol: string, now: Date = new Date()): Date | null {
+  if (isMarketOpen(symbol, now)) return now;
+  const step = 15 * 60 * 1000;
+  const start = Math.ceil(now.getTime() / step) * step;
+  for (let t = start; t <= now.getTime() + 4 * 24 * 3600 * 1000; t += step) {
+    const d = new Date(t);
+    if (isMarketOpen(symbol, d)) return d;
+  }
+  return null;
+}
+
+export type MarketClock = {
+  now_utc: string;
+  weekday_utc: string;
+  market_open: boolean;
+  last_bar_utc: string | null;
+  last_bar_weekday_utc: string | null;
+  last_bar_age_hours: number | null;
+  next_open_utc: string | null;
+  note: string;
+};
+
+/**
+ * Tells the model what time it really is. Without it, a weekend run on a closed market sees
+ * Friday's last bar and reasons as if it were "Friday off-hours".
+ */
+export function marketClock(symbol: string, lastBarIso: string | null | undefined, now: Date = new Date()): MarketClock {
+  const open = isMarketOpen(symbol, now);
+  const last = lastBarIso ? new Date(lastBarIso) : null;
+  const lastValid = last && !Number.isNaN(last.getTime()) ? last : null;
+  const age = lastValid ? Math.round(((now.getTime() - lastValid.getTime()) / 3600000) * 10) / 10 : null;
+  const next = open ? null : nextMarketOpen(symbol, now);
+  const weekday = WEEKDAYS[now.getUTCDay()];
+  const lastWeekday = lastValid ? WEEKDAYS[lastValid.getUTCDay()] : null;
+  const note = open
+    ? `Market open. It is ${weekday} ${now.toISOString().slice(11, 16)} UTC.`
+    : `Market closed. It is ${weekday} ${now.toISOString().slice(11, 16)} UTC; the last bar is from ${lastWeekday ?? "unknown"}` +
+      `${lastValid ? ` ${lastValid.toISOString().slice(11, 16)} UTC` : ""} and prices are frozen until ${next ? next.toISOString() : "the next session"}. ` +
+      `Any holding horizon starts at that open; the only extra risk from the closure is a gap at the open.`;
+  return {
+    now_utc: now.toISOString(),
+    weekday_utc: weekday,
+    market_open: open,
+    last_bar_utc: lastValid ? lastValid.toISOString() : null,
+    last_bar_weekday_utc: lastWeekday,
+    last_bar_age_hours: age,
+    next_open_utc: next ? next.toISOString() : null,
+    note,
+  };
+}

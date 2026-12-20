@@ -4,7 +4,7 @@ import { fetchPaperBars, Bar } from "../../../packages/execution/index.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { fetchAllMacroEvents, generateMacroContext, fetchRealtimeNews, detectCentralBankEvent, detectUpcomingFedEvent, computeMacroConfidenceBoost, fetchETFFlowSentiment } from "../../../packages/core/news.ts";
 import { isAutoTradingEnabled, getTradingSymbols } from "../../../packages/core/settings.ts";
-import { isMarketOpen, isCrypto, isIndex } from "../../../packages/core/market.ts";
+import { isMarketOpen, isCrypto, isIndex, marketClock } from "../../../packages/core/market.ts";
 import { runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
@@ -274,6 +274,12 @@ ${fib.projections_narrative ? `Narrative: ${fib.projections_narrative}` : ""}
 Current Price: ${snapshot.current_price?.toLocaleString()}
 Candlestick Pattern: ${snapshot.candlestick_pattern}
 
+[MARKET CLOCK]
+${JSON.stringify(marketClock(symbol, snapshot.timestamp), null, 2)}
+CLOCK & MARKET HOURS (read first):
+   - [MARKET CLOCK] gives the real current time (now_utc, weekday_utc), whether the market is open, the last bar's time and the next open.
+   - Never infer the day or time from the last bar. If market_open is false, the market is closed (for example a weekend), not "off-hours": evaluate the setup for next_open_utc, start the holding horizon there, and count only gap risk at the open against it.
+
 [MARKET SNAPSHOT — ${timeframe} Timeframe]
 ${JSON.stringify(snapshot, null, 2)}
 
@@ -330,7 +336,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
 6. DIRECTIONAL BIAS FILTERING (CONTRARIAN VALUE OVERRIDE & INTERMARKET DOLLAR MANDATE):
    - If the Macro Sentiment actively contradicts your technical setup, generally DOWNGRADE the setup to B-Tier or REJECT.
    - CONTRARIAN VALUE OVERRIDE: If price is resting exactly on a deep Fibonacci discount (61.8% or 78.6%) and the macro sentiment is only mildly contradictory (scores between -4 and +4), you are AUTHORIZED to ignore the news sentiment and originate the trade as S-Tier or A-Tier for standard Forex pairs.
-   - COMMODITY & PRECIOUS METALS EXCEPTION: For high-beta commodities (XAUUSD, XAGUSD, UKOIL, USOIL), CONTRARIAN VALUE OVERRIDES ARE STRICTLY FORBIDDEN against active fundamental drivers. If Fed speakers, yields, or macro context indicate a hawkish USD or supply glut, DO NOT BUY 61.8% FIBS. If Macro indicates strong USD / hawkish Fed, you MUST evaluate Short breakdown/pullback setups for XAUUSD/XAGUSD or stay flat. Commodities have no natural valuation floor and will slice through technical fibs during macro repricing.
+   - COMMODITY & PRECIOUS METALS EXCEPTION: For high-beta commodities (XAUUSD, XAGUSD, UKOIL, USOIL), CONTRARIAN VALUE OVERRIDES ARE STRICTLY FORBIDDEN against active fundamental drivers. If the [MACRO & FUNDAMENTAL CONTEXT] section actually reports Fed speakers, yields or a supply glut pointing to a hawkish USD (a stated fact, not inferred from the chart), DO NOT BUY 61.8% FIBS. A falling chart alone is not a macro driver: never claim a driver that the context does not contain. If Macro indicates strong USD / hawkish Fed, you MUST evaluate Short breakdown/pullback setups for XAUUSD/XAGUSD or stay flat. Commodities have no natural valuation floor and will slice through technical fibs during macro repricing.
    - Do NOT apply this override if the macro news is catastrophic or extreme (scores of -8 to -10 or +8 to +10).
 
 7. TAKE PROFIT STRUCTURE — THREE TARGETS:

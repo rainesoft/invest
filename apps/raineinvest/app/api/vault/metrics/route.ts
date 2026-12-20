@@ -16,7 +16,8 @@ export async function GET() {
       .from('trade_opportunities')
       .select('status, r_multiple, closed_at, created_at')
       .in('status', ['WON', 'LOST'])
-      .eq('edge_shadow', false) // published signals only; shadow rows are research
+      .eq('edge_shadow', false) // shadow rows are research
+      .not('published_at', 'is', null) // manual analysis runs are never published
       .order('created_at', { ascending: true });
 
     if (error) {

@@ -258,6 +258,12 @@ serve(async (req) => {
         return new Response("Ignored shadow signal", { status: 200 });
       }
 
+      // Only published signals go out. Manual agent runs insert PENDING_APPROVAL and skip the
+      // edge gate, so without this an S/A manual analysis would reach Pro subscribers.
+      if (record.status !== "APPROVED") {
+        return new Response(`Ignored unpublished ${record.status || "unknown"} signal`, { status: 200 });
+      }
+
       // Extract tier from ai_summary early to filter out noise (only S-Tier and A-Tier are broadcasted)
       const tierMatch = (record.ai_summary || "").match(/(S|A|B|C)-Tier/);
       const rawTier = tierMatch ? `${tierMatch[1]}-Tier` : null;

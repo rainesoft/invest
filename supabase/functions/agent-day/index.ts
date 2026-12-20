@@ -3,7 +3,7 @@ import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2"
 import { fetchPaperBars, Bar, placePaperOrder, makeClientOrderId } from "../../../packages/execution/index.ts";
 import { sma, rsi, detectRegime } from "../../../packages/strategy/index.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
-import { isMarketOpen, isCrypto } from "../../../packages/core/market.ts";
+import { isMarketOpen, isCrypto, marketClock } from "../../../packages/core/market.ts";
 import { correlationGroup, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
@@ -121,6 +121,10 @@ async function evaluateOpportunity(symbol: string, snapshot: LogicContext & { ag
     
 CRITICAL RULES:
 
+CLOCK & MARKET HOURS (read first):
+   - snapshot.market_clock gives the real current time (now_utc, weekday_utc), whether the market is open, the last bar's time and the next open.
+   - Never infer the day or time from the last bar. If market_open is false, the market is closed (for example a weekend), not "off-hours": evaluate the setup for next_open_utc, start the holding horizon there, and count only gap risk at the open against it.
+
 0. TOP-DOWN MACRO TIDE & BIDIRECTIONAL ORDER OF OPERATIONS (CRITICAL PRIORITY):
    - STEP 1 (HTF Macro Tide & Bias): Inspect snapshot.htf_trend, snapshot.mtfa_trend, snapshot.htf_pivot, and snapshot.agent_context.
      * If HTF 1D/4H trend is BEARISH: Prefer SHORT setups. Focus on Resistance Pullback SELL LIMITS at snapshot.bearish_fvg_50pct, snapshot.bearish_ob_50pct, 50/200 EMA, or Daily Resistance 1 / VAH. Do NOT stay flat searching only for long mean-reversions.
@@ -170,7 +174,8 @@ CRITICAL RULES:
     - If current market price gives R:R < 1.50 to Target 2, you may propose a pullback Limit Order at the nearest structural level that gives >= 1:1.55 R:R, or reject.
 16. INTERMARKET DOLLAR & COMMODITY DIRECTIVE (GOLD & METALS MACRO MANDATE):
     - Gold (XAUUSD) and Silver (XAGUSD) are strongly inversely correlated with US 10-Year Real Yields and the US Dollar Index (DXY).
-    - If snapshot.agent_context, macro headlines, or HTF trend reflect a strong USD or hawkish Fed speeches, LONG setups on XAUUSD/XAGUSD are STRICTLY FORBIDDEN. You MUST evaluate Resistance Pullback SELL LIMITS (at bearish_fvg_50pct / 50 EMA / VWAP Upper) or stay flat.
+    - Only if snapshot.agent_context or a macro headline actually reports a strong USD or hawkish Fed (a stated fact, not something inferred from the chart), LONG setups on XAUUSD/XAGUSD are STRICTLY FORBIDDEN.
+    - A bearish HTF trend on its own is a technical condition: handle it under rule 0, and never describe it as "hawkish Fed", "rising yields" or any other macro driver. If no context mentions a driver, do not claim one. You MUST evaluate Resistance Pullback SELL LIMITS (at bearish_fvg_50pct / 50 EMA / VWAP Upper) or stay flat.
 17. SUPPORT / RESISTANCE (S/R) FLIP CONFLUENCE:
     - If snapshot.sr_flip is present with type === 'BULLISH_SR_FLIP' and holding_confirmed === true: A prior resistance level has broken out and is now holding as institutional support. Anchor Buy Limit / Pullback entries to snapshot.sr_flip.flip_level (+10 confidence bonus).
     - If snapshot.sr_flip is present with type === 'BEARISH_SR_FLIP' and holding_confirmed === true: A prior support level has broken down and is now acting as institutional resistance. Anchor Sell Limit / Pullback entries to snapshot.sr_flip.flip_level (+10 confidence bonus).
@@ -184,7 +189,7 @@ Historical Memory:
 ${historicalMemory || "None"}
 
 Current Market Context:
-${JSON.stringify(snapshot, null, 2)}`;
+${JSON.stringify({ ...snapshot, market_clock: marketClock(symbol, snapshot.timestamp) }, null, 2)}`;
 
   const tools: LlmTool[] = [
       {
