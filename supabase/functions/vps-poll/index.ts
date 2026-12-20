@@ -2,45 +2,10 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { withBrokerMargin } from "../../../packages/core/treasury.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { insertSystemAuditLog, type SystemAuditEntry } from "../../../packages/core/audit.ts";
 
-async function computeHash(input: string) {
-  const data = new TextEncoder().encode(input);
-  const buf = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function insertAudit(supabase: any, entry: { action: string; entity_type?: string; entity_id?: string; actor_id?: string; payload_json?: Record<string, any> }) {
-  try {
-    const { data: last } = await supabase
-      .from("audit_log")
-      .select("hash")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const prevHash = last?.hash ?? "";
-    const hash = await computeHash(prevHash + JSON.stringify(entry));
-
-    const record: any = {
-      actor_type: "SYSTEM",
-      action: entry.action,
-      entity_type: entry.entity_type || "system",
-      payload_json: entry.payload_json || {},
-      hash,
-    };
-    if (entry.entity_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.entity_id)) {
-      record.entity_id = entry.entity_id;
-    }
-    if (entry.actor_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.actor_id)) {
-      record.actor_id = entry.actor_id;
-    }
-
-    await supabase.from("audit_log").insert(record);
-  } catch (err) {
-    console.error("[VPS Poll] Failed to insert audit log:", err);
-  }
+function insertAudit(supabase: any, entry: SystemAuditEntry) {
+  return insertSystemAuditLog(supabase, entry, { logLabel: "[VPS Poll]" });
 }
 
 serve(async (req) => {

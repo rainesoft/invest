@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 
 serve(async (req) => {
   try {
@@ -114,12 +115,9 @@ serve(async (req) => {
               `<i>Resting pending executions paused to protect capital against simultaneous market spikes.</i>`
             ].join("\n");
 
-            fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
-              signal: AbortSignal.timeout(10_000),
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ chat_id: tgChat, text: alertText, parse_mode: "HTML" })
-            }).catch(err => console.error("[VPS Callback] Telegram dispatch error:", err));
+            // Not awaited, as before: the callback answers without waiting for Telegram.
+            sendTelegramMessage({ token: tgToken, chatId: tgChat, text: alertText, parseMode: "HTML" })
+              .then((res) => { if (res.error) console.error("[VPS Callback] Telegram dispatch error:", res.error); });
           }
         }
       } catch (velErr: any) {

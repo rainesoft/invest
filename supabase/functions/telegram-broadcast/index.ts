@@ -2,6 +2,8 @@ import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { FREE_SIGNAL_DELAY_HOURS, splitSignalRecipients } from "../../../packages/core/signal-access.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
+import { truncateWords } from "../../../packages/core/text.ts";
 
 const CENTRAL_TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN");
 
@@ -80,13 +82,6 @@ const formatPrice = (val: any, symbol?: string): string => {
   }
   return num.toFixed(4);
 };
-
-function truncateWords(str: string, maxLen: number): string {
-  if (!str || str.length <= maxLen) return str;
-  const truncated = str.slice(0, maxLen);
-  const lastSpace = truncated.lastIndexOf(" ");
-  return (lastSpace > 10 ? truncated.slice(0, lastSpace) : truncated).trim() + "…";
-}
 
 function normalizeEnumTitle(text: string): string {
   return text
@@ -490,24 +485,20 @@ ${SIGNAL_DISCLAIMER_MD}
       ];
       const subscribedUsers = sends;
 
-      const telegramUrl = `https://api.telegram.org/bot${CENTRAL_TELEGRAM_BOT_TOKEN}/sendMessage`;
       const broadcastPromises = sends.map(async (send) => {
-        const response = await fetch(telegramUrl, {
-          signal: AbortSignal.timeout(10_000),
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: send.chatId,
-            text: send.text,
-            parse_mode: "MarkdownV2",
-            reply_markup: send.markup,
-            disable_web_page_preview: true,
-          }),
+        const res = await sendTelegramMessage({
+          // Not checked before this send; an unset token keeps the old "botundefined" URL.
+          token: `${CENTRAL_TELEGRAM_BOT_TOKEN}`,
+          chatId: send.chatId,
+          text: send.text,
+          parseMode: "MarkdownV2",
+          replyMarkup: send.markup,
+          disablePreview: true,
         });
 
-        if (!response.ok) {
-          const errorData = await response.text();
-          throw new Error(`ChatID ${send.chatId} failed: ${errorData}`);
+        if (res.error) throw res.error;
+        if (!res.ok) {
+          throw new Error(`ChatID ${send.chatId} failed: ${res.body}`);
         }
         return send.chatId;
       });
@@ -581,22 +572,18 @@ _${reason}_
 [Manage Account](https://raineinvest.com/dashboard)
       `.trim();
 
-      const telegramUrl = `https://api.telegram.org/bot${CENTRAL_TELEGRAM_BOT_TOKEN}/sendMessage`;
-      const response = await fetch(telegramUrl, {
-        signal: AbortSignal.timeout(10_000),
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: message,
-          parse_mode: "MarkdownV2",
-          disable_web_page_preview: true,
-        }),
+      const res = await sendTelegramMessage({
+        token: CENTRAL_TELEGRAM_BOT_TOKEN,
+        chatId,
+        text: message,
+        parseMode: "MarkdownV2",
+        disablePreview: true,
       });
 
-      if (!response.ok) {
-        const errorData = await response.text();
-        console.error(`Direct message failed: ${errorData}`);
+      // A network error goes to the outer catch (500), as before.
+      if (res.error) throw res.error;
+      if (!res.ok) {
+        console.error(`Direct message failed: ${res.body}`);
         return new Response(`Direct message failed`, { status: 500 });
       }
 

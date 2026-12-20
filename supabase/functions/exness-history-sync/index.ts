@@ -3,47 +3,12 @@ import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { isVpsActive, modifyPosition, parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
 import { withBrokerMargin } from "../../../packages/core/treasury.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { insertSystemAuditLog, type SystemAuditEntry } from "../../../packages/core/audit.ts";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
-async function computeHash(input: string) {
-  const data = new TextEncoder().encode(input);
-  const buf = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function insertAudit(supabase: any, entry: { action: string; entity_type?: string; entity_id?: string; actor_id?: string; payload_json?: Record<string, any> }) {
-  try {
-    const { data: last } = await supabase
-      .from("audit_log")
-      .select("hash")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const prevHash = last?.hash ?? "";
-    const hash = await computeHash(prevHash + JSON.stringify(entry));
-
-    const record: any = {
-      actor_type: "SYSTEM",
-      action: entry.action,
-      entity_type: entry.entity_type || "system",
-      payload_json: entry.payload_json || {},
-      hash,
-    };
-    if (entry.entity_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.entity_id)) {
-      record.entity_id = entry.entity_id;
-    }
-    if (entry.actor_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.actor_id)) {
-      record.actor_id = entry.actor_id;
-    }
-
-    await supabase.from("audit_log").insert(record);
-  } catch (err) {
-    console.error("[History Sync] Failed to insert audit log:", err);
-  }
+function insertAudit(supabase: any, entry: SystemAuditEntry) {
+  return insertSystemAuditLog(supabase, entry, { logLabel: "[History Sync]" });
 }
 
 serve(async (req) => {
