@@ -72,6 +72,37 @@ export async function readBrokerList(cfg: MetaApiConfig, path: "/positions" | "/
   }
 }
 
+export type AccountRead =
+  | { ok: true; equity: number; balance: number | null; freeMargin: number | null }
+  | { ok: false; reason: string };
+
+function finiteOrNull(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Classify a `GET /account-information` reply. Only a 2xx object with a positive, finite equity
+ * counts: a missing equity never falls back to balance, because sizing must see floating losses.
+ */
+export function classifyAccountRead(status: number, body: unknown): AccountRead {
+  if (status < 200 || status > 299) return { ok: false, reason: `HTTP ${status}` };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, reason: "unexpected response body" };
+  const equity = finiteOrNull((body as any).equity);
+  if (equity === null || equity <= 0) return { ok: false, reason: "no positive equity in account information" };
+  return { ok: true, equity, balance: finiteOrNull((body as any).balance), freeMargin: finiteOrNull((body as any).freeMargin) };
+}
+
+/** Read the broker account's equity. Errors and timeouts come back as `ok: false`, never thrown. */
+export async function readBrokerAccount(cfg: MetaApiConfig): Promise<AccountRead> {
+  try {
+    const res = await get(cfg, "/account-information");
+    return classifyAccountRead(res.status, res.ok ? await readJson(res) : undefined);
+  } catch (e: any) {
+    return { ok: false, reason: e?.message ?? String(e) };
+  }
+}
+
 /** A position's profit as the broker reported it, or null when it is missing. Never defaults to 0. */
 export function brokerProfit(position: any): number | null {
   const raw = position?.profit;
