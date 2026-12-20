@@ -29,7 +29,7 @@ export default function PricingSlider({ isLoggedIn }: PricingSliderProps) {
         <span style={{ fontSize: '18px', color: '#9ca3af', fontWeight: 500, letterSpacing: '0' }}>/mo</span>
       </div>
 
-      <p style={{ color: '#9ca3af', fontSize: '15px', marginBottom: '32px' }}>Every published signal with entry, stop and target, plus the live track record. You place the trades yourself; managed accounts stay on the Performance Plan.</p>
+      <p style={{ color: '#9ca3af', fontSize: '15px', marginBottom: '32px' }}>Every published signal with entry, stop and target, plus the live track record. You place the trades yourself with your own broker.</p>
 
       <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 40px 0', display: 'flex', flexDirection: 'column', gap: '16px', color: '#e5e7eb', flex: 1 }}>
         <li style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>

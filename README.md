@@ -178,6 +178,7 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `RESEND_API_KEY` | Functions | No (emails are skipped without it) | resend.com → API keys. |
 | `VPS_SECRET_KEY` | Functions | Only with the MT5 VPS bridge | A random string you generate; the VPS EA must use the same value. |
 | `UNKEY_ROOT_KEY` | Web | No (public signals API) | unkey.com → root key. |
+| `TURNSTILE_SECRET_KEY` | Web | Recommended (signup bot check) | Cloudflare dashboard → Turnstile → add your site → secret key. Verified by `/api/auth/signup`. Until it is set, the check is skipped. |
 | `PROMO_COUPON_CODE` | Web | No (coupons are off without it) | Any code you choose. A signed-in user who enters it gets the 90-day Pro trial once per account. Keep it out of the repo. |
 
 **Variables** (Variables tab). Most of these may also be stored as secrets:
@@ -197,6 +198,7 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `PRO_PRICE_USD` | `19` | Pro Signals price in USD. The Paystack webhook only upgrades a user when the GHS payment is at least 95% of this at the current rate. The web deploy copies it to the site, so the landing page, checkout and webhook always agree. |
 | `RESEARCH_SYMBOLS`, `SWING_SYMBOLS` | built-in lists | Comma-separated symbols the agents scan. |
 | `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | none | Paystack public key (`pk_live_...`). **Required** for checkout. |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | none | Cloudflare Turnstile site key for the signup bot check (pairs with `TURNSTILE_SECRET_KEY`). We use Turnstile in the app rather than Supabase's CAPTCHA setting, which would apply to every app in the shared project. |
 | `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | `RaineBankBot` | Bot username (without `@`) for the "connect Telegram" link. |
 | `NEXT_PUBLIC_SITE_URL` | `https://raineinvest.com` | Public site URL. |
 | `VERCEL_SCOPE` | `rainesoft` | Vercel team slug. |

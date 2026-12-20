@@ -68,6 +68,8 @@ jobs:
           NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL || 'https://raineinvest.com' }}
           NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${{ vars.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || secrets.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || 'RaineBankBot' }}
           PROMO_COUPON_CODE: ${{ secrets.PROMO_COUPON_CODE }}
+          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY || secrets.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
         run: |
           set -euo pipefail
           # Supabase URL and keys come from the Supabase Management API, so the
@@ -99,7 +101,7 @@ jobs:
             ADMIN_SECRET_KEY PAYSTACK_SECRET_KEY UNKEY_ROOT_KEY \
             NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY NEXT_PUBLIC_PRO_PRICE_USD \
             NEXT_PUBLIC_SITE_URL NEXT_PUBLIC_TELEGRAM_BOT_USERNAME \
-            PROMO_COUPON_CODE
+            PROMO_COUPON_CODE TURNSTILE_SECRET_KEY NEXT_PUBLIC_TURNSTILE_SITE_KEY
 
       - uses: actions/setup-node@v4
         with:
