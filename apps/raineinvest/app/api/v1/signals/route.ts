@@ -1,6 +1,14 @@
 import { NextResponse } from 'next/server';
 import { Unkey } from '@unkey/api';
 import { createClient } from '@supabase/supabase-js';
+import { z } from 'zod';
+import { issueMessage } from '@lib/validation';
+
+// Both optional (empty means unset). limit is still capped at 100 below.
+const Query = z.object({
+  symbol: z.string().regex(/^([A-Za-z0-9._]{2,20})?$/, 'Invalid symbol').nullable(),
+  limit: z.string().regex(/^(\d{1,6})?$/, 'limit must be a whole number').nullable(),
+});
 
 export const dynamic = 'force-dynamic';
 
@@ -36,8 +44,11 @@ export async function GET(request: Request) {
 
     // 3. Parse Query Parameters for filtering
     const { searchParams } = new URL(request.url);
-    const symbol = searchParams.get('symbol');
-    const limitParam = searchParams.get('limit');
+    const parsedQuery = Query.safeParse({ symbol: searchParams.get('symbol'), limit: searchParams.get('limit') });
+    if (!parsedQuery.success) {
+      return NextResponse.json({ error: issueMessage(parsedQuery.error) }, { status: 400 });
+    }
+    const { symbol, limit: limitParam } = parsedQuery.data;
     
     // Enforce reasonable bounds
     const limit = limitParam ? Math.min(parseInt(limitParam, 10) || 20, 100) : 20;

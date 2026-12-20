@@ -218,6 +218,7 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 - `PAYSTACK_CHARGE_CURRENCY` (default `GHS`)
 - `FX_MARGIN_PCT` (default `0`; a fraction, max `0.1`)
 - `DEPOSIT_MIN_USD` (default `1`)
+- `DEPOSIT_MAX_USD` (default `100000`; the largest single deposit, in the wallet currency)
 
 ### 3. Check the configuration
 
