@@ -206,7 +206,7 @@ export default async function LandingPage() {
               {signal.published_at && (
                 <div className="text-sm text-gray-400 -mt-6 mb-6">
                   Published {new Date(signal.published_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC
-                  {signalR !== null && <> · Result <span className={signalR > 0 ? 'text-green-400' : 'text-red-400'}>{formatR(signalR)}</span> after costs</>}
+                  {signalR !== null && record.enoughToJudge && <> · Result <span className={signalR > 0 ? 'text-green-400' : 'text-red-400'}>{formatR(signalR)}</span> after costs</>}
                 </div>
               )}
 
@@ -264,38 +264,48 @@ export default async function LandingPage() {
             <h2 className="text-4xl font-extrabold text-white mb-4 tracking-tight">Our track record, in public</h2>
             <p className="text-gray-400 text-lg max-w-2xl mx-auto">
               Every published signal is scored against real market prices after it closes, with spread and slippage taken off.
-              Losses stay on the record. Nothing is hidden or hand-picked.
+              Losses stay on the record, and nothing is hand-picked.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-            {[
-              { label: 'Signals published', value: String(record.published) },
-              { label: 'Scored (reached entry)', value: String(record.scored) },
-              { label: 'Wins / losses', value: `${record.wins} / ${record.losses}` },
-              { label: 'Total result after costs', value: record.scored ? formatR(record.totalR) : 'n/a' },
-            ].map((stat) => (
-              <div key={stat.label} className="bg-[#0a0a0a] border border-white/10 rounded-2xl p-6">
-                <div className="text-3xl font-extrabold text-white mb-1">{stat.value}</div>
-                <div className="text-sm text-gray-400">{stat.label}</div>
+          {record.enoughToJudge ? (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                {[
+                  { label: 'Signals published', value: String(record.published) },
+                  { label: 'Scored (reached entry)', value: String(record.scored) },
+                  { label: 'Wins / losses', value: `${record.wins} / ${record.losses}` },
+                  { label: 'Total result after costs', value: formatR(record.totalR) },
+                ].map((stat) => (
+                  <div key={stat.label} className="bg-[#0a0a0a] border border-white/10 rounded-2xl p-6">
+                    <div className="text-3xl font-extrabold text-white mb-1">{stat.value}</div>
+                    <div className="text-sm text-gray-400">{stat.label}</div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-
-          {!record.enoughToJudge && (
-            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5 text-amber-100 text-sm leading-relaxed mb-4">
-              <strong className="text-amber-300">Too early to judge.</strong> Only {record.scored} signal{record.scored === 1 ? ' has' : 's have'} been
-              scored so far. A record means little until at least {MIN_SCORED_FOR_JUDGEMENT} signals are scored, so please don&apos;t read
-              these numbers as evidence either way yet.
+              <p className="text-gray-500 text-sm leading-relaxed">
+                {sinceLabel ? <>Since {sinceLabel}. </> : null}
+                {record.notFilled} signal{record.notFilled === 1 ? '' : 's'} closed without reaching entry and {record.open} {record.open === 1 ? 'is' : 'are'} still open; those are not counted as wins or losses.
+                R is the result as a multiple of the risk taken: -1R means the stop loss was hit. These are hypothetical results of trading each signal exactly as published, not what any customer earned.
+                Past results do not guarantee future results.
+              </p>
+            </>
+          ) : (
+            <div className="bg-[#0a0a0a] border border-white/10 rounded-2xl p-8">
+              <div className="flex items-baseline justify-between gap-4 mb-3">
+                <div className="text-white font-bold text-lg">Building the record</div>
+                <div className="text-gray-400 text-sm">{record.scored} of {MIN_SCORED_FOR_JUDGEMENT} signals scored</div>
+              </div>
+              <div className="w-full h-2 rounded-full bg-white/5 mb-5 overflow-hidden">
+                <div className="h-full bg-sky-400 rounded-full" style={{ width: `${Math.min(100, (record.scored / MIN_SCORED_FOR_JUDGEMENT) * 100)}%` }} />
+              </div>
+              <p className="text-gray-400 text-sm leading-relaxed">
+                A handful of trades says little about a strategy, in either direction. We&apos;ll publish the full record here, wins and losses alike,
+                once {MIN_SCORED_FOR_JUDGEMENT} published signals have reached entry and been scored. Until then, judge each signal on its own reasoning,
+                and remember that past results never guarantee future ones.
+              </p>
             </div>
           )}
-
-          <p className="text-gray-500 text-sm leading-relaxed">
-            {sinceLabel ? <>Since {sinceLabel}. </> : null}
-            {record.notFilled} signal{record.notFilled === 1 ? '' : 's'} closed without reaching entry and {record.open} {record.open === 1 ? 'is' : 'are'} still open; those are not counted as wins or losses.
-            R is the result as a multiple of the risk taken: -1R means the stop loss was hit. These are hypothetical results of trading each signal exactly as published, not what any customer earned.
-            Past results do not guarantee future results.
-          </p>
         </section>
 
         {/* Pricing Grid */}
