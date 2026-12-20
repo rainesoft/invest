@@ -167,7 +167,11 @@ serve(async (req) => {
           .select("id");
         if (claimError || !claimed || claimed.length === 0) continue;
       }
-      const opp = trade.trade_opportunities;
+      // Many-to-one embed: PostgREST returns one object, but without generated
+      // types supabase-js infers an array, so narrow it here (types only).
+      const opp = trade.trade_opportunities as unknown as
+        | { entry_plan_json: any; stop_plan_json: any; take_profit_json: any }
+        | null;
       
       const oppEntry = opp?.entry_plan_json?.price || opp?.entry_plan_json?.entry_price || opp?.entry_plan_json?.limit_price || 0;
       const actualOpen = Number(trade.open_price) || 0;
