@@ -5,6 +5,12 @@
 #   web_fetch (which the agent uses), and a bare host matches only itself, so the
 #   exact hosts of the news and official sites are listed. The agent's
 #   allowed_domains list restricts the web tools to the same sites.
+# - Sites that block Claude are refused when the environment is created (a 400),
+#   so they are left out: Reuters, AP, CNBC, MarketWatch, BBC, The Guardian,
+#   Al Jazeera, Nikkei, Yahoo Finance, ForexLive/investingLive, CoinDesk,
+#   OilPrice, RBNZ (robots.txt blocks Claude), and FXStreet, Forex Factory, IEA,
+#   OPEC, S&P Global, CME Group (Claude's fetcher is refused). get_headlines
+#   still brings their stories in through Tavily and RSS on the server side.
 name: raine-news
 config:
   type: cloud
@@ -13,28 +19,11 @@ config:
     allow_mcp_servers: true
     allow_package_managers: false
     allowed_hosts:
-      - www.reuters.com
-      - reuters.com
-      - apnews.com
-      - www.cnbc.com
-      - www.marketwatch.com
-      - www.bbc.com
-      - www.bbc.co.uk
-      - www.theguardian.com
-      - www.aljazeera.com
-      - asia.nikkei.com
-      - finance.yahoo.com
       - www.investing.com
-      - www.fxstreet.com
-      - www.forexlive.com
-      - investinglive.com
       - www.kitco.com
-      - www.coindesk.com
       - cointelegraph.com
       - www.theblock.co
       - decrypt.co
-      - oilprice.com
-      - www.spglobal.com
       - www.federalreserve.gov
       - www.ecb.europa.eu
       - www.bankofengland.co.uk
@@ -43,13 +32,8 @@ config:
       - www.bea.gov
       - home.treasury.gov
       - www.eia.gov
-      - www.opec.org
-      - www.iea.org
-      - www.cmegroup.com
       - www.sec.gov
       - www.imf.org
       - www.rba.gov.au
       - www.bankofcanada.ca
       - www.snb.ch
-      - www.rbnz.govt.nz
-      - www.forexfactory.com

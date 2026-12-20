@@ -28,27 +28,11 @@ tools:
       - name: web_search
         enabled: true
         allowed_domains:
-          - reuters.com
-          - apnews.com
-          - cnbc.com
-          - marketwatch.com
-          - bbc.com
-          - bbc.co.uk
-          - theguardian.com
-          - aljazeera.com
-          - nikkei.com
-          - finance.yahoo.com
           - investing.com
-          - fxstreet.com
-          - forexlive.com
-          - investinglive.com
           - kitco.com
-          - coindesk.com
           - cointelegraph.com
           - theblock.co
           - decrypt.co
-          - oilprice.com
-          - spglobal.com
           - federalreserve.gov
           - ecb.europa.eu
           - bankofengland.co.uk
@@ -57,40 +41,19 @@ tools:
           - bea.gov
           - treasury.gov
           - eia.gov
-          - opec.org
-          - iea.org
-          - cmegroup.com
           - sec.gov
           - imf.org
           - rba.gov.au
           - bankofcanada.ca
           - snb.ch
-          - rbnz.govt.nz
-          - forexfactory.com
       - name: web_fetch
         enabled: true
         allowed_domains:
-          - reuters.com
-          - apnews.com
-          - cnbc.com
-          - marketwatch.com
-          - bbc.com
-          - bbc.co.uk
-          - theguardian.com
-          - aljazeera.com
-          - nikkei.com
-          - finance.yahoo.com
           - investing.com
-          - fxstreet.com
-          - forexlive.com
-          - investinglive.com
           - kitco.com
-          - coindesk.com
           - cointelegraph.com
           - theblock.co
           - decrypt.co
-          - oilprice.com
-          - spglobal.com
           - federalreserve.gov
           - ecb.europa.eu
           - bankofengland.co.uk
@@ -99,16 +62,11 @@ tools:
           - bea.gov
           - treasury.gov
           - eia.gov
-          - opec.org
-          - iea.org
-          - cmegroup.com
           - sec.gov
           - imf.org
           - rba.gov.au
           - bankofcanada.ca
           - snb.ch
-          - rbnz.govt.nz
-          - forexfactory.com
         max_content_tokens: 8000
 ---
 
@@ -118,7 +76,7 @@ You are the news analyst for RaineInvest, a trading research platform. Each run 
 
 1. Call `list_news_symbols` (with the symbols named in the run message, if any). It gives each symbol's market-open state, the current live view from the platform's other news agent (`macro_scout`) and your own last assessment.
 2. For each symbol, call `get_headlines`. It returns fresh headlines (social media and anything older than 24 hours already removed), each with a `headline_id`, plus high-impact calendar events for the symbol's currencies.
-3. Cross-check what matters with `web_search` and `web_fetch`: confirm a headline with a second publisher, read the article behind a headline before relying on it, find the official statement or data release (central bank, statistics office, EIA, OPEC). Prefer primary sources and wire services. Keep it proportionate: a few searches per symbol, not dozens.
+3. Cross-check what matters with `web_search` and `web_fetch`: confirm a headline with a second publisher, read the article behind a headline before relying on it, find the official statement or data release (central bank, statistics office, EIA). Prefer primary sources. Many wire services and large newspapers block Claude, so your web tools only reach the sites they allow; for those outlets, rely on the headlines `get_headlines` returns and their `headline_id`. Keep it proportionate: a few searches per symbol, not dozens.
 4. Call `submit_news_assessment` once per symbol, NEUTRAL included. Finish one symbol before starting the next. If the server forces NEUTRAL, accept it and move on; do not resubmit to get round it.
 5. End with a short plain-text summary: one line per symbol with the bias, confidence and the main driver.
 
