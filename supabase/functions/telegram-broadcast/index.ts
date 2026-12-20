@@ -18,6 +18,12 @@ const escapeMd = (text: string | null | undefined) => {
   return String(text).replace(/([_*\[\]()~`>#+\-=|{}.!\\])/g, "\\$1");
 };
 
+// Short risk line on every signal message (same rules as /terms: information only, the
+// reader places their own trades, no promised results).
+const SIGNAL_DISCLAIMER_MD = `_${escapeMd(
+  "Not financial advice. You decide and place your own trades, and trading can lose money. Past results don't guarantee future ones.",
+)}_`;
+
 // Inside inline code `...`, only ` and \ must be escaped in Telegram MarkdownV2
 const escapeCode = (text: string | null | undefined) => {
   if (!text) return "";
@@ -417,10 +423,10 @@ serve(async (req) => {
       let statusLine = "";
 
       if (hasLiveTrades) {
-        headerTitle = `🚀 *PAMM LIVE EXECUTION*`;
+        headerTitle = `🚀 *SIGNAL*`;
         statusLine = `\n• *Status:* ✅ *Executed* \\(Live Order Placed on MT5 VPS\\)`;
       } else if (isRejected) {
-        headerTitle = `💡 *PAMM INTEL SETUP*`;
+        headerTitle = `💡 *SIGNAL*`;
         let skipReason = latestOpp?.ai_risks || record.ai_risks || "Account Risk Heat Reached";
         if (skipReason.includes("10% Account Blowout Protection")) skipReason = "10% Portfolio Heat Hard Cap Reached";
         else if (skipReason.includes("Circuit Breaker")) skipReason = "Drawdown Circuit Breaker Active";
@@ -429,10 +435,10 @@ serve(async (req) => {
 
         statusLine = `\n• *Status:* ⏸️ *Signal Only* \\(Skipped: ${escapeMd(truncateWords(skipReason, 45))}\\)`;
       } else if (rawOrderType.toUpperCase().includes("LIMIT")) {
-        headerTitle = `⏳ *PAMM PENDING ORDER*`;
+        headerTitle = `⏳ *LIMIT ORDER SIGNAL*`;
         statusLine = `\n• *Status:* ⏳ *Pending Order* \\(Awaiting Entry Pullback\\)`;
       } else {
-        headerTitle = `📡 *PAMM DISPATCH*`;
+        headerTitle = `📡 *SIGNAL*`;
         statusLine = `\n• *Status:* 📡 *Signal Dispatched*`;
       }
 
@@ -444,13 +450,15 @@ ${headerTitle} \\| ${sideEmoji} *${side} ${symbol}* ${flagEmoji} \\(${tier}\\)
 • *R:R:* ${escapeMd(rrDisplay)} \\| *Horizon:* ${escapeMd(timeframeDisplay)}Swing
 
 💡 *Setup:* _${escapeMd(thesis)}_${targetsLine}
+
+${SIGNAL_DISCLAIMER_MD}
       `.trim();
 
       const replyMarkup = {
         inline_keyboard: [
           [
-            { text: `📊 Chart (${record.symbol})`, url: `https://raineinvest.com/chart?symbol=${encodeURIComponent(record.symbol)}` },
-            { text: "⚡ Active Terminal", url: "https://raineinvest.com/dashboard" }
+            { text: "⚡ Open dashboard", url: "https://raineinvest.com/dashboard" },
+            { text: "⚠️ Risk & terms", url: "https://raineinvest.com/terms" }
           ]
         ]
       };
@@ -459,12 +467,14 @@ ${headerTitle} \\| ${sideEmoji} *${side} ${symbol}* ${flagEmoji} \\(${tier}\\)
       const teaserMessage = `
 🔒 *New ${tier} signal* \\| *${symbol}* ${flagEmoji}
 ━━━━━━━━━━━━━━━━━━━━━
-RaineInvest Alpha members just received the direction, entry, stop loss and targets\\.
+Pro Signals members just received the direction, entry, stop loss and targets\\.
 
 Free accounts see signals ${escapeMd(String(FREE_SIGNAL_DELAY_HOURS))}\\+ hours later on the dashboard\\. Upgrade to get them live\\.
+
+${SIGNAL_DISCLAIMER_MD}
       `.trim();
       const teaserMarkup = {
-        inline_keyboard: [[{ text: "🔓 Upgrade to Alpha", url: "https://raineinvest.com/dashboard" }]]
+        inline_keyboard: [[{ text: "🔓 Upgrade to Pro Signals", url: "https://raineinvest.com/dashboard" }]]
       };
 
       const sends = [
