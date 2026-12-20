@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
+import { withBrokerMargin } from "../../../packages/core/treasury.ts";
 
 async function computeHash(input: string) {
   const data = new TextEncoder().encode(input);
@@ -125,23 +126,10 @@ serve(async (req) => {
         .eq("key", "treasury_status")
         .maybeSingle();
 
-      let currentSolvencyRatio = 2.98;
-      if (currentTreasury?.value) {
-        const parsed = typeof currentTreasury.value === "string" ? JSON.parse(currentTreasury.value) : currentTreasury.value;
-        currentSolvencyRatio = Number(parsed.solvency_ratio || 2.98);
-      }
-
+      // Heartbeats report margin only: keep agent-treasury's solvency verdict (see packages/core/treasury.ts).
       await supabase
         .from("system_settings")
-        .upsert({
-          key: "treasury_status",
-          value: JSON.stringify({
-            is_solvent: true,
-            updated_at: nowIso,
-            free_margin: reportedFreeMargin,
-            solvency_ratio: currentSolvencyRatio,
-          }),
-        });
+        .upsert({ key: "treasury_status", value: withBrokerMargin(currentTreasury?.value, reportedFreeMargin, nowIso) });
     }
 
     // 2. Fetch HFT bias (Permanently locked to NEUTRAL to disable unmanaged HFT_NATIVE blind scalps)
@@ -168,6 +156,17 @@ serve(async (req) => {
 
     let csvResponse = "BIAS:" + currentBias + "\n";
     for (const trade of activeTrades) {
+      // Claim a new order before sending EXECUTE: only the poll that moves it out of VPS_PENDING
+      // sends it, so two overlapping polls cannot both open the same trade on the broker.
+      if (trade.status === "VPS_PENDING") {
+        const { data: claimed, error: claimError } = await supabase
+          .from("user_trades")
+          .update({ status: "VPS_PROCESSING" })
+          .eq("id", trade.id)
+          .eq("status", "VPS_PENDING")
+          .select("id");
+        if (claimError || !claimed || claimed.length === 0) continue;
+      }
       const opp = trade.trade_opportunities;
       
       const oppEntry = opp?.entry_plan_json?.price || opp?.entry_plan_json?.entry_price || opp?.entry_plan_json?.limit_price || 0;
@@ -317,10 +316,6 @@ serve(async (req) => {
       // Format: ID,SYMBOL,SIDE,VOLUME,STOPLOSS,TAKEPROFIT,TRADE_TYPE,ENTRY_PRICE,ORDER_TYPE,ACTION,TICKET
       csvResponse += `${trade.id},${brokerSymbol},${trade.side},${safeVolume},${safeSl},${safeTp},${trade.trade_type},${safeEntry},${orderType},${action},${ticket}\n`;
       
-      // Lock the trade so it isn't picked up twice by multiple polls
-      if (trade.status === "VPS_PENDING") {
-        await supabase.from("user_trades").update({ status: "VPS_PROCESSING" }).eq("id", trade.id);
-      }
     }
 
     return new Response(csvResponse.trim(), { headers: { "Content-Type": "text/plain" } });
