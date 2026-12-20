@@ -87,3 +87,42 @@ export async function fetchSegmentStats(
   const se = Math.sqrt(variance / n);
   return { trades: n, expectancy_r: mean, t_stat: se > 0 ? mean / se : null };
 }
+
+/**
+ * Publication policy on top of the edge verdict (20 Dec 2026, docs/Gap Analysis.md Step 2 results).
+ *
+ * - EVIDENCE (default): publish only PROVEN segments. Backtests of the setups the agents trade found
+ *   no edge after costs, so an untested or break-even segment is shadow-only (stored and scored,
+ *   never published, broadcast or executed) until its own scored record proves it.
+ * - PROBATION: the earlier policy (publish unless reliably negative). Every published signal that
+ *   is not PROVEN carries an "[UNPROVEN]" label so subscribers can see it has no track record.
+ *
+ * Switch with the SIGNAL_PUBLISH_MODE function secret ("evidence" or "probation").
+ */
+export type PublishMode = "EVIDENCE" | "PROBATION";
+
+export function publishModeFrom(value: string | null | undefined): PublishMode {
+  return String(value ?? "").trim().toLowerCase() === "probation" ? "PROBATION" : "EVIDENCE";
+}
+
+export interface PublishDecision extends EdgeDecision {
+  /** Prefix for ai_summary when a non-proven signal is published (PROBATION mode), else "". */
+  label: string;
+}
+
+export function publishDecision(stats: SegmentStats | null | undefined, mode: PublishMode = "EVIDENCE"): PublishDecision {
+  const d = edgeDecision(stats);
+  if (d.verdict === "PROVEN") return { ...d, label: "" };
+  if (mode === "EVIDENCE") {
+    const n = Number(stats?.trades ?? 0);
+    return {
+      ...d,
+      publish: false,
+      label: "",
+      reason: d.verdict === "SHADOW"
+        ? d.reason
+        : `Shadow until proven: ${n} scored trades in this segment, needs ${MIN_TRADES}+ with t >= ${PROVEN_T}. ${d.reason}`,
+    };
+  }
+  return { ...d, label: d.publish ? "[UNPROVEN] " : "" };
+}
