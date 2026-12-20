@@ -10,11 +10,3 @@ services:
     env_file:
       - apps/raineinvest/.env.local
     restart: unless-stopped
-
-  rainesoft:
-    build:
-      context: .
-      dockerfile: Dockerfile.rainesoft
-    ports:
-      - "3001:3001"
-    restart: unless-stopped
