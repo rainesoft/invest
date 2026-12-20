@@ -12,11 +12,12 @@ export async function isAutoTradingEnabled(supabase: SupabaseClient): Promise<bo
       .eq("key", "auto_trading_enabled")
       .single();
       
-    if (error || !data) return true; // Default to true if setting missing
+    // Fail closed, as agent-trade does: a missing row or a query error keeps trading paused.
+    if (error || !data) return false;
     return data.value === true || data.value === "true";
   } catch (err) {
     console.error("[Settings] Error fetching auto_trading_enabled:", err);
-    return true; // Failsafe default
+    return false;
   }
 }
 

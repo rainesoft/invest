@@ -79,6 +79,8 @@ export const ASSET_CONTRACT_SIZES: Record<string, number> = {
   USDCHF: 100000,
   EURJPY: 100000,
   GBPJPY: 100000,
+  CADJPY: 100000,
+  AUDJPY: 100000,
 };
 
 /** Account size the agents assume until a master account row exists in user_risk_settings. */
@@ -98,6 +100,9 @@ export function validateAccountStopBounds(
 
   let pointValueUsd = contractSize;
   if (symbol.endsWith("JPY") && entryPrice > 0) {
+    pointValueUsd = contractSize / entryPrice;
+  } else if ((symbol === "USDCHF" || symbol === "USDCAD") && entryPrice > 0) {
+    // Profit is paid in CHF/CAD: convert to dollars.
     pointValueUsd = contractSize / entryPrice;
   } else if (symbol === "GER30") {
     pointValueUsd = contractSize * 1.1;
@@ -146,6 +151,9 @@ export function solveAccountCompliantEntry(
 
   let pointValueUsd = contractSize;
   if (symbol.endsWith("JPY") && currentPrice > 0) {
+    pointValueUsd = contractSize / currentPrice;
+  } else if ((symbol === "USDCHF" || symbol === "USDCAD") && currentPrice > 0) {
+    // Profit is paid in CHF/CAD: convert to dollars.
     pointValueUsd = contractSize / currentPrice;
   } else if (symbol === "GER30") {
     pointValueUsd = contractSize * 1.1;
@@ -673,12 +681,14 @@ export async function validateAggregateCommittedHeat(
     .eq("is_master_account", true)
     .maybeSingle();
 
-  if (settingsError || !masterSettings) {
-    return { valid: true };
+  // Fail closed: an unreadable setting means no trade. A missing master row uses the agents'
+  // default capital (signal-validation math only; agent-trade sizes from live broker equity).
+  if (settingsError) {
+    return { valid: false, reason: "Risk Check Failed: Could not read master risk settings for aggregate heat" };
   }
 
-  const capital = Number(masterSettings.portfolio_capital) || 10000;
-  const heatPct = Number(masterSettings.max_portfolio_heat_pct) || maxGlobalHeatPct;
+  const capital = Number(masterSettings?.portfolio_capital) || DEFAULT_PORTFOLIO_CAPITAL;
+  const heatPct = Number(masterSettings?.max_portfolio_heat_pct) || maxGlobalHeatPct;
   const maxAllowedHeatUsd = capital * Math.min(heatPct, maxGlobalHeatPct);
 
   // Query all active and pending user trades
@@ -786,8 +796,8 @@ export async function validateSignalWithAI(
   console.log(`[Risk Manager] [Trace: ${traceId}] AI Risk Check for ${context.side} on ${context.symbol}...`);
   
   if (!hasLlmKey()) {
-    console.warn(`[Risk Manager] [Trace: ${traceId}] No AI provider key found. Bypassing AI check.`);
-    return { approved: true, reason: "Bypassed: No AI configuration" };
+    console.warn(`[Risk Manager] [Trace: ${traceId}] No AI provider key found. Failing closed.`);
+    return { approved: false, reason: "Rejected: AI risk check is not configured" };
   }
 
   const userContent = `
@@ -861,8 +871,8 @@ Analyze this trade and return your verdict.
     return result;
   } catch (error: any) {
     console.error(`[Risk Manager] [Trace: ${traceId}] Error during AI analysis:`, error.message);
-    // Fail-open strategy to not block trades if AI fails
-    return { approved: true, reason: `Bypassed: AI Error - ${error.message}` };
+    // Fail closed: a risk check that could not run does not approve the trade.
+    return { approved: false, reason: `Rejected: AI risk check failed - ${error.message}` };
   }
 }
 
