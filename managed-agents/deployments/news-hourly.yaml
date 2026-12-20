@@ -9,7 +9,7 @@
 name: raine-news-hourly
 agent: ../agents/raine-news.md
 environment_id: ../environments/news.yaml
-vault_ids: []
+vault_ids: [vlt_011CiDgGZRgqbbCeDfCmHWia]
 # Hard cap per run, in US cents at list price.
 budget: {type: limit, max_list_cost: {amount: "200", currency: USD}}
 # schedule: {type: cron, expression: "7 6-20 * * 1-5", timezone: UTC}
