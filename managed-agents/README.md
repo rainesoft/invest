@@ -15,7 +15,7 @@ Supabase edge function analyst-mcp
 ```
 
 - **Deterministic work stays in code:** market data, indicators, gates and level checks run in the edge function, and the model only reads their output.
-- **The model decides and explains;** the server decides what is stored. It re-runs the gates, then checks the levels: correct side of entry, reward to risk of at least 1.2, and entry within 3 ATR of the current price.
+- **The model decides and explains;** the server decides what is stored. It re-runs the gates, then checks the levels: correct side of entry, reward to risk of at least 1.5 after spread and slippage, and entry within 3 ATR of the current price. It also enforces a cooldown per symbol and direction (6h intraday, 72h swing, 24h after a loss).
 - **No path to an order:** `analyst_proposals` has no execution triggers. Only the service role can read it.
 - **Agent loop:** it runs on Anthropic's side, so the 150-second edge-function limit applies to each tool call, not to the whole run.
 

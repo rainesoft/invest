@@ -192,12 +192,35 @@ The data also shows which of the P1 fixes above matter most.
 The thresholds (30 trades, t ≤ −1) are deliberately loose so the gate only acts on clear evidence. Tighten
 them once segments have about 100 trades each.
 
+## Step 1 implemented: signal discipline (December 2026)
+
+These checks are in `packages/strategy/signal-discipline.ts` and run in agent-day for every
+non-manual signal, whatever the LLM says:
+
+| Fix | Gap | What changed |
+|---|---|---|
+| Structural targets, net R:R | S1, S5 | The 1.55 × risk target floor is gone, and the levels engine no longer moves Target 2 (`expandTarget = false`). After every entry adjustment, the signal needs **net R:R ≥ 1.5 after spread and slippage** (`netRewardRisk`), or it is rejected (`REJECTED_BY_NET_RR`). |
+| Hard stops | 18 Dec what-if | Signals carry a hard stop at the planned level. `resolve-outcomes` scores with `INTRABAR` stops: a touch exits at the stop, a gap exits at the open. |
+| Trend agreement | 18 Dec what-if | A signal needs the daily trend and an active 30m `*_TREND` in its direction (`trendDisagreement`). A `*_PULLBACK` (price moving against the structure) or CHOP is a stand-aside. This is checked before the LLM call, so it also saves tokens (`REJECTED_BY_SIGNAL_DISCIPLINE`). |
+| Closed bars | S3 | The 30m, 4h and daily snapshots are built from closed bars (`closedBars`). The forming bar only supplies the live price. |
+| Correct order type | V1 | The order type follows the side of the market (`orderTypeFor`), so a sell below the price is a SELL STOP, never a SELL LIMIT. |
+| One idea per symbol and side | V2 | agent-day skips a symbol and side while an earlier signal is still live, and for 24 hours after a loss (`repeatBlock`). |
+| Analyst | V2 | The analyst needs net R:R ≥ 1.5. Its cooldown per symbol and direction is 6 hours (intraday) or 72 hours (swing), and 24 hours after a loss (`proposalCooldown`). |
+
+**Expect fewer signals.** Each rule removes setups that the 18 Dec data and the scorer show lose money. None
+of this proves a positive edge: Step 2 (history backfill and per-setup backtests) has to do that.
+
+**Not changed yet:**
+- agent-swing keeps its own levels logic.
+- agent-trade still widens stops when executing (E1) and manages positions on bar closes. Align both with
+  hard stops before live trading.
+
 ## Recommended next steps, in order
 
-1. **Remove TP manufacturing (S1).** Use the structural target and reject signals whose net R:R after costs
-   is below 1.5. Compare segment expectancy before and after.
+1. ~~Remove TP manufacturing (S1)~~ Done in agent-day (Step 1 above). Compare segment expectancy before and
+   after.
 2. **Fix stop widening after the R:R check (E1)** before `invest-agent-trade` is ever scheduled.
-3. **Use closed bars for indicators (S3)** and fix the reversal-candle names (S4).
+3. ~~Use closed bars for indicators (S3)~~ Done in agent-day. Still to do: fix the reversal-candle names (S4).
 4. **Stop revalidation from writing outcome labels (M6).** Keep its invalidation as an early exit only.
 5. **Add safety limits before going live** (E2 to E5): make the risk check fail closed, use equity for the
    daily-loss breaker, add an open-risk cap and add a claim check on manual execution.
@@ -208,9 +231,11 @@ them once segments have about 100 trades each.
    store the position size on the signal.
 9. **Calibrate confidence** once about 100 signals are scored, and run a replay gate in CI on recorded
    signals.
-10. **Use a hard stop, or a tighter catastrophic stop**, if the replay confirms it. Reject wrong-side limits
-    (V1). Add a cooldown to analyst proposals and grade them with `live-scoring.ts` (V2). Add a
-    market-data cron (V3).
+10. ~~Hard stops, wrong-side limits (V1), analyst cooldown (V2)~~ Done. Still to do: grade analyst
+    proposals with `live-scoring.ts`, and add a market-data cron (V3).
+11. **Step 2:** backfill 1–2 years of 30m and 1h bars. Write the main setups as fixed rules and backtest each
+    one per symbol with costs, on data the rules were not tuned on. Keep only those that pass the go-live
+    gate.
 
 Go live only once a segment passes the out-of-sample gate in `docs/Backtesting.md`: at least 100 trades,
 expectancy of at least 0.10R and t ≥ 2. Past results do not guarantee future returns.

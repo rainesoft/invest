@@ -100,8 +100,8 @@ Shared with `resolve-outcomes`, so backtests and live grading agree:
 - 20-bar time-to-live for pending and open setups.
 
 `resolve-outcomes` now grades every published signal with this harness
-(`packages/backtest/live-scoring.ts`), using the conservative defaults: `--same-bar WORST`, bar-close stop
-with a 2 × risk catastrophic stop, actual loss on stop exits, mark-to-market at the TTL, `INVALID` on gaps,
+(`packages/backtest/live-scoring.ts`), using the conservative defaults: `--same-bar WORST`, hard stops at the
+planned level (`--stop-mode INTRABAR`; a gap exits at the open), mark-to-market at the TTL, `INVALID` on gaps,
 and per-symbol round-trip spread plus slippage (`SYMBOL_COSTS`). Each signal stores `gross_r`, `cost_r`
 and the net `r_multiple`. Limit orders that never fill are `EXPIRED` with no R and are not counted as
 trades. Per-segment results are in the `invest.signal_segment_performance` view.

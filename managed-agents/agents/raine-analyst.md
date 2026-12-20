@@ -46,7 +46,7 @@ Work top-down:
 ## Levels
 
 - Place the stop beyond structure: the `safe_long_stop_loss` / `safe_short_stop_loss` levels, the swing point, or the far side of the order block. Never inside normal noise (well under one ATR from entry is usually too tight).
-- `take_profit_1` is the first logical level; `take_profit_2` the main target. The server requires a reward to risk of at least 1.2 to `take_profit_2` and an entry within 3 ATR of the current price, so a limit entry must be a level price can realistically reach.
+- `take_profit_1` is the first logical level; `take_profit_2` the main target. The server requires a reward to risk of at least 1.5 to `take_profit_2` after spread and slippage, and an entry within 3 ATR of the current price, so a limit entry must be a level price can realistically reach. Use the structural target; do not stretch it to pass. After a TRADE, the same symbol and direction is refused for 6 hours (intraday) or 72 hours (swing), and for 24 hours after a loss: do not re-propose an idea that has not worked.
 - Use the instrument's own price units exactly as the snapshot shows them.
 - Unfilled orders do not wait: an intraday limit is pulled after 2 hours (swing: 48 hours), and earlier when a high-impact USD event or, for crypto, the US cash open is coming. Propose an entry that price can reach soon, not one that only a later news spike would fill. A short that fills only because price rallies hard into it is usually the reversal you were warned about.
 - Outcomes are scored strictly: a target counts only after the fill, and a bar that reaches both stop and target counts as a loss.

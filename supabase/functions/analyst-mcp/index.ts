@@ -24,7 +24,7 @@ import { fetchPaperBars, timeframeMs } from "../../../packages/execution/index.t
 import { getContextSnapshot } from "../../../packages/strategy/indicators.ts";
 import { type AnalystProfile, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { buildAnalystSnapshot, PROFILE_TIMEFRAME } from "../../../packages/strategy/analyst-snapshot.ts";
-import { barStart, checkAssessment } from "../../../packages/strategy/analyst-proposal.ts";
+import { barStart, checkAssessment, proposalCooldown } from "../../../packages/strategy/analyst-proposal.ts";
 import { ORDER_TTL_MS } from "../../../packages/strategy/analyst-outcome.ts";
 import { orderDeadline } from "../../../packages/strategy/news-windows.ts";
 
@@ -117,9 +117,10 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
   server.registerTool("submit_assessment", {
     description:
       "Record your assessment of one symbol. Submit exactly one per symbol you analysed, including NO_TRADE. " +
-      "The server re-runs the gates and checks the levels (correct side of entry, reward to risk of at least 1.2 " +
-      "to take_profit_2, entry within 3 ATR of price, confidence of at least 55). It refuses a TRADE while an " +
-      "earlier idea for the same symbol and direction is still pending or open, and when the order would be " +
+      "The server re-runs the gates and checks the levels (correct side of entry, reward to risk of at least 1.5 " +
+      "to take_profit_2 after spread and slippage, entry within 3 ATR of price, confidence of at least 55). It refuses " +
+      "a TRADE while an earlier idea for the same symbol and direction is still pending or open, within 6 hours " +
+      "(intraday) or 72 hours (swing) of the last one, within 24 hours of a losing one, and when the order would be " +
       "pulled within 15 minutes for US news. An unfilled order lives 2 hours (intraday) or 48 hours (swing), " +
       "less if US news comes first; the result gives the deadline. " +
       "Assessments are stored for review and are never executed automatically.",
@@ -156,7 +157,7 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
       console.warn(`[analyst-mcp] price check failed for ${a.symbol}: ${e?.message}`);
     }
 
-    let check = checkAssessment(a, market);
+    let check = checkAssessment({ ...a, symbol: a.symbol }, market);
     let deadline: { at: Date; reason: string } | null = null;
     if (check.ok && a.decision === "TRADE") {
       const events = await fetchAllMacroEvents().catch(() => null);
@@ -180,6 +181,18 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
         } else if (live && live.length > 0) {
           check = { ...check, ok: false, error: `an earlier ${a.direction} idea from ${live[0].created_at} is still pending or open` };
         }
+      }
+      if (check.ok) {
+        // Cooldown: an expired idea frees the slot above, so also wait after any recent idea and
+        // after a loss (packages/strategy/analyst-proposal.ts proposalCooldown).
+        const { data: recentIdeas } = await supabase
+          .from("analyst_proposals")
+          .select("created_at, direction, decision, check_status, outcome, outcome_at")
+          .eq("symbol", a.symbol).eq("profile", profile).eq("decision", "TRADE")
+          .gte("created_at", new Date(now.getTime() - 72 * 3_600_000).toISOString())
+          .order("created_at", { ascending: false }).limit(20);
+        const cool = proposalCooldown(recentIdeas ?? [], a.direction ?? "", profile as "intraday" | "swing", now);
+        if (cool) check = { ...check, ok: false, error: cool };
       }
       if (check.ok) {
         deadline = orderDeadline(a.symbol, now, ORDER_TTL_MS[profile], events);

@@ -4,8 +4,9 @@
  *
  * - fills only from the first bar that opens after the signal was created; limit orders fill on
  *   touch, never before;
- * - bar-close stops with a catastrophic intrabar stop, scored at the real exit price (a loss can
- *   be worse than -1R);
+ * - hard stops at the planned level: a touch exits at the stop, or at the open when price gaps
+ *   through it (a loss can still be worse than -1R). Bar-close stops cost 0.2-1.1R extra per loss
+ *   on the 18 Dec 2026 signals, so signals now carry a hard stop (docs/Gap Analysis.md);
  * - when one bar touches both the target and an intrabar stop, the stop wins (WORST);
  * - a round-trip spread plus slippage is charged in R on every filled trade;
  * - a trade still open at the time-to-live is closed and marked to market.
@@ -112,8 +113,7 @@ export function scoreOpportunity(row: ScoreInput, bars: Bar[], now: Date = new D
 
   const cost = costFor(row.symbol, sig.entry);
   const result = replaySignals(row.symbol, tf, bars, [sig], {
-    stopMode: "BAR_CLOSE",
-    catastrophicMultiple: 2,
+    stopMode: "INTRABAR",
     sameBarPolicy: "WORST",
     ttlBars: ttl,
     spread: cost.spread,
