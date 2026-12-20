@@ -352,7 +352,7 @@ export default async function LandingPage() {
           <div className="text-center mb-12">
             <h2 className="text-4xl font-extrabold text-white mb-4 tracking-tight">Where we&apos;re going</h2>
             <p className="text-gray-400 text-lg max-w-2xl mx-auto">
-              Our plans, in the order we intend to work on them. They are plans, not promises: they can change, and we don&apos;t give dates.
+              Here&apos;s what we&apos;re building towards, in the order we plan to tackle it. Each step depends on testing and, for managed accounts, regulatory approval, so we&apos;ll share news as each one is ready.
             </p>
           </div>
 
