@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@lib/supabase';
 import { Terminal, ArrowRight, Loader2, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import Logo from '@components/Logo';
+import Turnstile, { TURNSTILE_SITE_KEY, resetTurnstile } from '@components/Turnstile';
 
 export default function ForgotPasswordPage() {
   const router = useRouter();
@@ -13,6 +14,8 @@ export default function ForgotPasswordPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const onTurnstileToken = useCallback((token: string) => setTurnstileToken(token), []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,8 +24,12 @@ export default function ForgotPasswordPage() {
     setSuccess('');
 
     try {
+      if (TURNSTILE_SITE_KEY && !turnstileToken) {
+        throw new Error('Please complete the bot check.');
+      }
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
         redirectTo: `${window.location.origin}/auth/callback?next=/update-password`,
+        captchaToken: turnstileToken || undefined,
       });
       if (resetError) throw resetError;
       
@@ -31,6 +38,8 @@ export default function ForgotPasswordPage() {
       console.error("Password Reset Error:", err);
       setError(err.message || 'An error occurred during password recovery.');
     } finally {
+      setTurnstileToken('');
+      resetTurnstile();
       setLoading(false);
     }
   };
@@ -189,9 +198,11 @@ export default function ForgotPasswordPage() {
               />
             </div>
 
+            <Turnstile onToken={onTurnstileToken} />
+
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (!!TURNSTILE_SITE_KEY && !turnstileToken)}
               style={{
                 width: '100%',
                 marginTop: '16px',

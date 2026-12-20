@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from '@lib/supabase';
 import { useTheme } from '@components/ThemeProvider';
 import { Moon, Sun, ShieldAlert, KeyRound, Save, Activity, Info, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { PRO_PLAN_NAME } from '@lib/pricing';
+import Turnstile, { TURNSTILE_SITE_KEY, resetTurnstile } from '@components/Turnstile';
 
 const HintTooltip = ({ text }: { text: string }) => {
   const [show, setShow] = useState(false);
@@ -56,6 +57,8 @@ export default function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const onTurnstileToken = useCallback((token: string) => setTurnstileToken(token), []);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
 
   const [settings, setSettings] = useState({
@@ -217,6 +220,10 @@ export default function SettingsPage() {
       toast.error('Password must be at least 8 characters.');
       return;
     }
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      toast.error('Please complete the bot check.');
+      return;
+    }
     setIsChangingPassword(true);
     try {
       // Re-authenticate with current password first
@@ -225,7 +232,9 @@ export default function SettingsPage() {
 
       const { error: signInError } = await supabase.auth.signInWithPassword({
         email: user.email,
-        password: currentPassword
+        password: currentPassword,
+        // Checking the current password is a sign-in, which Supabase's CAPTCHA covers.
+        options: { captchaToken: turnstileToken || undefined },
       });
       if (signInError) {
         toast.error('Current password is incorrect.');
@@ -242,6 +251,8 @@ export default function SettingsPage() {
     } catch (err: any) {
       toast.error(err.message || 'Failed to update password.');
     } finally {
+      setTurnstileToken('');
+      resetTurnstile();
       setIsChangingPassword(false);
     }
   };
@@ -471,9 +482,10 @@ export default function SettingsPage() {
                   style={{ width: '100%', padding: '12px', borderRadius: '8px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-primary)', outline: 'none', boxSizing: 'border-box' }}
                 />
               </div>
+              <Turnstile onToken={onTurnstileToken} />
               <button
                 type="submit"
-                disabled={isChangingPassword}
+                disabled={isChangingPassword || (!!TURNSTILE_SITE_KEY && !turnstileToken)}
                 style={{
                   marginTop: '4px',
                   display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',

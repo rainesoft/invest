@@ -6,8 +6,8 @@ import { supabase } from '@lib/supabase';
 import { Terminal, ArrowRight, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import Logo from '@components/Logo';
-import { RISK_DISCLAIMER_SHORT } from '@lib/terms';
-import Turnstile, { TURNSTILE_SITE_KEY } from '@components/Turnstile';
+import { RISK_DISCLAIMER_SHORT, TERMS_VERSION } from '@lib/terms';
+import Turnstile, { TURNSTILE_SITE_KEY, resetTurnstile } from '@components/Turnstile';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -37,11 +37,18 @@ export default function LoginPage() {
     setError('');
     setSuccess('');
 
+    // Supabase Auth's CAPTCHA (Turnstile) checks this token on sign-in and sign-up. A token
+    // works once, so the widget is reset after every attempt (finally block).
+    const captchaToken = turnstileToken || undefined;
     try {
+      if (TURNSTILE_SITE_KEY && !captchaToken) {
+        throw new Error('Please complete the bot check.');
+      }
       if (isLogin) {
         const { error: signInError } = await supabase.auth.signInWithPassword({
           email,
           password,
+          options: { captchaToken },
         });
         if (signInError) throw signInError;
         // Accounts created on another Rainesoft app (shared Supabase auth) join RaineInvest on first login.
@@ -53,22 +60,18 @@ export default function LoginPage() {
         if (!acceptedTerms) {
           throw new Error('Please accept the Terms of Service and Risk Disclosure to create an account.');
         }
-        if (TURNSTILE_SITE_KEY && !turnstileToken) {
-          throw new Error('Please complete the bot check.');
-        }
-        // The server verifies the bot check, then creates the account (app/api/auth/signup).
-        const res = await fetch('/api/auth/signup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password, acceptedTerms, turnstileToken }),
+        const { error: signUpError } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            captchaToken,
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+            // Tags the signup so the database creates a RaineInvest account (invest.users) for it.
+            // The terms version and time are kept with the account as a record of consent.
+            data: { app: 'raineinvest', terms_version: TERMS_VERSION, terms_accepted_at: new Date().toISOString() },
+          },
         });
-        const result = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          // A Turnstile token works once: get a fresh one for the next attempt.
-          setTurnstileToken('');
-          window.turnstile?.reset();
-          throw new Error(result.error || 'Could not create the account. Please try again.');
-        }
+        if (signUpError) throw signUpError;
         setSuccess('Check your email to confirm your account, or login directly.');
         setIsLogin(true);
       }
@@ -76,6 +79,8 @@ export default function LoginPage() {
       console.error("Login Error Caught:", err);
       setError(err.message || 'An error occurred during authentication.');
     } finally {
+      setTurnstileToken('');
+      resetTurnstile();
       setLoading(false);
     }
   };
@@ -313,13 +318,14 @@ export default function LoginPage() {
                     and that past results do not guarantee future results.
                   </span>
                 </label>
-                <Turnstile onToken={onTurnstileToken} />
               </div>
             )}
 
+            <Turnstile onToken={onTurnstileToken} />
+
             <button
               type="submit"
-              disabled={loading || (!isLogin && (!acceptedTerms || (!!TURNSTILE_SITE_KEY && !turnstileToken)))}
+              disabled={loading || (!!TURNSTILE_SITE_KEY && !turnstileToken) || (!isLogin && !acceptedTerms)}
               style={{
                 width: '100%',
                 marginTop: '16px',
