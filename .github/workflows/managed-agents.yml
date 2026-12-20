@@ -11,6 +11,8 @@ name: managed-agents
 #   the Supabase secret, so the two always match. Masked and never printed.
 # - A deployment file is planned and applied only once its vault_ids hold a vlt_ ID.
 # - status prints the deployments' state, recent runs and session errors (read-only).
+# - run_news_once starts one manual run of raine-news-hourly (shadow; at most its
+#   $2 budget). Manual runs work without a schedule.
 # - Changes to claude-lock.json come back as a pull request; nothing is pushed to main.
 
 on:
@@ -34,6 +36,10 @@ on:
         default: false
       status:
         description: "Print deployment state, recent runs and session errors (read-only)"
+        type: boolean
+        default: false
+      run_news_once:
+        description: "Start one manual run of raine-news-hourly (shadow, capped at its $2 budget)"
         type: boolean
         default: false
 
@@ -136,6 +142,16 @@ jobs:
             echo "::error::No vault in claude-lock.json yet. Run with apply=true first and merge the lock-file PR."
             exit 1
           fi
+
+      - name: Start one raine-news run
+        if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.run_news_once
+        run: |
+          DEPLOYMENT_ID=$(jq -r '.resources["./deployments/news-hourly.yaml"].id // empty' claude-lock.json)
+          if [ -z "$DEPLOYMENT_ID" ]; then
+            echo "::error::deployments/news-hourly.yaml is not in claude-lock.json yet. Run apply_deployments and merge the lock-file PR first."
+            exit 1
+          fi
+          ant beta:deployments run --deployment-id "$DEPLOYMENT_ID" </dev/null
 
       - name: Deployment status
         if: env.SKIP != '1' && github.event_name == 'workflow_dispatch' && inputs.status
