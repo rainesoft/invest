@@ -13,6 +13,13 @@
       "hash": "2b018e056c47d81825141422aac730b4",
       "stamp": "3"
     },
+    "./agents/raine-news.md": {
+      "kind": "agent",
+      "id": "agent_01RFJGqUsfCZ9DkB7Wxgk8cj",
+      "version": "1",
+      "hash": "f729adf411573361351df9799ff977ac",
+      "stamp": "1"
+    },
     "./deployments/analyst-intraday.yaml": {
       "kind": "deployment",
       "id": "depl_013QZToGGzzKPr7meUzqrsjo",
@@ -31,11 +38,23 @@
       "hash": "7ee100066b2465cd7995c738f2988971",
       "stamp": "2026-12-17T23:18:57.986199Z"
     },
+    "./environments/news.yaml": {
+      "kind": "environment",
+      "id": "env_018LUvQ8TZ6Px2cguR1EnzZ1",
+      "hash": "dda3950599d86a12a697f832abf90405",
+      "stamp": "2026-12-20T21:20:52.996469Z"
+    },
     "./vaults/analyst.yaml": {
       "kind": "vault",
       "id": "vlt_011Ci89r5L4GNUe5p3BdTnMQ",
       "hash": "c9535dc9296ad1d4108cf096438aaa49",
       "stamp": "2026-12-17T23:18:58.177925Z"
+    },
+    "./vaults/news.yaml": {
+      "kind": "vault",
+      "id": "vlt_011CiDgGZRgqbbCeDfCmHWia",
+      "hash": "630109ec64908fea71da81866d8740c8",
+      "stamp": "2026-12-20T21:20:53.223708Z"
     }
   }
 }
