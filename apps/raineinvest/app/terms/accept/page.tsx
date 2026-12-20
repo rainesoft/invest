@@ -26,9 +26,11 @@ function AcceptTerms() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
+    const checkSignedIn = async () => {
+      const { data } = await supabase.auth.getUser();
       if (!data.user) router.replace('/login');
-    });
+    };
+    checkSignedIn();
   }, [router]);
 
   const accept = async () => {
