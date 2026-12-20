@@ -63,7 +63,8 @@ async function resolveAnalystProposals(supabase: any): Promise<{ resolved: numbe
   return { resolved, filled };
 }
 
-const SCORE_WINDOW_DAYS = 60;
+// Daily rule signals live up to 60 bars (about 85 calendar days for markets closed at weekends).
+const SCORE_WINDOW_DAYS = 120;
 const MAX_BARS = 5000;
 
 /**
