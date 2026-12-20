@@ -4,6 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { FREE_SIGNAL_DELAY_HOURS } from '@core/signal-access';
 import LandingNavbar from '@components/LandingNavbar';
 import PricingSlider from '@components/PricingSlider';
+import { RISK_DISCLAIMER_SHORT } from '@lib/terms';
 import { supabaseServer } from '@lib/supabase-server';
 
 export const dynamic = 'force-dynamic';
@@ -154,15 +155,15 @@ export default async function LandingPage() {
           {/* Left Column: Copy & CTA */}
           <div className="flex-1 w-full flex flex-col items-center md:items-start text-center md:text-left">
             <div className="inline-block bg-sky-500/10 text-sky-400 px-4 py-1.5 rounded-full text-sm font-semibold mb-6 border border-sky-500/20">
-              An AI Fund Manager
+              AI Trading Signals
             </div>
             <h1 className="text-5xl md:text-6xl lg:text-7xl font-extrabold leading-[1.1] mb-6 text-white tracking-tight">
-              A super-smart AI that
-              <span className="text-gray-400 block md:inline"> grows your money.</span>
+              AI trade ideas,
+              <span className="text-gray-400 block md:inline"> scored in public.</span>
             </h1>
             <p className="text-lg text-gray-400 leading-relaxed mb-10 max-w-lg">
-              Deposit funds and let our AI trade the global markets for you.
-              It automatically finds safe trades, manages the risk, and grows your account while you sleep. We only make money when you make money, so our goals are exactly the same as yours.
+              Our AI scans gold, forex, indices, stocks and crypto and publishes trade ideas with an entry, a stop loss and a target.
+              Every published signal is scored after it closes, costs included, so you can judge the track record yourself. You decide which trades to take and place them with your own broker.
             </p>
             <div className="flex gap-4 flex-wrap justify-center md:justify-start">
               <Link href={isLoggedIn ? "/dashboard" : "/login"} className="bg-white text-black px-8 py-4 rounded-full text-base font-semibold flex items-center gap-2 hover:bg-gray-200 transition-colors">
@@ -221,7 +222,7 @@ export default async function LandingPage() {
               <div className="text-3xl mb-4">👀</div>
               <h3 className="text-xl font-bold text-white mb-4">Step 1: It Watches</h3>
               <p className="text-gray-400 text-base leading-relaxed">
-                You don't need to stare at charts all day. The AI scans the global markets (like gold, oil, and stocks) every few hours to find perfect, safe moments to enter a trade.
+                You don't need to stare at charts all day. The AI scans the global markets (like gold, oil, and stocks) through the day and looks for setups worth a closer look.
               </p>
             </div>
 
@@ -229,15 +230,15 @@ export default async function LandingPage() {
               <div className="text-3xl mb-4">🧮</div>
               <h3 className="text-xl font-bold text-white mb-4">Step 2: It Calculates Risk</h3>
               <p className="text-gray-400 text-base leading-relaxed">
-                Before ever suggesting a trade, it does the math. It ensures that if a trade goes wrong, you only lose a tiny fraction of a percent of your money, but if it goes right, you make double that. It is designed to aggressively protect your money.
+                Every signal comes with a stop loss and a target, and is only published when the possible reward is at least 1.5 times the risk after costs. Many signals still lose: the stop is there to limit the loss.
               </p>
             </div>
 
             <div className="bg-[#111] border border-white/5 rounded-3xl p-8 hover:bg-[#151515] transition-colors">
               <div className="text-3xl mb-4">🚀</div>
-              <h3 className="text-xl font-bold text-white mb-4">Step 3: It Executes</h3>
+              <h3 className="text-xl font-bold text-white mb-4">Step 3: You Decide</h3>
               <p className="text-gray-400 text-base leading-relaxed">
-                When you see a trade you like, you just click "Approve". The AI sends the math directly to your broker. You don't have to calculate lot sizes, stop losses, or take profits. It handles everything for you automatically.
+                You get the signal on Telegram and the dashboard with its reasoning. If you want to take it, you place the trade yourself with your own broker, at a size you can afford to lose.
               </p>
             </div>
           </div>
@@ -253,22 +254,22 @@ export default async function LandingPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 px-4 md:px-0">
             {/* Free Tier */}
             <div className="bg-[#0a0a0a] border border-white/10 rounded-3xl p-8 md:p-10 flex flex-col">
-              <div className="text-xl font-bold text-white mb-4">Performance Plan</div>
-              <div className="text-5xl font-extrabold text-white mb-4 tracking-tight">20%<span className="text-lg text-gray-400 font-medium tracking-normal ml-1">fee</span></div>
-              <p className="text-gray-400 text-base mb-8">We only win when you win. A 20% performance fee is deducted solely on net profits.</p>
+              <div className="text-xl font-bold text-white mb-4">Free</div>
+              <div className="text-5xl font-extrabold text-white mb-4 tracking-tight">$0</div>
+              <p className="text-gray-400 text-base mb-8">See the signals and the scored track record, a few hours after they are published.</p>
 
               <ul className="flex-1 flex flex-col gap-4 text-gray-200 mb-10">
                 <li className="flex items-center gap-3">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
-                  Fully Automated Execution
+                  Telegram alert for every published signal
                 </li>
                 <li className="flex items-center gap-3">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
-                  High-Water Mark Protection
+                  Full signals on the dashboard a few hours later
                 </li>
                 <li className="flex items-center gap-3">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
-                  Zero Management Fees
+                  Public, cost-adjusted track record
                 </li>
               </ul>
 
@@ -290,8 +291,11 @@ export default async function LandingPage() {
         <div className="flex flex-wrap justify-center gap-6 text-sm text-gray-400 font-medium">
           <Link href="/docs" className="hover:text-white transition-colors">API Documentation</Link>
           <Link href="/login" className="hover:text-white transition-colors">Client Login</Link>
-          <a href="#" className="hover:text-white transition-colors">Terms of Service</a>
+          <Link href="/terms" className="hover:text-white transition-colors">Terms and Risk Disclosure</Link>
         </div>
+        <p className="max-w-3xl text-gray-500 text-xs leading-relaxed">
+          <strong className="text-gray-400">Risk warning:</strong> {RISK_DISCLAIMER_SHORT}
+        </p>
         <div className="text-gray-600 text-sm mt-4">
           © {new Date().getFullYear()} RaineInvest. Developed by Rainesoft Solutions.
         </div>
