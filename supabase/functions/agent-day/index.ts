@@ -7,7 +7,7 @@ import { isMarketOpen, isCrypto } from "../../../packages/core/market.ts";
 import { correlationGroup, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
-import { edgeDecision, fetchSegmentStats } from "../../../packages/strategy/edge-gate.ts";
+import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
 import { closedBars, trendDisagreement, orderTypeFor, netRewardRisk, repeatBlock, fetchRecentSameSideSignals, MIN_NET_RR } from "../../../packages/strategy/signal-discipline.ts";
 import { timeframeMs } from "../../../packages/backtest/replay.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
@@ -2187,10 +2187,11 @@ serve(async (req) => {
               return;
             }
 
-            // Edge gate: segments with a reliably negative scored record stay in shadow (stored and
-            // scored, not published) until they recover. See packages/strategy/edge-gate.ts.
-            const edge = isManual ? null : edgeDecision(
+            // Publication policy: by default only segments with a proven scored record are published;
+            // the rest stay in shadow (stored and scored). See publishDecision in edge-gate.ts.
+            const edge = isManual ? null : publishDecision(
               await fetchSegmentStats(supabase, { source: "agent-day", symbol, timeframe, side: dbSide }).catch(() => null),
+              publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
             );
             const edgeShadow = edge ? !edge.publish : false;
 
@@ -2216,7 +2217,7 @@ serve(async (req) => {
                 take_profit_json: { tp: finalTp2, tp1: finalTp1, tp2: finalTp2 },
                 risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''}`,
                 confidence: Math.max(0, Math.min(95, Number(confidence_score) || 0)),
-                ai_summary: `${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]`,
+                ai_summary: `${edge?.label ?? ""}${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]`,
                 ai_risks: edgeShadow ? edge!.reason : "Managed by AI Risk Officer",
                 model_id: modelId,
                 model_version: modelVersion,
