@@ -32,6 +32,12 @@
       "hash": "df342108ee5bbef5ce5f5fcfe093fe0c",
       "stamp": "2026-12-20T08:26:58.767895Z"
     },
+    "./deployments/news-hourly.yaml": {
+      "kind": "deployment",
+      "id": "depl_01WeCJsUayu5zqbrMqhQZ5Cz",
+      "hash": "af2e521e9ce0c0e03c8674d27d67ccb5",
+      "stamp": "2026-12-20T21:26:50.597494Z"
+    },
     "./environments/analyst.yaml": {
       "kind": "environment",
       "id": "env_01AacH2YZKGRRfx4riHnCqNk",
