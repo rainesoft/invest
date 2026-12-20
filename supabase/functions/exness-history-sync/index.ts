@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { isVpsActive, modifyPosition, parseExecutionProvider } from "../../../packages/execution/metaapi-orders.ts";
+import { withBrokerMargin } from "../../../packages/core/treasury.ts";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
@@ -148,23 +149,10 @@ serve(async (req) => {
             .eq("key", "treasury_status")
             .maybeSingle();
 
-          let currentSolvencyRatio = 2.98;
-          if (currentTreasury?.value) {
-            const parsed = typeof currentTreasury.value === "string" ? JSON.parse(currentTreasury.value) : currentTreasury.value;
-            currentSolvencyRatio = Number(parsed.solvency_ratio || 2.98);
-          }
-
+          // Broker data reports margin only: keep agent-treasury's solvency verdict (packages/core/treasury.ts).
           await supabase
             .from("system_settings")
-            .upsert({
-              key: "treasury_status",
-              value: JSON.stringify({
-                is_solvent: true,
-                updated_at: nowIso,
-                free_margin: reportedFreeMargin,
-                solvency_ratio: currentSolvencyRatio,
-              }),
-            });
+            .upsert({ key: "treasury_status", value: withBrokerMargin(currentTreasury?.value, reportedFreeMargin, nowIso) });
         }
       }
     } catch (accErr: any) {

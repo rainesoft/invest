@@ -13,6 +13,7 @@ import {
   type OrderInput,
 } from "../../../packages/execution/metaapi-orders.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { parseTreasuryStatus, treasuryAllowsTrading } from "../../../packages/core/treasury.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -1240,7 +1241,8 @@ serve(async (req) => {
 
       // --- AUTONOMOUS DE-LEVERAGING CHECK ---
       const { data: treasurySetting } = await supabase.from("system_settings").select("value").eq("key", "treasury_status").single();
-      const isSolvent = treasurySetting?.value?.is_solvent !== false;
+      // Missing data does not trigger de-leveraging; an explicit insolvent verdict does.
+      const isSolvent = parseTreasuryStatus(treasurySetting?.value).is_solvent !== false;
       if (!isSolvent) console.log("🚨 [Position Manager] TREASURY INSOLVENT. Autonomous De-Leveraging is ACTIVE.");
 
       // --- EOD SCALP CHECK ---
@@ -2018,6 +2020,31 @@ for (const [orderId, trade] of orderMap) {
     let stopLoss = stopPlan.stop || stopPlan.stop_price;
     let takeProfit = signal.take_profit_json?.tp || signal.take_profit_json?.tp_price;
 
+    // === EXECUTION GUARD 0: NO ORDER WITHOUT A VALID SIDE AND STOP ===
+    // Every later stop guard is skipped when the stop is missing, so a signal without one used to go
+    // to the broker unprotected. Fail closed instead.
+    {
+      const sideOk = ["LONG", "SHORT", "BUY", "SELL"].includes(String(signal.side || "").toUpperCase());
+      const sl = Number(stopLoss);
+      const entryRef = Number(defaultEntryPrice);
+      const isLongSide = signal.side === "LONG" || signal.side === "BUY";
+      let rejectReason: string | null = null;
+      if (!sideOk) rejectReason = `invalid side "${signal.side}"`;
+      else if (!Number.isFinite(sl) || sl <= 0) rejectReason = "no valid stop loss";
+      else if (Number.isFinite(entryRef) && entryRef > 0 && (isLongSide ? sl >= entryRef : sl <= entryRef)) {
+        rejectReason = `stop ${sl} is on the wrong side of entry ${entryRef} for a ${signal.side}`;
+      }
+      if (rejectReason) {
+        const msg = `[Execution Desk] REJECTED: ${rejectReason}.`;
+        await supabase.from("trade_opportunities")
+          .update({ status: "REJECTED", ai_risks: msg, ai_summary: `${signal.ai_summary || ""}\n\n${msg}` })
+          .eq("id", signal.id);
+        console.warn(`[Execution Guard] ${signal.symbol}: ${msg}`);
+        return new Response(JSON.stringify({ success: true, message: msg }), { status: 200 });
+      }
+      stopLoss = sl;
+    }
+
     // === EXECUTION GUARD: DYNAMIC ATR STOP LOSS FLOOR ===
     // Prevent stop losses that are too tight to survive market noise.
     // For Swing Trades, enforce floor against 1.25x Daily ATR rather than 30m ATR.
@@ -2122,22 +2149,16 @@ for (const [orderId, trade] of orderMap) {
     // Prevents placing orders where SL is on the wrong side of entry (MT5 Code 10016).
     if (defaultEntryPrice && stopLoss) {
       const isLong = signal.side === "LONG" || signal.side === "BUY";
-      const slOnWrongSide = isLong ? stopLoss > defaultEntryPrice : stopLoss < defaultEntryPrice;
+      const slOnWrongSide = isLong ? stopLoss >= defaultEntryPrice : stopLoss <= defaultEntryPrice;
       if (slOnWrongSide) {
-        const currentRisk = Math.abs(defaultEntryPrice - stopLoss);
-        const correctedSl = isLong
-          ? Number((defaultEntryPrice - currentRisk).toFixed(5))
-          : Number((defaultEntryPrice + currentRisk).toFixed(5));
-        console.warn(`[Execution Guard] SL direction mismatch on ${signal.symbol} ${signal.side}! Entry=${defaultEntryPrice}, SL=${stopLoss}. Corrected to ${correctedSl}.`);
-        stopLoss = correctedSl;
-        
-        const updatedStopJson = {
-          ...signal.stop_plan_json,
-          stop: correctedSl,
-          stop_price: correctedSl
-        };
-        await supabase.from("trade_opportunities").update({ stop_plan_json: updatedStopJson }).eq("id", signal.id);
-        signal.stop_plan_json = updatedStopJson;
+        // Used to mirror the stop to the other side and trade anyway. A stop on the wrong side means
+        // the plan is wrong (often the side), so reject it.
+        const msg = `[Execution Desk] REJECTED: stop ${stopLoss} is on the wrong side of entry ${defaultEntryPrice} for a ${signal.side}.`;
+        await supabase.from("trade_opportunities")
+          .update({ status: "REJECTED", ai_risks: msg, ai_summary: `${signal.ai_summary || ""}\n\n${msg}` })
+          .eq("id", signal.id);
+        console.warn(`[Execution Guard] ${signal.symbol}: ${msg}`);
+        return new Response(JSON.stringify({ success: true, message: msg }), { status: 200 });
       }
     }
 
@@ -2650,9 +2671,11 @@ for (const [orderId, trade] of orderMap) {
 
     // --- PRE-TRADE INSOLVENCY CHECK ---
     const { data: treasuryData } = await supabase.from("system_settings").select("value").eq("key", "treasury_status").single();
-    if (treasuryData && treasuryData.value) {
-       const status = treasuryData.value as any;
-       if (status.is_solvent === false || status.solvency_ratio < 1.0) {
+    {
+       // Fail closed: trade only on an explicit solvent verdict (the value used to be a JSON
+       // string that this check read as an object, so it never blocked anything).
+       const status = parseTreasuryStatus(treasuryData?.value);
+       if (!treasuryAllowsTrading(treasuryData?.value)) {
           const rejectReason = `[Execution Desk] REJECTED: Treasury Insolvency Lockout. Broker margin is insufficient to cover aggregate user wallets (Ratio: ${status.solvency_ratio}).`;
           await supabase.from("trade_opportunities").update({ status: "REJECTED", ai_summary: signal.ai_summary + "\n\n" + rejectReason, ai_risks: rejectReason }).eq("id", signal.id);
           console.log(`[Execution Desk] Rejected ${signal.symbol} due to Treasury Insolvency Lockout.`);
