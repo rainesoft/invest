@@ -2,14 +2,44 @@ import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
 import { safeEqual } from "../../../packages/core/auth.ts";
+import { chargeOutcome, nextBillingDate, renewalReference, type ChargeOutcome } from "../../../packages/core/billing.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const paystackSecretKey = Deno.env.get("PAYSTACK_SECRET_KEY")!;
+const PAYSTACK = "https://api.paystack.co";
+
+// Charges Pro subscriptions that are due, once a day (cron invest-recurring-billing).
+//
+// Safe to run more than once: each billing period has its own Paystack reference
+// (renewalReference), and before charging we look that reference up. A period that was already
+// paid is only recorded, a charge still in progress is left alone, and Paystack itself rejects a
+// second charge with the same reference. Only a definite failure downgrades the customer.
+
+async function paystack(path: string, init: RequestInit = {}): Promise<{ httpStatus: number; body: any }> {
+  const res = await fetch(`${PAYSTACK}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${paystackSecretKey}`,
+      "Content-Type": "application/json",
+      ...(init.headers ?? {}),
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  const body = await res.json().catch(() => null);
+  return { httpStatus: res.status, body };
+}
+
+/** Status of an earlier charge with this reference, or null if Paystack has none. */
+async function existingCharge(reference: string): Promise<ChargeOutcome | null> {
+  const { httpStatus, body } = await paystack(`/transaction/verify/${encodeURIComponent(reference)}`);
+  if (body?.status === true && body.data) return chargeOutcome(body.data.status);
+  // Paystack answers an unknown reference with 400/404 and status false.
+  if ((httpStatus === 400 || httpStatus === 404) && body?.status === false) return null;
+  throw new Error(`Paystack verify returned HTTP ${httpStatus}`);
+}
 
 serve(async (req) => {
-  // Add simple auth if called externally, but pg_cron typically calls via internal bypass
-  // We'll enforce a service role key in the authorization header
   const authHeader = req.headers.get('Authorization');
   const cronSecret = Deno.env.get('CRON_SECRET');
   const authorized =
@@ -18,13 +48,39 @@ serve(async (req) => {
   if (!authorized) {
     return new Response('Unauthorized', { status: 401 });
   }
+  if (!paystackSecretKey) {
+    return new Response(JSON.stringify({ error: 'PAYSTACK_SECRET_KEY is not set' }), { status: 500 });
+  }
 
   const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, { db: { schema: 'invest' } });
+  const now = new Date();
+
+  const downgrade = async (sub: any, status: 'past_due' | 'canceled' | 'expired') => {
+    // Conditional on the due date we read, so a payment recorded meanwhile (webhook) wins.
+    const { data } = await supabase
+      .from('user_subscriptions')
+      .update({ status, plan_tier: 'free', updated_at: now.toISOString() })
+      .eq('id', sub.id)
+      .eq('next_billing_date', sub.next_billing_date)
+      .select('id');
+    if (data?.length) {
+      // Turning live execution off is always safe.
+      await supabase.from('user_risk_settings').update({ is_live_execution_enabled: false }).eq('user_id', sub.user_id);
+    }
+    return Boolean(data?.length);
+  };
+
+  const recordPaid = async (sub: any) => {
+    await supabase
+      .from('user_subscriptions')
+      .update({ next_billing_date: nextBillingDate(sub.next_billing_date, now), status: 'active', updated_at: now.toISOString() })
+      .eq('id', sub.id)
+      .eq('next_billing_date', sub.next_billing_date);
+  };
 
   try {
-    // 1. Fetch live USD -> GHS rate. Without one, charge nobody this run:
-    // a guessed rate would over- or under-charge every subscriber. The next
-    // run tries again.
+    // 1. Live USD -> GHS rate. Without one, charge nobody this run: a guessed rate would
+    // over- or under-charge every subscriber. The next run tries again.
     let exchangeRate: number;
     try {
       const res = await fetch('https://api.exchangerate-api.com/v4/latest/USD', {
@@ -42,114 +98,83 @@ serve(async (req) => {
       });
     }
 
-    // 2. Query due subscriptions
+    // 2. Pro subscriptions that are due. Rows without a billing date (e.g. accounts an admin
+    // made Pro by hand) are never billed or expired here.
     const { data: subscriptions, error: subError } = await supabase
       .from('user_subscriptions')
-      .select('*')
+      .select('id, user_id, plan_tier, status, paystack_auth_code, billing_amount_usd, next_billing_date, cancel_at_period_end')
       .eq('status', 'active')
-      .not('paystack_auth_code', 'is', null)
-      .not('billing_amount_usd', 'is', null)
-      .lte('next_billing_date', new Date().toISOString());
-
+      .eq('plan_tier', 'pro')
+      .not('next_billing_date', 'is', null)
+      .lte('next_billing_date', now.toISOString());
     if (subError) throw subError;
 
-    if (!subscriptions || subscriptions.length === 0) {
-      return new Response(JSON.stringify({ message: "No subscriptions due for billing." }), {
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    const counts = { due: subscriptions?.length ?? 0, renewed: 0, already_paid: 0, pending: 0, failed: 0, canceled: 0, expired: 0, errors: 0 };
 
-    // 3. Process each subscription
-    let successCount = 0;
-    let failCount = 0;
-
-    for (const sub of subscriptions) {
+    for (const sub of subscriptions ?? []) {
       try {
         if (sub.cancel_at_period_end) {
-          console.log(`Processing end-of-period cancellation for user ${sub.user_id}`);
-          
-          await supabase
-            .from('user_subscriptions')
-            .update({ status: 'canceled', plan_tier: 'free' })
-            .eq('id', sub.id);
-            
-          await supabase
-            .from('user_risk_settings')
-            .update({ is_live_execution_enabled: false })
-            .eq('user_id', sub.user_id);
-            
-          successCount++;
+          if (await downgrade(sub, 'canceled')) counts.canceled++;
           continue;
         }
 
-        // Fetch user email
+        // No reusable card (mobile money, bank transfer, or a coupon trial): nothing to charge.
+        // The period has ended, so drop to free; the customer can pay again from the dashboard.
+        const amountUsd = Number(sub.billing_amount_usd);
+        if (!sub.paystack_auth_code || !Number.isFinite(amountUsd) || amountUsd <= 0) {
+          if (await downgrade(sub, 'expired')) counts.expired++;
+          continue;
+        }
+
+        const reference = renewalReference(sub.id, sub.next_billing_date);
+
+        // An earlier run (or a retry) may already have charged this period.
+        const earlier = await existingCharge(reference);
+        if (earlier === 'paid') { await recordPaid(sub); counts.already_paid++; continue; }
+        if (earlier === 'pending') { counts.pending++; continue; }
+        if (earlier === 'failed') { if (await downgrade(sub, 'past_due')) counts.failed++; continue; }
+
         const { data: userResp, error: userError } = await supabase.auth.admin.getUserById(sub.user_id);
-        if (userError || !userResp.user?.email) throw new Error("Could not fetch user email");
+        if (userError || !userResp.user?.email) throw new Error('Could not fetch user email');
 
-        const email = userResp.user.email;
-        const amountPesewas = Math.round(sub.billing_amount_usd * exchangeRate * 100);
-
-        // Charge Authorization via Paystack
-        const chargeRes = await fetch('https://api.paystack.co/transaction/charge_authorization', {
+        const { httpStatus, body } = await paystack('/transaction/charge_authorization', {
           method: 'POST',
-          headers: {
-            Authorization: `Bearer ${paystackSecretKey}`,
-            'Content-Type': 'application/json',
-          },
           body: JSON.stringify({
             authorization_code: sub.paystack_auth_code,
-            email: email,
-            amount: amountPesewas,
+            email: userResp.user.email,
+            amount: Math.round(amountUsd * exchangeRate * 100),
             currency: 'GHS',
-            // One reference per subscription per billing month: Paystack rejects a
-            // duplicate reference, so a retry or overlapping run can't charge twice.
-            reference: `SUB-${sub.id}-${new Date().toISOString().slice(0, 7)}`,
-          })
+            reference,
+          }),
         });
 
-        const chargeData = await chargeRes.json();
+        if (body?.status !== true || !body.data) {
+          // Not a decline: Paystack refused the request or answered badly. Leave the customer
+          // alone; the next run looks the reference up and settles it.
+          console.error(`Subscription ${sub.id}: charge request not accepted (HTTP ${httpStatus}): ${body?.message ?? 'no message'}`);
+          counts.errors++;
+          continue;
+        }
 
-        if (chargeData.status && chargeData.data.status === 'success') {
-          // Success! Bump the next billing date by 30 days
-          const nextDate = new Date();
-          nextDate.setDate(nextDate.getDate() + 30);
-          
-          await supabase
-            .from('user_subscriptions')
-            .update({ next_billing_date: nextDate.toISOString() })
-            .eq('id', sub.id);
-            
-          successCount++;
+        const outcome = chargeOutcome(body.data.status);
+        if (outcome === 'paid') {
+          await recordPaid(sub);
+          counts.renewed++;
+        } else if (outcome === 'pending') {
+          counts.pending++;
         } else {
-          // Charge failed, mark past due
-          await supabase
-            .from('user_subscriptions')
-            .update({ status: 'past_due', plan_tier: 'free' })
-            .eq('id', sub.id);
-          await supabase
-            .from('user_risk_settings')
-            .update({ is_live_execution_enabled: false })
-            .eq('user_id', sub.user_id);
-            
-          failCount++;
-          console.error(`Charge failed for ${email}:`, chargeData);
+          console.error(`Subscription ${sub.id}: charge declined (${body.data.gateway_response ?? body.data.status}).`);
+          if (await downgrade(sub, 'past_due')) counts.failed++;
         }
       } catch (err: any) {
-        console.error(`Error processing subscription ${sub.id}:`, err);
-        failCount++;
+        console.error(`Error processing subscription ${sub.id}:`, err?.message ?? err);
+        counts.errors++;
       }
     }
 
-    return new Response(JSON.stringify({ 
-      processed: subscriptions.length, 
-      success: successCount, 
-      failed: failCount 
-    }), {
-      headers: { "Content-Type": "application/json" },
-    });
-
+    return new Response(JSON.stringify(counts), { headers: { "Content-Type": "application/json" } });
   } catch (err: any) {
-    return new Response(JSON.stringify({ error: err.message }), { 
+    return new Response(JSON.stringify({ error: err.message }), {
       status: 500,
       headers: { "Content-Type": "application/json" },
     });
