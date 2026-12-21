@@ -126,6 +126,15 @@ order by created_at desc;
 - `agent-news` returning `"processed": []` with `skipped_stale_headlines` > 0 is normal on weekends: nothing new was high-impact enough.
 - Social posts (Instagram, Facebook, X and similar) are excluded at the Tavily query and by `isSocialSource` (`packages/core/news-quality.ts`); the response's `skipped_social_headlines` counts them. Rows from before Dec 2026 may still come from such posts.
 - `agent-news` macro-rule trades go through the same edge gate as the other agents. With `SCOUT_DRY_RUN=true` they are always shadow.
+- `agent-news` writes `MACRO_SCOUT` only for catalysts with confidence >= 85, so a quiet day has none. On a qualifying catalyst it also pings `agent-swing` for that symbol by itself; check `audit_log` before firing a second swing run.
+- The managed `raine-news` agent (weekdays, hourly at :07 from 06:07 to 20:07 UTC) writes a per-symbol read as `agent_persona = 'NEWS_ANALYST_SHADOW'`. It is shadow input: the agents do not read it yet, and it is hidden from customers. Read it next to `MACRO_SCOUT` before reasoning about news:
+```sql
+select symbol, created_at, macro_bias, confidence, left(narrative, 300)
+from invest.market_context
+where agent_persona = 'NEWS_ANALYST_SHADOW' and created_at > now() - interval '6 hours'
+order by created_at desc;
+```
+- Instrument prices differ from the prices quoted in news. `UKOIL` is the broker's Brent CFD and can sit a dollar or more away from the front-month futures price in headlines (for example 88.12 vs about 90.6 on 21 Dec 2026). Use `market_data_pti` prices for levels, never headline prices.
 
 ---
 
@@ -296,7 +305,7 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 - `SIGNAL_PUBLISH_MODE` (function secret, default `evidence`) decides what goes public. Agent signals from a segment (source + symbol + timeframe + side) without a proven scored record are stored with `edge_shadow = true` and `PENDING_APPROVAL`, then scored like any other signal. The audit log records `SIGNAL_SHADOWED_BY_EDGE_GATE`.
 - The `invest_stamp_published` trigger sets `published_at` only when a row becomes `APPROVED`. The track record and landing page count published rows only.
 - "Proven" for an agent segment means the full go-live gate: 100+ scored trades, expectancy >= 0.10R, t >= 2. `SIGNAL_PUBLISH_MODE=off` shadows everything.
-- `rule-signals` (daily Donchian, `source = 'rule-donchian'`) publishes as `APPROVED` with `[A-Tier] [RULE]` on `RULE_TREND_SYMBOLS` (XAUUSD) until 20+ live trades show negative expectancy, and only when no other published idea is live on the symbol or its correlated group and side. Other symbols stay shadow until their own record passes the go-live gate. Audit actions: `RULE_SIGNAL_PUBLISHED`, `RULE_SIGNAL_SHADOWED`.
+- `rule-signals` (daily Donchian, `source = 'rule-donchian'`) publishes as `APPROVED` with `[A-Tier] [RULE]` only on symbols listed in `RULE_TREND_SYMBOLS`, and only when no other published idea is live on the symbol or its correlated group and side. Since 20 Dec 2026 the list is empty (owner's decision), so every rule signal, gold included, is shadow only. Audit actions: `RULE_SIGNAL_PUBLISHED`, `RULE_SIGNAL_SHADOWED`.
 - Manual runs skip this gate entirely (see the warning at the top), so they never test it. To check the gate, read a scheduled run's results.
 - A tier label is not evidence. A signal earns trust from the scored record (`packages/core/track-record.ts`, 30 scored before any numbers are shown), not from its confidence score.
 
@@ -313,8 +322,12 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 4. **News quality**: `agent-news` can ingest stale headlines (months old), quiz or junk titles, and contradicting biases for the same symbol (for example XAUUSD BULLISH and BEARISH in one run). Check `market_context` before trusting a +20 news boost.
 5. **Weekend manual runs on closed markets**: the model sees Friday's last bar and reasons as if it were "Friday off-hours", with "weekend gap risk inside the 10-hour window". The snapshot doesn't tell it the current time or when the market reopens. Expect C-Tier rejections for metals and oil between Friday 22:00 and Sunday 22:00 UTC. Run them after the Sunday open instead.
 6. **Assumed macro**: the `agent-day` metals rule forbids longs "if agent_context, macro headlines, or HTF trend reflect a strong USD or hawkish Fed". With no live news, the model reads a bearish HTF trend as "hawkish Fed", so the rule turns into "no metals longs in a downtrend". Check the rejection text for macro claims that no `market_context` row supports.
-7. **Swing rejections hide the proposal**: `agent-swing` returns only `Confidence 55 below swing minimum (75)`, without the side, levels or rationale. Read the function logs (Supabase dashboard, Edge Functions, agent-swing, Logs) to see what it proposed.
+7. **Swing rejections now carry the proposal**: `agent-swing` returns the rejected `proposal` (side, entry, stop, TPs, Fib level, structure) in the response body. Read it from `net._http_response` (kept about 6 hours) rather than the function logs.
 8. **All four pareto symbols in one daily downtrend** (price < SMA20 < SMA50 < SMA100) and in the bottom quarter of the 60-day range: counter-trend longs are vetoed, and with-trend shorts sit right on support. "No trade" is the correct output there.
+
+9. **Manual runs block scheduled runs**: a manual run (`is_manual: true`) stores its signal as `PENDING_APPROVAL` and skips the edge gate. Until that row expires, the concentration and one-idea-per-symbol rules make scheduled `agent-day`/`agent-swing` runs reject the same symbol and its correlated group ("Concentration limit: ..."). Say so when reporting manual results, and reject the row if scheduled runs should take over.
+10. **Tier label contradicts the reasoning**: the model can write `[S-Tier]` in the summary while the text says "confidence is held to B-tier" (seen on BTCUSD, 21 Dec 2026, confidence 95). Read the reasoning, and treat the label as unverified until tiers are computed deterministically.
+11. **"Trend agreement" rejections**: signal discipline rejects shorts when the HTF trend is bearish but the intraday trend reads `BULLISH_PULLBACK` (and the mirror for longs). That is by design (sell after the pullback ends), but it removes most with-trend pullback entries. Count these in `audit_log` (`REJECTED_BY_SIGNAL_DISCIPLINE`) before concluding the AI found nothing.
 
 > [!CAUTION]
 > Sections 8, 9 and 15-30 describe ways to "elevate" setups into S-Tier: limit-order re-anchoring, +20 boosts and solver tricks. Moving the entry improves R:R, but it does not make a setup more likely to work, and an unfilled limit order earns nothing. Treat S-Tier as earned confluence (trend + level + catalyst aligned) and never as a target to optimise towards.
