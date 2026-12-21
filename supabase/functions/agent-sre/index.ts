@@ -6,7 +6,7 @@ import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 import { insertSystemAuditLog } from "../../../packages/core/audit.ts";
 import {
-  analystGapIssue, isDailyDigestRun, pipelineStarvation, telegramWebhookIssue,
+  analystGapIssue, isDailyDigestRun, newsShadowGapIssue, pipelineStarvation, telegramWebhookIssue,
   undeliveredSignals, unconfirmedSignupsIssue, type WebhookInfo,
 } from "../../../packages/core/health-checks.ts";
 
@@ -884,8 +884,9 @@ serve(async (req) => {
         .from("audit_log")
         .select("action, payload_json")
         .gte("created_at", sixHoursAgoIso)
-        .in("action", ["RESEARCH_RUN", "TRADE_SIGNAL_APPROVED", "REJECTED_BY_AI", "REJECTED_BY_DETERMINISTIC_FILTER",
-          "REJECTED_BY_RISK_PRE_AI", "REJECTED_BY_HTF_ALIGNMENT_GATE", "REJECTED_BY_WEEKEND_PROXIMITY_GATE"])
+        // Every pre-AI rejection counts, the signal-discipline rules included: leaving
+        // them out made the 21 Dec alert blame "Structural R" for a trend stand-aside.
+        .or("action.in.(RESEARCH_RUN,TRADE_SIGNAL_APPROVED),action.like.REJECTED_BY_*")
         .limit(2000);
       const rows = funnel ?? [];
       const starved = pipelineStarvation({
@@ -895,7 +896,7 @@ serve(async (req) => {
           .map((r: any) => String(r.payload_json?.reason ?? r.action)),
         windowHours: 6,
       });
-      if (starved) issues.push(starved);
+      if (starved) (starved.severity === "issue" ? issues : notices).push(starved.message);
     } catch (e: any) {
       console.error("[Agent SRE] pipeline check failed:", e?.message);
     }
@@ -965,6 +966,15 @@ serve(async (req) => {
       if (analystIssue) issues.push(analystIssue);
     } catch (e: any) {
       console.error("[Agent SRE] analyst check failed:", e?.message);
+    }
+
+    try {
+      const { data: shadow } = await supabase.from("market_context").select("created_at")
+        .eq("agent_persona", "NEWS_ANALYST_SHADOW").order("created_at", { ascending: false }).limit(1).maybeSingle();
+      const newsIssue = newsShadowGapIssue(now, shadow?.created_at ? new Date(shadow.created_at) : null);
+      if (newsIssue) issues.push(newsIssue);
+    } catch (e: any) {
+      console.error("[Agent SRE] news shadow check failed:", e?.message);
     }
 
     try {

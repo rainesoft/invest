@@ -23,15 +23,53 @@ export interface PipelineStats {
   windowHours: number;
 }
 
-/** The agents ran but nothing reached the AI: one filter is probably broken (the RVOL bug of 18 Dec). */
-export function pipelineStarvation(s: PipelineStats): string | null {
+/**
+ * Rejections that are deliberate stand-asides, not filters that can break silently:
+ * the signal-discipline rules (trend agreement, one idea per symbol and side,
+ * concentration limit) and the calendar gates. A quiet or choppy market can make
+ * them reject everything for hours, which is the system working.
+ */
+const STAND_ASIDE_CATEGORIES = [
+  /^Trend agreement/i,
+  /^One idea per symbol and side/i,
+  /^Concentration limit/i,
+  /^Skipped/i,
+  /^Late-Week Swing Freeze/i,
+];
+
+export function isStandAsideCategory(category: string): boolean {
+  return STAND_ASIDE_CATEGORIES.some((re) => re.test(category));
+}
+
+export interface PipelineFinding {
+  /** "issue" makes agent-sre unhealthy and alerts; "notice" is reported only. */
+  severity: "issue" | "notice";
+  message: string;
+}
+
+/**
+ * The agents ran but nothing reached the AI. When one filter rejected most of the
+ * setups it is probably broken (the RVOL bug of 18 Dec): an issue. When the top
+ * reason is a deliberate stand-aside rule, it is a notice.
+ */
+export function pipelineStarvation(s: PipelineStats): PipelineFinding | null {
   if (s.runs < 6 || s.aiReached > 0 || s.preAiReasons.length < 6) return null;
   const counts = new Map<string, number>();
   for (const r of s.preAiReasons) counts.set(reasonCategory(r), (counts.get(reasonCategory(r)) ?? 0) + 1);
   const [top, n] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
   const share = Math.round((n / s.preAiReasons.length) * 100);
-  return `🚨 <b>Signal Pipeline Starved:</b> ${s.runs} agent runs in ${s.windowHours}h and nothing reached the AI step. ` +
-    `${share}% of ${s.preAiReasons.length} rejections were "${top}". Check that filter for a bug.`;
+  if (isStandAsideCategory(top)) {
+    return {
+      severity: "notice",
+      message: `ℹ️ Nothing reached the AI in ${s.windowHours}h (${s.runs} runs): ${share}% of ${s.preAiReasons.length} ` +
+        `rejections were the "${top}" rule standing aside.`,
+    };
+  }
+  return {
+    severity: "issue",
+    message: `🚨 <b>Signal Pipeline Starved:</b> ${s.runs} agent runs in ${s.windowHours}h and nothing reached the AI step. ` +
+      `${share}% of ${s.preAiReasons.length} rejections were "${top}". Check that filter for a bug.`,
+  };
 }
 
 /** Signals were made but nobody could receive them on Telegram. */
@@ -93,6 +131,20 @@ export function analystGapIssue(now: Date, lastIntraday: Date | null, lastSwing:
     }
   }
   return null;
+}
+
+/**
+ * raine-news (managed news analyst, shadow) runs every weekday hour 06:07-20:07 UTC
+ * and writes NEWS_ANALYST_SHADOW rows to market_context. Alert when they stop.
+ */
+export function newsShadowGapIssue(now: Date, lastShadow: Date | null): string | null {
+  const day = now.getUTCDay();
+  const hour = now.getUTCHours();
+  if (day < 1 || day > 5 || hour < 9 || hour > 21) return null;
+  const gapH = lastShadow ? (now.getTime() - lastShadow.getTime()) / 3_600_000 : Infinity;
+  if (gapH <= 3) return null;
+  return `⚠️ <b>News Analyst Silent:</b> no raine-news assessment for ${Number.isFinite(gapH) ? gapH.toFixed(1) + "h" : "ever"}. ` +
+    `Check the raine-news-hourly deployment (managed-agents workflow, status).`;
 }
 
 /** One "all OK" message a day, so silence itself means agent-sre has stopped. */
