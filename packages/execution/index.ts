@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../core/audit.ts";
+import { fetchFirstCandles } from "./candle-fetch.ts";
 
 function getEnv(name: string): string | undefined {
   const _Deno = (globalThis as any).Deno;
@@ -496,19 +497,15 @@ async function fetchBarsImpl(
       };
 
       const candidates = BROKER_SYMBOL_ALIASES[symbol] || [symbol];
-      let res: any = null;
-      for (const candidateSym of candidates) {
-        try {
-          res = await metaApiMarketDataFetch(
-            `/historical-market-data/symbols/${candidateSym}/timeframes/${tfNorm}/candles?limit=${limit}`,
-            token,
-            account
-          );
-          if (res && Array.isArray(res) && res.length > 0) break;
-        } catch (_) {
-          // Try next candidate alias
-        }
+      const fetched = await fetchFirstCandles(candidates, (candidateSym) => metaApiMarketDataFetch(
+        `/historical-market-data/symbols/${candidateSym}/timeframes/${tfNorm}/candles?limit=${limit}`,
+        token,
+        account
+      ));
+      if (!fetched.brokerSymbol) {
+        console.warn(`[Bars] MetaApi candles failed for ${symbol} ${tfNorm}: ${fetched.failures.join("; ")}`);
       }
+      const res: any = fetched.candles;
       
       const bars = (res || []).map((c: any) => ({
         t: c.time,
@@ -573,19 +570,15 @@ async function fetchBarsImpl(
         };
 
         const candidates = BROKER_SYMBOL_ALIASES[symbol] || [symbol];
-        let res: any = null;
-        for (const candidateSym of candidates) {
-          try {
-            res = await metaApiMarketDataFetch(
-              `/historical-market-data/symbols/${candidateSym}/timeframes/${tfNorm}/candles?limit=${limit}`,
-              envToken,
-              envAccountId
-            );
-            if (res && Array.isArray(res) && res.length > 0) break;
-          } catch (_) {
-            // Try next candidate alias
-          }
+        const fetched = await fetchFirstCandles(candidates, (candidateSym) => metaApiMarketDataFetch(
+          `/historical-market-data/symbols/${candidateSym}/timeframes/${tfNorm}/candles?limit=${limit}`,
+          envToken,
+          envAccountId
+        ));
+        if (!fetched.brokerSymbol) {
+          console.warn(`[Bars] MetaApi candles failed for ${symbol} ${tfNorm}: ${fetched.failures.join("; ")}`);
         }
+        const res: any = fetched.candles;
 
         const bars: Bar[] = (res || []).map((c: any) => ({
           t: c.time,
