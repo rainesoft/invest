@@ -41,6 +41,115 @@ This skill outlines the process for executing the full multi-agent trading pipel
 
 ---
 
+## 0. Standard run prompt: learn, run, record
+
+Use this as the default request for a pareto run. Each run starts from the scored record and ends by writing down what it learned, so the next run is better informed.
+
+```text
+Use the run-trading-agents skill (.agents/skills/run-trading-agents/SKILL.md) to run and review the
+trading pipeline (agent-news, raine-news, agent-day, agent-swing) on the pareto symbols
+XAUUSD, XAGUSD, UKOIL and BTCUSD.
+
+1. Pre-flight (read-only)
+   - Run the skill's pre-flight: funded, live and Telegram-linked users; auto_trading_enabled;
+     EXECUTE_TIERS; the drawdown baseline (high-water mark vs capital); open or PENDING_APPROVAL rows
+     on these symbols; data freshness; MetaAPI candle failures in the last 24 hours.
+   - Note the UTC time, the session and any blackout windows (crypto around the US cash open,
+     high-impact USD events). Don't run crypto inside a blackout.
+   - Stop and tell me if anything would make the run unsafe or misleading.
+
+2. Learn from the record before running
+   - Read invest.signal_segment_performance for these symbols (trades, expectancy_r, t_stat by
+     source, timeframe, side and setup) and the last 20 scored WON/LOST signals with r_multiple,
+     exit_reason and ai_summary.
+   - Group the last 24 hours of rejections (audit_log REJECTED_BY_*, REJECTED rows) by reason.
+   - Say what worked, what lost and why, and which rejections were right versus caused by bad
+     data, a bug or a rule that is too strict.
+   - Check calibration: did higher-confidence signals actually score better? If there are too few
+     scored trades to tell, say so.
+
+3. News
+   - Read agent-news (MACRO_SCOUT) and raine-news (NEWS_ANALYST_SHADOW). Treat a catalyst as real
+     only when two independent publishers agree, and flag headlines that contradict each other.
+
+4. Run the agents
+   - Read the latest scheduled runs first; they go through the edge gate and can execute.
+   - Fire manual runs (is_manual) only where scheduled results are stale, one per agent and
+     symbol. Manual rows are PENDING_APPROVAL and never execute, but they feed the agents' memory,
+     can put a symbol into sleep mode and fill the per-symbol limits that block scheduled runs.
+   - Record when each request actually ran (net._http_response.created).
+
+5. Independent check
+   - Work out the daily structure yourself: SMA20/50/100, the 60-day range, Fibonacci
+     retracements and extensions, ATR, key support and resistance. Compare it with the agents'
+     levels, and point out any wrong or inconsistent data the agents used.
+
+6. Report
+   - One table of every signal and rejection: agent, symbol, side, confidence and tier, order
+     type, entry, SL, TP1-TP3, R:R, status, edge_shadow and rejection reason.
+   - For each candidate: dollar risk at 0.01 lot and at our sizing (1% of current capital), and
+     whether agent-trade can actually size it.
+   - Expected value from the segment's measured win rate. If there is no record, say so; don't
+     assume a win rate.
+   - Name the best S-Tier signal (or "none") and the most profitable trade we can actually take,
+     with reasons. "No trade" is a valid answer.
+
+7. Improve and record lessons
+   - If no S-Tier signal came out, give the blocking cause per symbol: the market (a correct "no
+     trade"), bad data, a bug, a rule, news, or account size.
+   - Rank proposed fixes by evidence. Each fix names the record it rests on and how we'll measure
+     it (segment expectancy, t-stat and hit rate after N scored trades). Never propose confidence
+     boosts or forcing tiers.
+   - Update the skill: add new failure modes to troubleshooting (9b) with the date and evidence,
+     and correct or remove entries the record has proved wrong. Open a PR.
+   - End with open hypotheses to check on the next run.
+
+Rules: read-only SELECTs are fine. Ask me before any database write (including rejecting stale
+rows), merge, deploy, cron change or anything that trades. Never print secrets. Take prices from
+market_data_pti or MetaAPI, never from headlines.
+```
+
+### 0.1 Queries for step 2 (learn from the record)
+```sql
+-- Segment record (the edge gate reads the same table)
+select source, symbol, timeframe, side, setup_type, trades, shadow_trades, unfilled, wins,
+       expectancy_r, t_stat, total_r, avg_cost_r, last_closed_at
+from invest.signal_segment_performance
+where symbol in ('XAUUSD','XAGUSD','UKOIL','BTCUSD')
+order by trades desc;
+
+-- Last 20 scored outcomes
+select symbol, side, timeframe, source, status, confidence, r_multiple, exit_reason, scored_at,
+       left(ai_summary, 200) as summary
+from invest.trade_opportunities
+where scored_at is not null and status in ('WON','LOST')
+  and symbol in ('XAUUSD','XAGUSD','UKOIL','BTCUSD')
+order by scored_at desc limit 20;
+
+-- Calibration: does confidence predict results?
+select case when confidence >= 90 then 'S' when confidence >= 80 then 'A'
+            when confidence >= 70 then 'B' else 'C' end as tier,
+       count(*) as scored, round(avg(r_multiple)::numeric, 2) as avg_r,
+       round(avg((status = 'WON')::int)::numeric, 2) as win_rate
+from invest.trade_opportunities
+where scored_at is not null and status in ('WON','LOST')
+group by 1 order by 1;
+
+-- Rejections in the last 24 hours, by gate and symbol
+select action, payload_json->>'symbol' as symbol, count(*) as n,
+       left(max(payload_json->>'reason'), 160) as example
+from invest.audit_log
+where action like 'REJECTED_BY_%' and created_at > now() - interval '24 hours'
+group by 1, 2 order by n desc;
+```
+
+### 0.2 What limits the agents' learning today (21 Dec 2026)
+- **Thin record:** only 11 signals had ever been scored (6 on the pareto symbols). The go-live gate needs 100 per segment, so most lessons are "not enough data yet". Say so rather than drawing conclusions from a handful of trades.
+- **No weekly post-mortem:** `agent-post-mortem` (confidence calibration, executive and CRO reports) has no cron job and has never run (no `WEEKLY_POST_MORTEM_GENERATED` in `audit_log`). Scheduling it as `invest-agent-post-mortem` is a cron change and needs the owner's approval.
+- **Short, noisy memory:** each agent sees only the last 5 WON, LOST or REJECTED rows for the symbol (`agent-day/index.ts`, "AI MEMORY CALIBRATION"; the same in `agent-swing`). Rejections crowd out real outcomes, and manual-run rows or rows marked `[STALE]` land there too. A better design would feed scored outcomes and the segment stats above into the prompt instead.
+
+---
+
 ## 1. Multi-Agent Pipeline Architecture (Trading Central Institutional Standard)
 
 The trading framework operates as a coordinated Hive Mind:
