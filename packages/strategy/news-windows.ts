@@ -1,5 +1,5 @@
 /**
- * Windows around US news and the US cash open, when new entries are paused and
+ * Windows around high-impact news and the US cash open, when new entries are paused and
  * unfilled limit orders are pulled. Pure functions: no I/O.
  */
 import { isCrypto } from "../core/market.ts";
@@ -13,6 +13,25 @@ export const MACRO_BLACKOUT_SYMBOLS = [
   "BTCUSD", "ETHUSD",
   "US30", "NAS100", "SPX500", "US500", "USTEC",
 ];
+
+const FX_CURRENCIES = new Set(["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD"]);
+
+/** The two currencies of a forex pair (EURUSD -> EUR, USD), or null for anything else. */
+export function fxCurrencies(symbol: string): [string, string] | null {
+  if (!/^[A-Z]{6}$/.test(symbol)) return null;
+  const base = symbol.slice(0, 3), quote = symbol.slice(3);
+  return FX_CURRENCIES.has(base) && FX_CURRENCIES.has(quote) ? [base, quote] : null;
+}
+
+/**
+ * Countries whose high-impact events pause `symbol`: USD for the macro symbols,
+ * either currency for a forex pair, none otherwise.
+ */
+export function eventCountriesFor(symbol: string): string[] {
+  const fx = fxCurrencies(symbol);
+  if (fx) return fx;
+  return MACRO_BLACKOUT_SYMBOLS.includes(symbol) ? ["USD"] : [];
+}
 
 /** Crypto reprices hard at the US cash open (09:30 New York), as BTCUSD did on 18 Dec. */
 export function pausedAtUsOpen(symbol: string): boolean {
@@ -50,9 +69,10 @@ export function usCashOpen(day: Date): Date | null {
 export function newsWindows(symbol: string, from: Date, to: Date, events: any[] | null | undefined): NewsWindow[] {
   const pad = NEWS_WINDOW_MIN * 60_000;
   const out: NewsWindow[] = [];
-  if (MACRO_BLACKOUT_SYMBOLS.includes(symbol)) {
+  const countries = eventCountriesFor(symbol);
+  if (countries.length > 0) {
     for (const e of events ?? []) {
-      if (e?.impact !== "High" || e?.country !== "USD") continue;
+      if (e?.impact !== "High" || !countries.includes(e?.country)) continue;
       const t = new Date(e.date).getTime();
       if (!Number.isFinite(t)) continue;
       out.push({ start: new Date(t - pad), end: new Date(t + pad), label: String(e.title ?? "High-impact USD event") });

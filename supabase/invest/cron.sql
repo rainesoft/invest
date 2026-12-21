@@ -41,6 +41,32 @@ SELECT cron.schedule('invest-agent-day', '1,31 6-17 * * 1-5', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
+-- Forex majors on 30m bars, same hours as invest-agent-day (the Asian-session and
+-- late-session gates skip them 18:30-06:00). Split in two and offset from :01/:31
+-- so each run stays inside the 150s limit and MetaApi requests are spread out.
+-- A 0.01 lot is about $0.06-0.10 per pip, so intraday stops fit small accounts.
+SELECT cron.schedule('invest-agent-day-fx-majors', '6,36 6-17 * * 1-5', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
+SELECT cron.schedule('invest-agent-day-fx-majors-2', '11,41 6-17 * * 1-5', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"symbols": ["USDCHF", "USDCAD", "NZDUSD"]}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
 SELECT cron.schedule('invest-agent-day-crypto', '1 0-5,18-23 * * 1-5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-day',
