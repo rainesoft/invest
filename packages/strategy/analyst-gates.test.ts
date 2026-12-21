@@ -80,7 +80,7 @@ test("intraday: oil rollover applies to manual runs too", () => {
   assert.equal(timeGate("intraday", "XAUUSD", true, t), null);
 });
 
-test("macro blackout: high-impact USD within ±30 min halts listed symbols", () => {
+test("macro blackout: high-impact events within ±30 min halt listed symbols and forex pairs", () => {
   const now = MON_10;
   const events = [
     { impact: "High", country: "USD", date: "2026-12-14T10:25:00Z", title: "CPI" },
@@ -90,7 +90,9 @@ test("macro blackout: high-impact USD within ±30 min halts listed symbols", () 
   const r = macroBlackoutGate("UKOIL", events, now);
   assert.equal(r?.layer, "Layer 0");
   assert.match(r!.reason, /\(CPI\)$/);
-  assert.equal(macroBlackoutGate("EURUSD", events, now), null);
+  // Forex pairs pause for either currency: EURUSD for the ECB as well as US CPI.
+  assert.match(macroBlackoutGate("EURUSD", events, now)!.reason, /High-Impact news event \((ECB|CPI)\)$/);
+  assert.equal(macroBlackoutGate("GBPJPY", events, now), null);
   assert.equal(macroBlackoutGate("XAUUSD", events, at("2026-12-14T09:54:00Z")), null);
   assert.equal(macroBlackoutGate("XAUUSD", null, now), null);
 });

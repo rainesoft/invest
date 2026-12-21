@@ -45,6 +45,7 @@ export function correlationGroup(symbol: string): string[] | undefined {
 const EQUITY_INDICES = ["US30", "NAS100", "SPX500", "GER30"];
 const OIL = ["UKOIL", "USOIL"];
 // Symbols halted around high-impact USD events (and crypto around the US cash open).
+// Forex pairs are halted around high-impact events for either currency (eventCountriesFor).
 export { MACRO_BLACKOUT_SYMBOLS } from "./news-windows.ts";
 
 const minutesOfDay = (d: Date) => d.getUTCHours() * 60 + d.getUTCMinutes();
@@ -143,7 +144,8 @@ export function timeGate(
 }
 
 /**
- * Halt new entries within ±30 min of a high-impact USD event (macro-sensitive symbols)
+ * Halt new entries within ±30 min of a high-impact USD event (macro-sensitive symbols),
+ * of a high-impact event for either currency (forex pairs)
  * and, for crypto, within ±30 min of the US cash open.
  */
 export function macroBlackoutGate(
@@ -153,7 +155,7 @@ export function macroBlackoutGate(
 ): GateRejection | null {
   const w = activeNewsWindow(symbol, now, events);
   if (!w) return null;
-  const what = w.label === "US cash open" ? "the US cash open" : `a High-Impact USD event (${w.label})`;
+  const what = w.label === "US cash open" ? "the US cash open" : `a High-Impact news event (${w.label})`;
   return {
     layer: "Layer 0",
     reason: `Macro Blackout Window: Halting origination within ±${NEWS_WINDOW_MIN}m of ${what}`,
