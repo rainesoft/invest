@@ -141,6 +141,8 @@ jobs:
           SCOUT_DRY_RUN: ${{ vars.SCOUT_DRY_RUN || secrets.SCOUT_DRY_RUN }}
           WEEKEND_DEFENSE_DRY_RUN: ${{ vars.WEEKEND_DEFENSE_DRY_RUN || secrets.WEEKEND_DEFENSE_DRY_RUN }}
           PRO_PRICE_USD: ${{ vars.PRO_PRICE_USD || secrets.PRO_PRICE_USD }}
+          SIGNAL_PUBLISH_MODE: ${{ vars.SIGNAL_PUBLISH_MODE || secrets.SIGNAL_PUBLISH_MODE }}
+          EXECUTE_TIERS: ${{ vars.EXECUTE_TIERS || secrets.EXECUTE_TIERS }}
         run: |
           bash scripts/ci/sync-function-secrets.sh "$SUPABASE_PROJECT_REF" \
             ANTHROPIC_API_KEY OPENAI_API_KEY AZURE_OPENAI_API_KEY \
@@ -153,7 +155,8 @@ jobs:
             META_API_BASE_URL METAAPI_REGION \
             RESEARCH_SYMBOLS SWING_SYMBOLS \
             SCOUT_RISK_USD SCOUT_DRY_RUN WEEKEND_DEFENSE_DRY_RUN \
-            PRO_PRICE_USD ANALYST_MCP_TOKEN NEWS_MCP_TOKEN
+            PRO_PRICE_USD ANALYST_MCP_TOKEN NEWS_MCP_TOKEN \
+            SIGNAL_PUBLISH_MODE EXECUTE_TIERS
 
       # The database's cron jobs and triggers read these from Vault, so they
       # must match the function secrets above: invest_cron_secret and

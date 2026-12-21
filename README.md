@@ -198,6 +198,8 @@ workflows copy these values into Supabase, Vault and Vercel on every run. An emp
 | `METAAPI_REGION` | `new-york` | Region of your MetaApi account, e.g. `london`. |
 | `SCOUT_DRY_RUN` | none | Set to `true` until live trading is approved. agent-news then logs instead of queueing trades. |
 | `WEEKEND_DEFENSE_DRY_RUN` | none | Set to `true` until you want the weekend kill-switch to close positions. |
+| `SIGNAL_PUBLISH_MODE` | `evidence` | Edge gate: `evidence`, `probation` or `off`. `off` is the publishing kill switch. |
+| `EXECUTE_TIERS` | none | Agent tiers that auto-execute while still in shadow (`S,A`, `S` or `none`). Rows are never published. To turn it off set `none`: deleting the variable keeps the last synced value. |
 | `SCOUT_RISK_USD` | `500` | Dollar risk per trade that agent-news sizes its scout trades with. |
 | `PRO_PRICE_USD` | `19` | Pro Signals price in USD. The Paystack webhook only upgrades a user when the GHS payment is at least 95% of this at the current rate. The web deploy copies it to the site, so the landing page, checkout and webhook always agree. |
 | `RESEARCH_SYMBOLS`, `SWING_SYMBOLS` | built-in lists | Comma-separated symbols the agents scan. |

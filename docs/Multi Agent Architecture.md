@@ -223,6 +223,19 @@ graph TD
 
 ---
 
+## Configuration and Secrets
+
+GitHub is the single source of truth for configuration.
+
+| Kind | Stored in | Examples |
+|---|---|---|
+| Secrets (keys, tokens, passwords) | GitHub repo **Secrets** | `ANTHROPIC_API_KEY`, `META_API_TOKEN`, `TELEGRAM_BOT_TOKEN`, the legacy service_role key |
+| Non-secret config | GitHub repo **Variables** | `AI_PROVIDER`, `CLAUDE_MODEL`, `SIGNAL_PUBLISH_MODE`, `EXECUTE_TIERS`, `SCOUT_DRY_RUN` |
+
+Flow: GitHub Secrets/Variables → `deploy-functions` workflow → Supabase function secrets and Vault (`invest_*`), and the web deploy → Vercel. The workflow reads config as `${{ vars.X || secrets.X }}`, so a Variable wins and an older secret still works. Empty values are skipped, so a setting is switched off with an explicit value (`EXECUTE_TIERS=none`, `SIGNAL_PUBLISH_MODE=off`), not by deleting it. Nothing is set by hand in the Supabase dashboard; a change goes live by re-running the deploy.
+
+Database switches that change at runtime (`invest.system_settings.auto_trading_enabled`, per-user `user_risk_settings`) live in the database, not GitHub.
+
 ## Why This Architecture Wins
 
 The single biggest edge of institutional trading desks over retail traders is their **structured disagreement process and rigorous risk/reward discipline**. 
