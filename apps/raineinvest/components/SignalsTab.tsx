@@ -112,6 +112,7 @@ export default function SignalsTab({ liveTrades = [] }: { liveTrades?: any[] }) 
         .from('trade_opportunities')
         .select('id, symbol, side, timeframe, created_at, entry_plan_json, stop_plan_json, take_profit_json, ai_summary, ai_risks, status, confidence', { count: 'exact' })
         .eq('is_archived', false)
+        .eq('edge_shadow', false) // shadow and execute-only rows were never published
         .order('created_at', { ascending: false })
         .range(from, to);
 

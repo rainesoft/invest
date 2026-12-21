@@ -7,7 +7,7 @@ import { isMarketOpen, isCrypto, marketClock } from "../../../packages/core/mark
 import { correlationGroup, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
-import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
+import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
 import { closedBars, trendDisagreement, orderTypeFor, netRewardRisk, repeatBlock, fetchRecentSameSideSignals, concentrationBlock, concentrationSymbols, fetchLiveSignals, MIN_NET_RR } from "../../../packages/strategy/signal-discipline.ts";
 import { timeframeMs } from "../../../packages/backtest/replay.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
@@ -2178,6 +2178,12 @@ serve(async (req) => {
               publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
             );
             const edgeShadow = edge ? !edge.publish : false;
+            // Execute-only: a shadow S/A signal still goes to agent-trade (owner's account), unpublished.
+            const execOnly = executeOnly({
+              shadow: edgeShadow, isManual, confidence: Number(confidence_score),
+              tiers: executeTiersFrom(Deno.env.get("EXECUTE_TIERS")),
+              mode: publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
+            });
 
             const { data, error } = await supabase
               .from("trade_opportunities")
@@ -2186,7 +2192,7 @@ serve(async (req) => {
                 side: dbSide,
                 timeframe: timeframe.toLowerCase(),
                 // Manual runs are analysis only: keep them out of the execution trigger.
-                status: isManual || edgeShadow ? "PENDING_APPROVAL" : "APPROVED",
+                status: execOnly ? "APPROVED" : isManual || edgeShadow ? "PENDING_APPROVAL" : "APPROVED",
                 edge_shadow: edgeShadow,
                 source: "agent-day",
                 entry_plan_json: {
@@ -2202,14 +2208,26 @@ serve(async (req) => {
                 risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''}`,
                 confidence: Math.max(0, Math.min(95, Number(confidence_score) || 0)),
                 ai_summary: `${edge?.label ?? ""}${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]`,
-                ai_risks: edgeShadow ? edge!.reason : "Managed by AI Risk Officer",
+                ai_risks: edgeShadow ? `${execOnly ? "[EXECUTE-ONLY] " : ""}${edge!.reason}` : "Managed by AI Risk Officer",
                 model_id: modelId,
                 model_version: modelVersion,
               })
               .select("id")
               .single();
 
-            if (!error && data && edgeShadow) {
+            if (!error && data && execOnly) {
+              console.log(`[Edge Gate] ${symbol} ${dbSide} execute-only (unpublished): ${edge!.reason}`);
+              sendEvent({ type: 'progress', message: `[${symbol}] Execute-only: sent to agent-trade, not published` });
+              await insertAuditLog(supabase, {
+                actor_type: "SYSTEM",
+                action: "SIGNAL_EXECUTE_ONLY",
+                entity_type: "research",
+                entity_id: data.id,
+                payload_json: { symbol, side: dbSide, timeframe, confidence: Number(confidence_score), reason: edge!.reason },
+              });
+              // Same as a published signal: stop any sniper watchlist from executing it a second time.
+              await supabase.from("trade_watchlists").update({ status: 'CANCELLED' }).eq('symbol', symbol).eq('status', 'WATCHING');
+            } else if (!error && data && edgeShadow) {
               console.log(`[Edge Gate] ${symbol} ${dbSide} kept in shadow: ${edge!.reason}`);
               sendEvent({ type: 'progress', message: `[${symbol}] Shadow only: ${edge!.reason}` });
               rejections.push({ symbol, reason: edge!.reason, layer: "Edge Gate" });

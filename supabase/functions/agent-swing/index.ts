@@ -10,7 +10,7 @@ import { runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
 import { validateLevels } from "../../../packages/strategy/levels.ts";
-import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
+import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fillMissingTargets } from "../../../packages/strategy/target-fill.ts";
@@ -2213,12 +2213,18 @@ serve(async (req) => {
             publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
           );
           const edgeShadow = edge ? !edge.publish : false;
+          // Execute-only: a shadow S/A signal still goes to agent-trade (owner's account), unpublished.
+          const execOnly = executeOnly({
+            shadow: edgeShadow, isManual, confidence: Number(adjustedConfidence),
+            tiers: executeTiersFrom(Deno.env.get("EXECUTE_TIERS")),
+            mode: publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
+          });
 
           const approvedObj = {
               symbol: symbol as string,
               side: dbSide,
               timeframe: timeframe.toLowerCase(),
-              status: isManual || edgeShadow ? "PENDING_APPROVAL" : "APPROVED",
+              status: execOnly ? "APPROVED" : isManual || edgeShadow ? "PENDING_APPROVAL" : "APPROVED",
               edge_shadow: edgeShadow,
               source: "agent-swing",
               entry_plan_json: {
@@ -2244,7 +2250,7 @@ serve(async (req) => {
               risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''} | ATR ${snapshot.atr_14}`,
               confidence: adjustedConfidence,
               ai_summary: `${edge?.label ?? ""}${aiSummary}`,
-              ai_risks: edgeShadow ? edge!.reason : "Managed by agent-risk",
+              ai_risks: edgeShadow ? `${execOnly ? "[EXECUTE-ONLY] " : ""}${edge!.reason}` : "Managed by agent-risk",
               trace_id: traceId,
             };
 
@@ -2255,6 +2261,21 @@ serve(async (req) => {
           if (dbError || !dbData) {
             console.error(`[DB Error] [Trace: ${traceId}] ${symbol}: ${dbError?.message}`);
             rejections.push({ symbol: symbol as string, reason: dbError?.message || "Failed to insert approved opportunity", layer: "Database" });
+            return;
+          }
+
+          if (execOnly) {
+            console.log(`[Edge Gate] ${symbol} ${dbSide} execute-only (unpublished): ${edge!.reason}`);
+            sendEvent({ type: "progress", message: `[${symbol as string}] Execute-only: sent to agent-trade, not published` });
+            await insertAuditLog(supabase, {
+              actor_type: "SYSTEM",
+              action: "SIGNAL_EXECUTE_ONLY",
+              entity_type: "research",
+              entity_id: dbData.id,
+              payload_json: { symbol, side: dbSide, timeframe, confidence: Number(adjustedConfidence), reason: edge!.reason },
+            });
+            // Same as a published signal: stop any sniper watchlist from executing it a second time.
+            await supabase.from("trade_watchlists").update({ status: 'CANCELLED' }).eq('symbol', symbol).eq('status', 'WATCHING');
             return;
           }
 

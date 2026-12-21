@@ -114,3 +114,33 @@ test("fetchSegmentStats: no rows is null, a failed read throws (so rule-signals 
   const s = await fetchSegmentStats(fakeSupabase({ data: [{ trades: 4, expectancy_r: 0.5, stddev_r: 1 }], error: null }), SEG);
   assert.equal(s?.trades, 4);
 });
+
+import { executeOnly, executeTiersFrom, tierFromConfidence } from "./edge-gate.ts";
+
+test("executeTiersFrom parses S and A only", () => {
+  assert.deepEqual([...executeTiersFrom("S,A")].sort(), ["A", "S"]);
+  assert.deepEqual([...executeTiersFrom(" s-tier , A-Tier ,B,C")].sort(), ["A", "S"]);
+  assert.equal(executeTiersFrom("").size, 0);
+  assert.equal(executeTiersFrom(undefined).size, 0);
+});
+
+test("tierFromConfidence matches the agents' thresholds", () => {
+  assert.equal(tierFromConfidence(95), "S");
+  assert.equal(tierFromConfidence(90), "S");
+  assert.equal(tierFromConfidence(85), "A");
+  assert.equal(tierFromConfidence(80), "A");
+  assert.equal(tierFromConfidence(79), "B");
+  assert.equal(tierFromConfidence(NaN), "C");
+});
+
+test("executeOnly: shadow S/A executes, everything else does not", () => {
+  const base = { shadow: true, isManual: false, confidence: 85, tiers: executeTiersFrom("S,A"), mode: "EVIDENCE" as const };
+  assert.equal(executeOnly(base), true);
+  assert.equal(executeOnly({ ...base, confidence: 92 }), true);
+  assert.equal(executeOnly({ ...base, confidence: 75 }), false, "B-Tier");
+  assert.equal(executeOnly({ ...base, shadow: false }), false, "published signals already execute");
+  assert.equal(executeOnly({ ...base, isManual: true }), false, "manual runs never execute");
+  assert.equal(executeOnly({ ...base, mode: "OFF" }), false, "kill switch");
+  assert.equal(executeOnly({ ...base, tiers: executeTiersFrom("") }), false, "unset = off");
+  assert.equal(executeOnly({ ...base, tiers: executeTiersFrom("S") }), false, "A not enabled");
+});

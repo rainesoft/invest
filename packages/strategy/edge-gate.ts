@@ -230,3 +230,47 @@ export function publishDecision(
         `expectancy >= ${GO_LIVE_EXPECTANCY_R}R and t >= ${GO_LIVE_T}. ${d.reason}`,
   );
 }
+
+/**
+ * Execute-only (owner's account), added 21 Dec 2026.
+ *
+ * EXECUTE_TIERS (function secret, e.g. "S,A"; empty or unset = off) lets a shadow signal of those
+ * tiers go to agent-trade without being published. The row is stored as APPROVED with
+ * edge_shadow = true: the APPROVED trigger runs agent-trade, while every customer surface, the
+ * Telegram broadcast, published_at and the public track record skip edge_shadow rows. It is still
+ * scored as a shadow signal, so the segment keeps building its evidence.
+ *
+ * The tier comes from the confidence score, as in the agents (S >= 90, A >= 80), never from text.
+ * Manual runs never execute, and SIGNAL_PUBLISH_MODE=off stops this path too.
+ */
+export type ExecuteTier = "S" | "A";
+
+export function executeTiersFrom(value: string | null | undefined): Set<ExecuteTier> {
+  const out = new Set<ExecuteTier>();
+  for (const raw of String(value ?? "").split(",")) {
+    const t = raw.trim().toUpperCase().replace(/-?TIER$/, "");
+    if (t === "S" || t === "A") out.add(t);
+  }
+  return out;
+}
+
+export function tierFromConfidence(confidence: number): "S" | "A" | "B" | "C" {
+  const c = Number(confidence);
+  if (!Number.isFinite(c)) return "C";
+  if (c >= 90) return "S";
+  if (c >= 80) return "A";
+  if (c >= 70) return "B";
+  return "C";
+}
+
+export function executeOnly(opts: {
+  shadow: boolean;
+  isManual: boolean;
+  confidence: number;
+  tiers: Set<ExecuteTier>;
+  mode: PublishMode;
+}): boolean {
+  if (!opts.shadow || opts.isManual || opts.mode === "OFF" || opts.tiers.size === 0) return false;
+  const tier = tierFromConfidence(opts.confidence);
+  return (tier === "S" || tier === "A") && opts.tiers.has(tier);
+}
