@@ -41,6 +41,115 @@ This skill outlines the process for executing the full multi-agent trading pipel
 
 ---
 
+## 0. Standard run prompt: learn, run, record
+
+Use this as the default request for a pareto run. Each run starts from the scored record and ends by writing down what it learned, so the next run is better informed.
+
+```text
+Use the run-trading-agents skill (.agents/skills/run-trading-agents/SKILL.md) to run and review the
+trading pipeline (agent-news, raine-news, agent-day, agent-swing) on the pareto symbols
+XAUUSD, XAGUSD, UKOIL and BTCUSD.
+
+1. Pre-flight (read-only)
+   - Run the skill's pre-flight: funded, live and Telegram-linked users; auto_trading_enabled;
+     EXECUTE_TIERS; the drawdown baseline (high-water mark vs capital); open or PENDING_APPROVAL rows
+     on these symbols; data freshness; MetaAPI candle failures in the last 24 hours.
+   - Note the UTC time, the session and any blackout windows (crypto around the US cash open,
+     high-impact USD events). Don't run crypto inside a blackout.
+   - Stop and tell me if anything would make the run unsafe or misleading.
+
+2. Learn from the record before running
+   - Read invest.signal_segment_performance for these symbols (trades, expectancy_r, t_stat by
+     source, timeframe, side and setup) and the last 20 scored WON/LOST signals with r_multiple,
+     exit_reason and ai_summary.
+   - Group the last 24 hours of rejections (audit_log REJECTED_BY_*, REJECTED rows) by reason.
+   - Say what worked, what lost and why, and which rejections were right versus caused by bad
+     data, a bug or a rule that is too strict.
+   - Check calibration: did higher-confidence signals actually score better? If there are too few
+     scored trades to tell, say so.
+
+3. News
+   - Read agent-news (MACRO_SCOUT) and raine-news (NEWS_ANALYST_SHADOW). Treat a catalyst as real
+     only when two independent publishers agree, and flag headlines that contradict each other.
+
+4. Run the agents
+   - Read the latest scheduled runs first; they go through the edge gate and can execute.
+   - Fire manual runs (is_manual) only where scheduled results are stale, one per agent and
+     symbol. Manual rows are PENDING_APPROVAL and never execute, but they feed the agents' memory,
+     can put a symbol into sleep mode and fill the per-symbol limits that block scheduled runs.
+   - Record when each request actually ran (net._http_response.created).
+
+5. Independent check
+   - Work out the daily structure yourself: SMA20/50/100, the 60-day range, Fibonacci
+     retracements and extensions, ATR, key support and resistance. Compare it with the agents'
+     levels, and point out any wrong or inconsistent data the agents used.
+
+6. Report
+   - One table of every signal and rejection: agent, symbol, side, confidence and tier, order
+     type, entry, SL, TP1-TP3, R:R, status, edge_shadow and rejection reason.
+   - For each candidate: dollar risk at 0.01 lot and at our sizing (1% of current capital), and
+     whether agent-trade can actually size it.
+   - Expected value from the segment's measured win rate. If there is no record, say so; don't
+     assume a win rate.
+   - Name the best S-Tier signal (or "none") and the most profitable trade we can actually take,
+     with reasons. "No trade" is a valid answer.
+
+7. Improve and record lessons
+   - If no S-Tier signal came out, give the blocking cause per symbol: the market (a correct "no
+     trade"), bad data, a bug, a rule, news, or account size.
+   - Rank proposed fixes by evidence. Each fix names the record it rests on and how we'll measure
+     it (segment expectancy, t-stat and hit rate after N scored trades). Never propose confidence
+     boosts or forcing tiers.
+   - Update the skill: add new failure modes to troubleshooting (9b) with the date and evidence,
+     and correct or remove entries the record has proved wrong. Open a PR.
+   - End with open hypotheses to check on the next run.
+
+Rules: read-only SELECTs are fine. Ask me before any database write (including rejecting stale
+rows), merge, deploy, cron change or anything that trades. Never print secrets. Take prices from
+market_data_pti or MetaAPI, never from headlines.
+```
+
+### 0.1 Queries for step 2 (learn from the record)
+```sql
+-- Segment record (the edge gate reads the same table)
+select source, symbol, timeframe, side, setup_type, trades, shadow_trades, unfilled, wins,
+       expectancy_r, t_stat, total_r, avg_cost_r, last_closed_at
+from invest.signal_segment_performance
+where symbol in ('XAUUSD','XAGUSD','UKOIL','BTCUSD')
+order by trades desc;
+
+-- Last 20 scored outcomes
+select symbol, side, timeframe, source, status, confidence, r_multiple, exit_reason, scored_at,
+       left(ai_summary, 200) as summary
+from invest.trade_opportunities
+where scored_at is not null and status in ('WON','LOST')
+  and symbol in ('XAUUSD','XAGUSD','UKOIL','BTCUSD')
+order by scored_at desc limit 20;
+
+-- Calibration: does confidence predict results?
+select case when confidence >= 90 then 'S' when confidence >= 80 then 'A'
+            when confidence >= 70 then 'B' else 'C' end as tier,
+       count(*) as scored, round(avg(r_multiple)::numeric, 2) as avg_r,
+       round(avg((status = 'WON')::int)::numeric, 2) as win_rate
+from invest.trade_opportunities
+where scored_at is not null and status in ('WON','LOST')
+group by 1 order by 1;
+
+-- Rejections in the last 24 hours, by gate and symbol
+select action, payload_json->>'symbol' as symbol, count(*) as n,
+       left(max(payload_json->>'reason'), 160) as example
+from invest.audit_log
+where action like 'REJECTED_BY_%' and created_at > now() - interval '24 hours'
+group by 1, 2 order by n desc;
+```
+
+### 0.2 What limits the agents' learning today (21 Dec 2026)
+- **Thin record:** only 11 signals had ever been scored (6 on the pareto symbols). The go-live gate needs 100 per segment, so most lessons are "not enough data yet". Say so rather than drawing conclusions from a handful of trades.
+- **No weekly post-mortem:** `agent-post-mortem` (confidence calibration, executive and CRO reports) has no cron job and has never run (no `WEEKLY_POST_MORTEM_GENERATED` in `audit_log`). Scheduling it as `invest-agent-post-mortem` is a cron change and needs the owner's approval.
+- **Short, noisy memory:** each agent sees only the last 5 WON, LOST or REJECTED rows for the symbol (`agent-day/index.ts`, "AI MEMORY CALIBRATION"; the same in `agent-swing`). Rejections crowd out real outcomes, and manual-run rows or rows marked `[STALE]` land there too. A better design would feed scored outcomes and the segment stats above into the prompt instead.
+
+---
+
 ## 1. Multi-Agent Pipeline Architecture (Trading Central Institutional Standard)
 
 The trading framework operates as a coordinated Hive Mind:
@@ -343,7 +452,12 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 14. **Manual-run rows block live execution**: with execute-only live, a manual `PENDING_APPROVAL` row on a symbol also fills the 2-per-symbol pyramiding limit and the USD-exposure count, so scheduled S/A signals on that symbol and its group are rejected (seen 21 Dec 2026: "Maximum pyramiding capacity reached (2 trades active for BTCUSD)" from two manual rows). After a manual run, ask the owner whether to mark its rows `REJECTED`.
 
 15. **The model flags its own snapshot as inconsistent**: read the rejection text for "data is unreliable" or "internally inconsistent". Seen 21 Dec 2026: XAGUSD `in_value_area = true` while price was below VAL, narratives quoting a stale price, and on UKOIL a double top still flagged after price closed above both peaks, plus a liquidity directive saying "HTF bearish" while `htf_trend = CHOP`. These are snapshot-builder bugs in `agent-day`; report them, because the model rightly refuses to trade on them.
-16. **Account size decides what can trade**: at about $620 and 1% risk (about $6), a 0.01 lot stop may be at most about $6 on XAUUSD, $0.12 on XAGUSD, $0.60 on UKOIL and $600 on BTCUSD. Daily-ATR stops on metals and BTC cannot be sized, so `agent-trade` refuses them even at S-Tier. Forex majors ($0.10 per pip at 0.01 lot, so about 60 pips) and tight intraday oil stops are what fits.
+16. **Account size decides what gets generated, not just what trades** (corrected 21 Dec 2026): `agent-day` and `agent-swing` call `validateAccountStopBounds` with the live master capital and `risk_per_trade_pct` before the AI, so at about $621 and 1% (about $6.21) a 0.01 lot stop may be at most about $6.21 on XAUUSD, $0.124 on XAGUSD, $0.621 on UKOIL and $621 on BTCUSD. Wider ideas are rejected as `REJECTED_BY_DETERMINISTIC_FILTER` ("Account-Aware Stop Bound exceeded") and never become signals, for Pro subscribers either. In the 24 hours to 21 Dec 20:00 UTC this rejected XAGUSD 5 times, BTCUSD 5 and UKOIL 3. Forex majors ($0.10 per pip at 0.01 lot, so about 60 pips) and tight intraday oil stops are what fits.
+
+17. **Scored record, 21 Dec 2026: 7 scored, 0 wins.** By tier: S 2 (avg −1.07R), A 3 (−0.76R), B 2 (−0.86R), so confidence does not yet predict results. Five of the seven were `agent-day` 30m shorts on XAUUSD/XAGUSD with "HTF bearish, MTF chop" (XAUUSD 30m SHORT segment: 4 trades, −0.69R, t −2.77), mostly `STOP_INTRABAR` near the bottom of the 10-day range. Costs took 0.06–0.17R per trade. Until the record says otherwise, treat with-trend 30m shorts into range support in chop as unproven, and re-check this segment on every run.
+18. **agent-news can file a headline under the wrong symbol**: on 21 Dec 2026 17:55 UTC a `MACRO_SCOUT` row for UKOIL (BULLISH, "Tavily Verified") came from "Bitcoin falls toward $45K as Iran vows to break US naval blockade". Check that the headline is about the symbol before counting it as news input.
+19. **Metals and oil cache stops in the late session**: `agent-day` skips non-crypto from 18:30 to 22:00 UTC, and the cache is refreshed by agent fetches, so XAUUSD/XAGUSD/UKOIL 30m bars in `market_data_pti` stop around 17:30 while BTCUSD stays current. That is not a feed failure; check the `MetaApi candles failed` warnings in the function logs before calling it one.
+20. **Stale manual rows block the opposite side too**: on 21 Dec 2026 the "Sibling Agent Conflict Shield" rejected BTCUSD 12 times because of an old manual `agent-swing` SHORT row (`0e23dca0…`). Add this to item 14 when deciding whether to reject manual rows.
 
 Quick daily structure check for the pareto set:
 ```sql
@@ -424,7 +538,7 @@ from d group by symbol;
     - **Sibling Consensus Shield**: Blocks concurrent unhedged stacking or contradictory signals on correlated assets (e.g., index stacking between `SPX500` and `US30`).
     - **Zero-Token Geometric Hard Gate**: Validates mathematical orientation before LLM generation (SL < Entry < TP for Long, SL > Entry > TP for Short) to save latency and token costs.
     - **Price Extension Filter**: Prevents chasing trades when current spot has already extended $> 0.5\times\text{ATR}$ past the proposed entry price.
-    - **Account-Aware Stop Bounds Validation**: Dynamically verifies that stop distance $\times$ contract point value $\le 2.0\%$ of account equity ($20.40 on $1,020 capital at 0.01 lot), protecting the account from outsized tail risk on commodities with large contract multipliers.
+    - **Account-Aware Stop Bounds Validation**: Dynamically verifies that stop distance $\times$ contract point value $\le$ `risk_per_trade_pct` of live account equity (1% = $6.21 on $621 at 0.01 lot as of 21 Dec 2026; the 2% default applies only without live settings), protecting the account from outsized tail risk on commodities with large contract multipliers.
 22. **Autonomous Pullback Limit Solver Pattern for Account Stop Bound Compliance**:
     - When raw stop distance exceeds account equity risk cap, instead of an outright rejection with `Account-Aware Stop Bound exceeded`, the engine should autonomously solve for the limit entry price:
       $$\text{Entry}_{\text{Long}} = \text{SL} + \text{MaxAllowableStopDistance}, \quad \text{Entry}_{\text{Short}} = \text{SL} - \text{MaxAllowableStopDistance}$$
