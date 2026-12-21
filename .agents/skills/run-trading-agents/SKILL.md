@@ -23,6 +23,14 @@ This skill outlines the process for executing the full multi-agent trading pipel
 > ```
 > `telegram_chat_id` lives on `invest.user_risk_settings`; `invest.users` has no such column.
 > Never run against production while funded users exist unless the owner has approved live execution.
+>
+> **Live since 21 Dec 2026:** `auto_trading_enabled = true`, one funded live user (david@rainesoft.com, master account) and `EXECUTE_TIERS=S,A`. Scheduled S/A signals now place real MetaAPI trades. Manual runs still cannot execute (they store `PENDING_APPROVAL`). Also check the drawdown baseline, because `agent-trade` blocks every trade beyond 1.5x `max_drawdown_pct` from the high-water mark:
+> ```sql
+> select portfolio_capital, high_water_mark_equity, daily_starting_equity,
+>        round(1 - portfolio_capital / nullif(high_water_mark_equity, 0), 3) as drawdown_from_hwm
+> from invest.user_risk_settings where portfolio_capital > 0;
+> ```
+> A large drawdown right after the capital was edited by hand (for example HWM 5000 vs capital 621) is a stale baseline, not a real loss. Tell the owner; resetting `high_water_mark_equity` and `daily_starting_equity` is a live DB write and needs approval.
 
 > [!WARNING]
 > **Known side effects of a manual run** (as of Dec 2026):
@@ -129,11 +137,12 @@ order by created_at desc;
 - `agent-news` writes `MACRO_SCOUT` only for catalysts with confidence >= 85, so a quiet day has none. On a qualifying catalyst it also pings `agent-swing` for that symbol by itself; check `audit_log` before firing a second swing run.
 - The managed `raine-news` agent (weekdays, hourly at :07 from 06:07 to 20:07 UTC) writes a per-symbol read as `agent_persona = 'NEWS_ANALYST_SHADOW'`. It is shadow input: the agents do not read it yet, and it is hidden from customers. Read it next to `MACRO_SCOUT` before reasoning about news:
 ```sql
-select symbol, created_at, macro_bias, confidence, left(narrative, 300)
+select symbol, created_at, macro_bias, left(narrative, 300)
 from invest.market_context
 where agent_persona = 'NEWS_ANALYST_SHADOW' and created_at > now() - interval '6 hours'
 order by created_at desc;
 ```
+- `market_context` columns: `id, symbol, agent_persona, timeframe, created_at, expires_at, key_levels, macro_bias, invalidation_price, narrative, trace_id`. There is no `confidence` column; confidence lives in the narrative text.
 - Instrument prices differ from the prices quoted in news. `UKOIL` is the broker's Brent CFD and can sit a dollar or more away from the front-month futures price in headlines (for example 88.12 vs about 90.6 on 21 Dec 2026). Use `market_data_pti` prices for levels, never headline prices.
 
 ---
@@ -222,7 +231,7 @@ SELECT
     take_profit_json->>'tp' AS primary_tp, 
     ai_summary, 
     ai_risks, 
-    created_at 
+    created_at,
     source,
     edge_shadow,
     published_at
@@ -329,6 +338,22 @@ When an asset fails to achieve S-Tier confidence (e.g. confidence < 75 due to mi
 9. **Manual runs block scheduled runs**: a manual run (`is_manual: true`) stores its signal as `PENDING_APPROVAL` and skips the edge gate. Until that row expires, the concentration and one-idea-per-symbol rules make scheduled `agent-day`/`agent-swing` runs reject the same symbol and its correlated group ("Concentration limit: ..."). Say so when reporting manual results, and reject the row if scheduled runs should take over.
 10. **Tier label contradicts the reasoning**: the model can write `[S-Tier]` in the summary while the text says "confidence is held to B-tier" (seen on BTCUSD, 21 Dec 2026, confidence 95). Read the reasoning, and treat the label as unverified until tiers are computed deterministically.
 11. **"Trend agreement" rejections**: signal discipline rejects shorts when the HTF trend is bearish but the intraday trend reads `BULLISH_PULLBACK` (and the mirror for longs). That is by design (sell after the pullback ends), but it removes most with-trend pullback entries. Count these in `audit_log` (`REJECTED_BY_SIGNAL_DISCIPLINE`) before concluding the AI found nothing.
+12. **"Macro Blackout Window ... US cash open" on BTCUSD/ETHUSD**: crypto is paused ±30 min around 09:30 New York, which is 14:00–15:00 UTC in winter and 13:00–14:00 UTC in summer (`packages/strategy/news-windows.ts`, DST-aware). Manual runs do not bypass it. Plan crypto runs outside that window. `net.http_post` is queued, so check when a request really ran with `select id, created from net._http_response` before calling a blackout a bug.
+13. **Swing "Consolidation / CHOP without clear edge" with no proposal**: when the model returns no side, there is no `proposal` to read (item 7 only applies when a side was proposed). Check the daily structure yourself (price vs SMA20/50/100 and the 60-day range, below) before concluding.
+14. **Manual-run rows block live execution**: with execute-only live, a manual `PENDING_APPROVAL` row on a symbol also fills the 2-per-symbol pyramiding limit and the USD-exposure count, so scheduled S/A signals on that symbol and its group are rejected (seen 21 Dec 2026: "Maximum pyramiding capacity reached (2 trades active for BTCUSD)" from two manual rows). After a manual run, ask the owner whether to mark its rows `REJECTED`.
+
+15. **The model flags its own snapshot as inconsistent**: read the rejection text for "data is unreliable" or "internally inconsistent". Seen 21 Dec 2026: XAGUSD `in_value_area = true` while price was below VAL, narratives quoting a stale price, and on UKOIL a double top still flagged after price closed above both peaks, plus a liquidity directive saying "HTF bearish" while `htf_trend = CHOP`. These are snapshot-builder bugs in `agent-day`; report them, because the model rightly refuses to trade on them.
+16. **Account size decides what can trade**: at about $620 and 1% risk (about $6), a 0.01 lot stop may be at most about $6 on XAUUSD, $0.12 on XAGUSD, $0.60 on UKOIL and $600 on BTCUSD. Daily-ATR stops on metals and BTC cannot be sized, so `agent-trade` refuses them even at S-Tier. Forex majors ($0.10 per pip at 0.01 lot, so about 60 pips) and tight intraday oil stops are what fits.
+
+Quick daily structure check for the pareto set:
+```sql
+with d as (select symbol, ts, h, l, c, row_number() over (partition by symbol order by ts desc) rn
+  from invest.market_data_pti where timeframe = '1d' and symbol in ('XAUUSD','XAGUSD','UKOIL','BTCUSD') and ts > now() - interval '200 days')
+select symbol, round(avg(c) filter (where rn <= 20)::numeric, 3) sma20, round(avg(c) filter (where rn <= 50)::numeric, 3) sma50,
+  round(avg(c) filter (where rn <= 100)::numeric, 3) sma100, max(h) filter (where rn <= 60) hi60, min(l) filter (where rn <= 60) lo60,
+  round(avg(h - l) filter (where rn <= 14)::numeric, 3) avg_range14
+from d group by symbol;
+```
 
 > [!CAUTION]
 > Sections 8, 9 and 15-30 describe ways to "elevate" setups into S-Tier: limit-order re-anchoring, +20 boosts and solver tricks. Moving the entry improves R:R, but it does not make a setup more likely to work, and an unfilled limit order earns nothing. Treat S-Tier as earned confluence (trend + level + catalyst aligned) and never as a target to optimise towards.
