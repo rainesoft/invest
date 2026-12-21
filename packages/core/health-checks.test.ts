@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  analystGapIssue, isDailyDigestRun, pipelineStarvation, reasonCategory, telegramWebhookIssue,
+  analystGapIssue, isDailyDigestRun, isStandAsideCategory, newsShadowGapIssue, pipelineStarvation, reasonCategory, telegramWebhookIssue,
   undeliveredSignals, unconfirmedSignupsIssue,
 } from "./health-checks.ts";
 
@@ -16,9 +16,32 @@ test("reason categories group the same filter despite different numbers", () => 
 test("pipeline starvation: the 18 Dec RVOL bug is caught, a normal day is not", () => {
   const rvol = Array.from({ length: 20 }, (_, i) => `Zero-Token Pre-Filter: Anemic relative volume (RVOL ${i % 8}% < 65%)`);
   const issue = pipelineStarvation({ runs: 12, aiReached: 0, preAiReasons: rvol, windowHours: 6 });
-  assert.match(issue!, /100% of 20 rejections were "Anemic relative volume"/);
+  assert.equal(issue!.severity, "issue");
+  assert.match(issue!.message, /100% of 20 rejections were "Anemic relative volume"/);
   assert.equal(pipelineStarvation({ runs: 12, aiReached: 2, preAiReasons: rvol, windowHours: 6 }), null);
   assert.equal(pipelineStarvation({ runs: 2, aiReached: 0, preAiReasons: rvol, windowHours: 6 }), null);
+});
+
+test("pipeline starvation: a discipline stand-aside is a notice, not an alert (21 Dec false alarm)", () => {
+  const reasons = [
+    ...Array(37).fill("Trend agreement: intraday trend is CHOP, not BEARISH_TREND. Stand aside."),
+    ...Array(9).fill("Zero-Token Pre-Filter: Structural R:R hurdle insufficient (1:0.61 < 1:1.50 institutional floor). LLM skipped."),
+  ];
+  const finding = pipelineStarvation({ runs: 38, aiReached: 0, preAiReasons: reasons, windowHours: 6 });
+  assert.equal(finding!.severity, "notice");
+  assert.match(finding!.message, /80% of 46 rejections were the "Trend agreement" rule/);
+  assert.ok(isStandAsideCategory("Concentration limit"));
+  assert.ok(isStandAsideCategory("One idea per symbol and side"));
+  assert.ok(!isStandAsideCategory("Structural R"));
+});
+
+test("news shadow gap: alerts on weekdays 09-21 UTC after 3h of silence", () => {
+  const mon10 = new Date("2026-12-21T10:30:00Z");
+  assert.equal(newsShadowGapIssue(mon10, new Date("2026-12-21T09:16:00Z")), null);
+  assert.match(newsShadowGapIssue(mon10, new Date("2026-12-21T06:16:00Z"))!, /4\.2h/);
+  assert.match(newsShadowGapIssue(mon10, null)!, /ever/);
+  assert.equal(newsShadowGapIssue(new Date("2026-12-21T07:30:00Z"), null), null);
+  assert.equal(newsShadowGapIssue(new Date("2026-12-26T12:00:00Z"), null), null);
 });
 
 test("undelivered signals only when there were signals and no chats", () => {

@@ -5,6 +5,99 @@ A rapid, structured checklist to verify that all autonomous subsystems (VPS inge
 > [!IMPORTANT]
 > **Primary Architecture:** RaineInvest prioritizes the zero-latency **MT5 VPS Execution Architecture** as the primary source of truth for market data and trade execution. MetaAPI is strictly maintained as an autonomous failover layer. If the VPS stream fails, it must be investigated and restarted immediately to avoid long-term reliance on MetaAPI polling.
 
+## 0. Current runbook (start here)
+
+The rest of this checklist grew over many incidents. Some sections describe the old VPS/OpenAI/`public` setup. This section is the current procedure for the shared Supabase project (`gllwpzoiiqajxqznwago`, schema `invest`). Run every query with `SELECT` only. Any write to fix something needs the owner's go-ahead.
+
+### 0.1 agent-sre's own verdict
+
+`agent-sre` runs hourly (`invest-agent-sre`, minute 15) and writes `SRE_HEARTBEAT` (healthy) or `SRE_HEALTH_ALERT` (with `issues`) to `invest.audit_log`. Read the last 12 rows first:
+
+```sql
+select action, created_at, payload_json->'issues' issues, payload_json->'notices' notices
+from invest.audit_log where action in ('SRE_HEARTBEAT','SRE_HEALTH_ALERT','SRE_AUTO_REMEDIATION')
+order by created_at desc limit 12;
+```
+
+Before fixing anything, check that each alert is a real fault and not a probe that is wrong. On 21 Dec "Signal Pipeline Starved" blamed `Structural R`, but most of the rejections were the signal-discipline trend rule. The probe did not count `REJECTED_BY_SIGNAL_DISCIPLINE`; now it counts every `REJECTED_BY_*`, and when the top reason is a deliberate stand-aside it reports a notice instead of an alert.
+
+### 0.2 Cron jobs (all `invest-*`)
+
+```sql
+select j.jobid, j.jobname, j.schedule, j.active,
+  count(d.*) filter (where d.start_time > now()-interval '12 hours') runs_12h,
+  count(d.*) filter (where d.status='failed' and d.start_time > now()-interval '12 hours') failed_12h,
+  max(d.start_time) last_run, (array_agg(d.status order by d.start_time desc))[1] last_status
+from cron.job j left join cron.job_run_details d on d.jobid=j.jobid
+where j.jobname like 'invest-%' group by 1,2,3,4 order by 2;
+```
+
+Expect `failed_12h = 0`. `invest-agent-trade` is deliberately unscheduled while live trading is off. Weekday-only jobs show no runs at weekends.
+
+### 0.3 HTTP responses and function logs
+
+- `net._http_response` keeps about 6 hours. Look for `status_code >= 300`, `timed_out`, or bodies containing `"error"`, `TypeError` or `ReferenceError`.
+- Edge logs (Supabase MCP `query_logs`, `source = 'function_edge_logs'`): group by `log_attributes['request.pathname']` and `log_attributes['response.status_code']`.
+- Function logs (`source = 'function_logs'`, `level in ('error','warning')`): group by message.
+- **Known noise, not faults:**
+  - 404s on `/functions/v1/ai` and `/functions/v1/chat`: outside scanners.
+  - One 400 then a 202 on `analyst-mcp` or `news-mcp` at the start of a managed-agent session: MCP handshake.
+  - Single 401s right after a manual test.
+  - `[Bars] Live MetaApi fetch returned nothing ...; trying the cache`: transient. The cache is used only when its newest bar is fresh.
+  - One-off MetaAPI `429` or `Signal timed out`: the position manager and history sync skip that cycle by design (`REVERSE_SYNC_SKIPPED`).
+- **Escalate:** a 5xx that repeats, any `AGENT_CRASH`, `AI_API_ERROR` or `AI_QUOTA_EXHAUSTED`, or the same MetaAPI warning on most symbols for several hours.
+
+### 0.4 Audit log by action (last 14 hours)
+
+```sql
+select action, count(*) n, max(created_at) last,
+  left((array_agg(payload_json::text order by created_at desc))[1],300) sample
+from invest.audit_log where created_at > now()-interval '14 hours'
+  and action not in ('SRE_HEARTBEAT','RESEARCH_RUN')
+group by action order by n desc limit 40;
+```
+
+`REJECTED_BY_*` rows are the agents' filters at work. Check that their mix makes sense: one reason at 100% for hours means a broken filter, except for the stand-aside rules in 0.1. `BROKER_RECONCILIATION_MISMATCH` lists broker positions with no `user_trades` row. The owner's manual trades show up here (UKOIL position 645108787, confirmed manual on 20 Dec).
+
+### 0.5 Data freshness and pipeline state
+
+```sql
+select 'pti '||timeframe k, count(distinct symbol)::text n, max(ts)::text last from invest.market_data_pti group by timeframe
+union all select 'treasury_3h', count(*)::text, max(snapshot_timestamp)::text from invest.treasury_snapshots where snapshot_timestamp > now()-interval '3 hours'
+union all select 'macro_scout_24h', count(*)::text, max(created_at)::text from invest.market_context where agent_persona='MACRO_SCOUT' and created_at > now()-interval '24 hours'
+union all select 'news_shadow_3h', count(*)::text, max(created_at)::text from invest.market_context where agent_persona='NEWS_ANALYST_SHADOW' and created_at > now()-interval '3 hours'
+union all select 'analyst_last', count(*)::text, max(created_at)::text from invest.analyst_proposals
+union all select 'opps_open', count(*)::text, max(created_at)::text from invest.trade_opportunities where status in ('APPROVED','PENDING_APPROVAL','ACTIVE')
+union all select 'opps_unscored', count(*)::text, min(created_at)::text from invest.trade_opportunities where scored_at is null and status not in ('APPROVED','PENDING_APPROVAL','ACTIVE','REJECTED') and created_at > now()-interval '30 days'
+union all select 'user_trades_open', count(*)::text, max(created_at)::text from invest.user_trades where status in ('OPEN','PENDING','VPS_PENDING','VPS_PROCESSING');
+```
+
+- `pti 30m` should be under 1 hour old while its markets are open.
+- Treasury writes every hour.
+- `MACRO_SCOUT` writes only on a high-confidence catalyst, so quiet days and weekends often have none. That alone is not a fault: check that `agent-news` returns 200 with `ai_errors: []`.
+- `NEWS_ANALYST_SHADOW` should land every weekday hour from 06:07 to 20:07 UTC (raine-news). agent-sre alerts after 3 hours of silence between 09 and 21 UTC.
+- `opps_unscored` should be 0, because resolve-outcomes scores every 10 minutes.
+
+### 0.6 Managed agents (Claude platform)
+
+Run the **managed-agents** workflow with `status` checked. It is read-only. Every deployment should be `active` with recent runs, no `session.error` and no `FAILED` run. The deployments are raine-analyst-intraday, raine-analyst-swing and raine-news-hourly. The status output does not show cost; check session cost in the Console.
+
+### 0.7 Safety state
+
+- `auto_trading_enabled` stays false until the owner turns it on.
+- `invest-agent-trade` stays unscheduled.
+- `SIGNAL_PUBLISH_MODE` is evidence-first. It is a function secret, so it can't be read with SQL.
+- No `KILL_SWITCH_TRIGGERED` without a reason.
+
+```sql
+select key, value from invest.system_settings where key = 'auto_trading_enabled';
+select created_at, payload_json from invest.audit_log where action = 'KILL_SWITCH_TRIGGERED' order by created_at desc limit 3;
+```
+
+### 0.8 Report
+
+Give a table of each area with ✅, ⚠️ or ❌ and the evidence. Then list the faults, each with a fix. Ask the owner before changing the database, merging, deploying, or turning on anything that trades.
+
 ## 1. Edge Infrastructure & Core DB Health
 Verify that the underlying Supabase infrastructure is responsive and background scheduling is active.
 
