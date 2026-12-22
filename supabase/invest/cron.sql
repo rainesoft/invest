@@ -147,7 +147,7 @@ SELECT cron.schedule('invest-agent-swing-indices-close', '29 22 * * 0-4', $cron$
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-swing-fx-majors-london', '5 7 * * 1-5', $cron$
+SELECT cron.schedule('invest-agent-swing-fx-majors-london', '17 7 * * 1-5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
@@ -158,7 +158,7 @@ SELECT cron.schedule('invest-agent-swing-fx-majors-london', '5 7 * * 1-5', $cron
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-swing-fx-crosses-london', '8 7 * * 1-5', $cron$
+SELECT cron.schedule('invest-agent-swing-fx-crosses-london', '22 7 * * 1-5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(
@@ -169,7 +169,7 @@ SELECT cron.schedule('invest-agent-swing-fx-crosses-london', '8 7 * * 1-5', $cro
       timeout_milliseconds := 150000
     );
 $cron$);
-SELECT cron.schedule('invest-agent-swing-commodities-london', '11 7 * * 1-5', $cron$
+SELECT cron.schedule('invest-agent-swing-commodities-london', '27 7 * * 1-5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
       headers := jsonb_build_object(

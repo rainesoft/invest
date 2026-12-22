@@ -123,10 +123,10 @@ To prevent multi-sleeve cross-desk cannibalization (e.g. `agent-day` shorting an
   | Job | Schedule |
   |---|---|
   | `invest-agent-swing-crypto` | 00:05 and 12:05 daily |
-  | Commodities | 07:11 weekdays (London); 22:26 Sun–Thu (close) |
+  | Commodities | 07:27 weekdays (London); 22:26 Sun–Thu (close) |
   | Indices | 14:35 weekdays (New York); 22:29 Sun–Thu (close) |
-  | FX majors | 07:05 weekdays; 22:20 Sun–Thu |
-  | FX crosses | 07:08 weekdays; 22:23 Sun–Thu |
+  | FX majors | 07:17 weekdays; 22:20 Sun–Thu |
+  | FX crosses | 07:22 weekdays; 22:23 Sun–Thu |
   | Stocks | 14:45 weekdays |
 - **Coverage Universe:** Focused strictly on the **Pareto 80/20 Basket**: `BTCUSD`, `ETHUSD`, `XAUUSD`, `XAGUSD`, `USOIL`, `UKOIL`, and `US30`.
 - **Role:** Maps dominant swing ranges, Fibonacci retracements (23.6% to 78.6%) and extensions (127.2% to 200%), trend channels, geometric reversal patterns, and multi-timeframe Fib alignment.
