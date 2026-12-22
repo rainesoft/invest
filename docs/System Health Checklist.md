@@ -21,11 +21,17 @@ At the start of a check, re-test every row that is not `resolved` or `false alar
 | 2026-12-21 | Crypto US-open blackout looked like a DST bug | Requests queued at 14:0x ran at 14:24 after worker restarts | false alarm | Check `net._http_response.created` for the real run time before blaming a gate |
 | 2026-12-21 | Live trades blocked by drawdown guard | HWM 5000 against capital 621.26 | resolved | HWM and daily starting equity reset to 621.26 with approval. Check the baseline every time (0.7) |
 | 2026-12-21 | Stale PENDING_APPROVAL BTC rows held the pyramiding and exposure limits | Rows 0859b072…, 0e23dca0… | resolved | Rejected with approval. agent-sre expires PENDING rows after 24h |
-| 2026-12-21 | MetaAPI candle fetches fail now and then on every symbol, and the errors were swallowed | Empty bars with no log line | monitoring | PR 150 logs `[Bars] MetaApi candles failed for <symbol> <tf>: <reason>` and retries once on 429/5xx/empty. Group the reasons by symbol |
+| 2026-12-21 | MetaAPI candle fetches fail now and then on every symbol, and the errors were swallowed | 22 Dec 00–14 UTC: about 25 failures (429 TooManyRequests, 500 marketData, timeouts), mostly 06:00–07:31 when the swing London jobs (07:05/07:08/07:11) overlap agent-day and the fx-majors jobs. The cache fallback covered them | monitoring | PR 150 logging works. Next: stagger the 07:0x swing jobs away from agent-day minutes 1/6/11, and stop retrying a 429 after 1s |
 | 2026-12-21 | Pre-news VOLATILITY_LOCKOUT never blocks anything | agent-news writes symbol `GLOBAL`; agent-day and agent-swing query `.in("symbol", symbols)` | needs decision | Matching `GLOBAL` would pause every symbol for up to 105 min. Owner to decide |
 | 2026-12-21 | agent-news filed a bitcoin headline under UKOIL BULLISH | `market_context` row 21 Dec 17:55 | open | Check the symbol mapping in agent-news |
 | 2026-12-21 | agent-post-mortem has never run | No `invest-agent-post-mortem` cron job | open | Schedule it (needs approval) |
-| 2026-12-22 | `invest-agent-trade` (position management) is unscheduled while live trading is on | `cron.job` | open | Open positions are not managed by the agent; owner to decide |
+| 2026-12-22 | `invest-agent-trade` (position management) is unscheduled while live trading is on | `cron.job` | false alarm | `invest-position-manager` (every 5 min) calls agent-trade and manages positions |
+| 2026-12-22 | Master account below both drawdown limits: −6.1% today and from the HWM (limits 5% and 5%) | `BROKER_BALANCE_AUTO_SYNC` 11:45, delta −38.11 (621.19 → 583.08), no `user_trades` rows in 4 days, so it came from manual trades (XAUUSD 646769709, UKOIL 645108787) or a withdrawal | needs decision | Daily breaker blocks agent trades until the 22:00 reset; after that recovery mode allows only S/A at 35–50% size, and a hard stop at 7.5% (capital under 574.67). If it was a withdrawal, the HWM should drop to the new balance |
+| 2026-12-22 | exness-history-sync cannot tell a withdrawal from a trading loss | It labels every fall "Withdrawal / Realized Loss Reconciled" and keeps the HWM | open | Read MetaAPI balance deals; on a withdrawal scale the HWM and daily starting equity down, as `invest_06_customer_capital_from_wallet` does for wallets |
+| 2026-12-22 | Manual trades on the master account count against the agents' drawdown limits | Same account, same `user_risk_settings` row | needs decision | Separate account for manual trading, or accept that manual losses pause the agents |
+| 2026-12-22 | Tavily search out of credit | `[News] Tavily fallback to RSS. Status: 432`: 178 warnings in agent-day, analyst-mcp, agent-swing | open | Top up or upgrade the Tavily plan (owner), or accept RSS-only headlines. Add an agent-sre notice for a 432 |
+| 2026-12-22 | agent-sre raises "HTTP / Webhook Errors: 503" for agent-trade | All five agent-trade 503s (00:00, 03:20, 04:25, 08:00, 13:40) match `REVERSE_SYNC_SKIPPED`: agent-trade returns 503 on purpose when a MetaAPI read fails | false alarm | Make agent-sre skip agent-trade 503s that match a `REVERSE_SYNC_SKIPPED` row, or have agent-trade return 200 with `skipped: true` |
+| 2026-12-22 | analyst-mcp fetches the ForexFactory calendar on every tool call and gets 429 | 42 warnings; the managed analysts see "API Error" for the calendar | open | Read `system_settings.macro_oracle_context` first, as agent-day does |
 
 ### 0.1 agent-sre's own verdict
 
@@ -63,6 +69,8 @@ Expect `failed_12h = 0`. `invest-agent-trade` is unscheduled (see the findings l
   - Single 401s right after a manual test.
   - `[Bars] Live MetaApi fetch returned nothing ...; trying the cache`: transient. The cache is used only when its newest bar is fresh.
   - One-off MetaAPI `429` or `Signal timed out`: the position manager and history sync skip that cycle by design (`REVERSE_SYNC_SKIPPED`).
+  - agent-trade `503` at the same minute as a `REVERSE_SYNC_SKIPPED` row: a deliberate response to a failed MetaAPI read.
+  - A single `520` from Cloudflare on any function.
   - A single `[Bars] MetaApi candles failed for <symbol> <tf>` (PR 150). Group the reasons by symbol and timeframe; escalate when one symbol fails on most runs or the reason is `404` (a wrong symbol alias).
 - **Escalate:** a 5xx that repeats, any `AGENT_CRASH`, `AI_API_ERROR` or `AI_QUOTA_EXHAUSTED`, or the same MetaAPI warning on most symbols for several hours.
 
