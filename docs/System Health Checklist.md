@@ -9,6 +9,24 @@ A rapid, structured checklist to verify that all autonomous subsystems (VPS inge
 
 The rest of this checklist grew over many incidents. Some sections describe the old VPS/OpenAI/`public` setup. This section is the current procedure for the shared Supabase project (`gllwpzoiiqajxqznwago`, schema `invest`). Run every query with `SELECT` only. Any write to fix something needs the owner's go-ahead.
 
+### 0.0 Findings log (read first, update last)
+
+Each health check starts here and ends here. agent-sre's hourly rows show only what is wrong now; this table keeps what earlier checks found, so the next check can tell whether a fix worked or an issue came back.
+
+At the start of a check, re-test every row that is not `resolved` or `false alarm`, and every fix shipped since the last check (compare the error count before and after, with times). At the end, update each row's status and add a row for each new finding. Statuses: `open`, `monitoring` (fix shipped, not yet proven), `resolved`, `recurred`, `false alarm`, `needs decision`.
+
+| First seen | Issue | Evidence | Status | Fix / next step |
+|---|---|---|---|---|
+| 2026-12-21 | "Signal Pipeline Starved" blamed `Structural R` | Most rejections were `REJECTED_BY_SIGNAL_DISCIPLINE`, which the probe did not count | resolved | PR 145: probe counts every `REJECTED_BY_*`; deliberate stand-asides are notices |
+| 2026-12-21 | Crypto US-open blackout looked like a DST bug | Requests queued at 14:0x ran at 14:24 after worker restarts | false alarm | Check `net._http_response.created` for the real run time before blaming a gate |
+| 2026-12-21 | Live trades blocked by drawdown guard | HWM 5000 against capital 621.26 | resolved | HWM and daily starting equity reset to 621.26 with approval. Check the baseline every time (0.7) |
+| 2026-12-21 | Stale PENDING_APPROVAL BTC rows held the pyramiding and exposure limits | Rows 0859b072…, 0e23dca0… | resolved | Rejected with approval. agent-sre expires PENDING rows after 24h |
+| 2026-12-21 | MetaAPI candle fetches fail now and then on every symbol, and the errors were swallowed | Empty bars with no log line | monitoring | PR 150 logs `[Bars] MetaApi candles failed for <symbol> <tf>: <reason>` and retries once on 429/5xx/empty. Group the reasons by symbol |
+| 2026-12-21 | Pre-news VOLATILITY_LOCKOUT never blocks anything | agent-news writes symbol `GLOBAL`; agent-day and agent-swing query `.in("symbol", symbols)` | needs decision | Matching `GLOBAL` would pause every symbol for up to 105 min. Owner to decide |
+| 2026-12-21 | agent-news filed a bitcoin headline under UKOIL BULLISH | `market_context` row 21 Dec 17:55 | open | Check the symbol mapping in agent-news |
+| 2026-12-21 | agent-post-mortem has never run | No `invest-agent-post-mortem` cron job | open | Schedule it (needs approval) |
+| 2026-12-22 | `invest-agent-trade` (position management) is unscheduled while live trading is on | `cron.job` | open | Open positions are not managed by the agent; owner to decide |
+
 ### 0.1 agent-sre's own verdict
 
 `agent-sre` runs hourly (`invest-agent-sre`, minute 15) and writes `SRE_HEARTBEAT` (healthy) or `SRE_HEALTH_ALERT` (with `issues`) to `invest.audit_log`. Read the last 12 rows first:
@@ -32,7 +50,7 @@ from cron.job j left join cron.job_run_details d on d.jobid=j.jobid
 where j.jobname like 'invest-%' group by 1,2,3,4 order by 2;
 ```
 
-Expect `failed_12h = 0`. `invest-agent-trade` is deliberately unscheduled while live trading is off. Weekday-only jobs show no runs at weekends.
+Expect `failed_12h = 0`. `invest-agent-trade` is unscheduled (see the findings log). Weekday-only jobs show no runs at weekends. When a run looks late, use `net._http_response.created` for the real time: worker restarts can delay a queued request by many minutes.
 
 ### 0.3 HTTP responses and function logs
 
@@ -45,6 +63,7 @@ Expect `failed_12h = 0`. `invest-agent-trade` is deliberately unscheduled while 
   - Single 401s right after a manual test.
   - `[Bars] Live MetaApi fetch returned nothing ...; trying the cache`: transient. The cache is used only when its newest bar is fresh.
   - One-off MetaAPI `429` or `Signal timed out`: the position manager and history sync skip that cycle by design (`REVERSE_SYNC_SKIPPED`).
+  - A single `[Bars] MetaApi candles failed for <symbol> <tf>` (PR 150). Group the reasons by symbol and timeframe; escalate when one symbol fails on most runs or the reason is `404` (a wrong symbol alias).
 - **Escalate:** a 5xx that repeats, any `AGENT_CRASH`, `AI_API_ERROR` or `AI_QUOTA_EXHAUSTED`, or the same MetaAPI warning on most symbols for several hours.
 
 ### 0.4 Audit log by action (last 14 hours)
@@ -82,21 +101,41 @@ union all select 'user_trades_open', count(*)::text, max(created_at)::text from 
 
 Run the **managed-agents** workflow with `status` checked. It is read-only. Every deployment should be `active` with recent runs, no `session.error` and no `FAILED` run. The deployments are raine-analyst-intraday, raine-analyst-swing and raine-news-hourly. The status output does not show cost; check session cost in the Console.
 
-### 0.7 Safety state
+### 0.7 Live execution safety
 
-- `auto_trading_enabled` stays false until the owner turns it on.
-- `invest-agent-trade` stays unscheduled.
-- `SIGNAL_PUBLISH_MODE` is evidence-first. It is a function secret, so it can't be read with SQL.
+Live trading is on for the owner's master account (MetaAPI). `EXECUTE_TIERS` decides which tiers place orders; manual runs (`is_manual`) never execute.
+
+- `auto_trading_enabled` is `true`. If it is `false`, say so: nothing will trade.
+- `EXECUTE_TIERS` and `SIGNAL_PUBLISH_MODE` are GitHub Variables synced to function secrets. Read them in the last `deploy-functions` run log, not with SQL.
+- The drawdown baseline must match live capital. A stale high-water mark (5000 against 621 on 21 Dec) blocks every trade.
+- No PENDING_APPROVAL row older than a few hours holding the pyramiding, conflict or exposure limits.
+- Open `user_trades` match the broker (`BROKER_RECONCILIATION_MISMATCH`, leaving out the owner's manual trades).
 - No `KILL_SWITCH_TRIGGERED` without a reason.
 
 ```sql
 select key, value from invest.system_settings where key = 'auto_trading_enabled';
+select user_id, portfolio_capital, high_water_mark_equity, daily_starting_equity, risk_per_trade_pct
+from invest.user_risk_settings where portfolio_capital > 0;
+select id, symbol, side, tier, created_at from invest.trade_opportunities
+where status = 'PENDING_APPROVAL' and created_at < now() - interval '3 hours' order by created_at;
 select created_at, payload_json from invest.audit_log where action = 'KILL_SWITCH_TRIGGERED' order by created_at desc limit 3;
 ```
 
-### 0.8 Report
+`portfolio_capital` comes from the MetaAPI account balance (exness-history-sync). A high-water mark far above capital means the drawdown guard will block trades; `daily_starting_equity` should move to the day's opening equity. Explain any large move in capital from closed trades.
 
-Give a table of each area with ✅, ⚠️ or ❌ and the evidence. Then list the faults, each with a fix. Ask the owner before changing the database, merging, deploying, or turning on anything that trades.
+### 0.8 Report and record
+
+1. A table of each area with ✅, ⚠️ or ❌ and the evidence (counts and times).
+2. What was fixed, what came back, and what is still open since the last check (from 0.0).
+3. Each real fault: its cause (file and line), its impact, the smallest fix, its risk, whether it changes trading, and how the next check will tell that it worked. Rank by impact.
+4. What needs the owner's approval. Ask before changing the database, merging, deploying, changing a cron job or turning on anything that trades.
+5. Open questions to test at the next check.
+
+Then record what you learned, in one PR (do not merge it):
+- update the findings log (0.0);
+- correct any stale step in this section or in the skill;
+- for a new fault type, add a rule and a test in `packages/core/health-checks.ts`, so agent-sre catches it every hour;
+- add each newly found false alarm to the known noise in 0.3.
 
 ## 1. Edge Infrastructure & Core DB Health
 Verify that the underlying Supabase infrastructure is responsive and background scheduling is active.
