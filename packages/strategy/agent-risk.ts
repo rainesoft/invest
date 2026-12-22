@@ -344,18 +344,11 @@ export async function validateGlobalSignal(
     }
   }
 
-  // --- ACCOUNT-AWARE DYNAMIC MAXIMUM STOP BOUNDS (2.0% Equity Cap) ---
-  if (currentSnapshot?.current_price) {
-    const candidateSl = assumedSide === 'LONG'
-      ? (currentSnapshot.safe_long_stop_loss || currentSnapshot.recent_swing_low)
-      : (currentSnapshot.safe_short_stop_loss || currentSnapshot.recent_swing_high);
-    if (candidateSl) {
-      const stopBoundCheck = validateAccountStopBounds(symbol, currentSnapshot.current_price, candidateSl, DEFAULT_PORTFOLIO_CAPITAL);
-      if (!stopBoundCheck.valid) {
-        return stopBoundCheck;
-      }
-    }
-  }
+  // No account stop-bound check here. agent-day and agent-swing check the stop against the live
+  // master capital and risk_per_trade_pct right after this guard, with the closer-entry fallback
+  // (solveAccountCompliantEntry) and agent-swing's S-Tier route to agent-day; agent-trade refuses
+  // any minimum lot over budget. A check here with DEFAULT_PORTFOLIO_CAPITAL quoted the wrong
+  // account, and one with live capital would reject setups those paths can still rescue.
 
   // Fetch active and pending signals
   const { data: activeSignals, error: activeError } = await supabase
