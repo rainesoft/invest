@@ -135,6 +135,7 @@ export function analystGapIssue(now: Date, lastIntraday: Date | null, lastSwing:
 
 /**
  * raine-news (managed news analyst, shadow) runs every weekday hour 06:07-20:07 UTC
+ * (raine-news-hourly; the forex majors at :37 in raine-news-fx-hourly)
  * and writes NEWS_ANALYST_SHADOW rows to market_context. Alert when they stop.
  */
 export function newsShadowGapIssue(now: Date, lastShadow: Date | null): string | null {

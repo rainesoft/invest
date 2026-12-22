@@ -30,7 +30,8 @@ Supabase edge function analyst-mcp
 | `agents/raine-news.md` | The news agent (see [raine-news](#raine-news-managed-news-analyst) below) |
 | `environments/news.yaml` | Its environment: limited networking, the MCP server plus the news and official sites the web tools may reach |
 | `vaults/news.yaml` | Vault that holds the news-mcp bearer token |
-| `deployments/news-hourly.yaml` | Hourly news run with a $2 budget cap. Schedule commented out, vault_ids empty. |
+| `deployments/news-hourly.yaml` | Hourly news run (weekdays :07, 06:07-20:07 UTC) for the default symbols, $2 budget cap per run |
+| `deployments/news-fx-hourly.yaml` | Hourly news run (weekdays :37, 06:37-20:37 UTC) for the seven forex majors, its own $2 budget cap |
 | `claude-lock.json` | Resource IDs written by `ant apply`; commit it |
 
 ## Setup (each step needs the owner's go-ahead)

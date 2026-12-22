@@ -15,9 +15,14 @@ export const MACRO_SCOUT_PERSONA = "MACRO_SCOUT";
 
 /** Tier-1 symbols agent-news scores (T1_SYMBOLS in supabase/functions/agent-news, minus NONE). */
 export const NEWS_DEFAULT_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "XAGUSD", "UKOIL", "USOIL", "US30"];
-/** Every symbol agent-news can write context for (its T2_SYMBOLS, minus NONE). */
+/** The seven forex majors the raine-news-fx-hourly deployment assesses (managed-agents/deployments/news-fx-hourly.yaml). */
+export const NEWS_FX_MAJORS = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCHF", "USDCAD", "NZDUSD"];
+/**
+ * Every symbol raine-news may assess: agent-news's T2_SYMBOLS (minus NONE) plus USDCHF and
+ * USDCAD, which agent-news does not cover but agent-day trades as forex majors.
+ */
 export const NEWS_SYMBOLS = [
-  "EURJPY", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "NZDUSD", "AUDJPY", "CADJPY", "EURGBP",
+  "EURJPY", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "NZDUSD", "USDCHF", "USDCAD", "AUDJPY", "CADJPY", "EURGBP",
   "BTCUSD", "ETHUSD", "XAUUSD", "XAGUSD", "UKOIL", "USOIL", "US30", "NAS100",
 ];
 
