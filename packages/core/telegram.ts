@@ -80,3 +80,63 @@ export async function sendTelegramMessage(msg: TelegramMessage): Promise<Telegra
   }
   return { ok: false, status: res.status, body, description };
 }
+
+/** Telegram rejects a message over 4096 characters; leave room for a part marker. */
+export const TELEGRAM_CHUNK_CHARS = 4000;
+
+/**
+ * Splits text into parts of at most `max` characters, breaking at a blank line, then at a
+ * line break, then at a space, and only mid-word when a single word is longer than `max`.
+ */
+export function splitTelegramText(text: string, max: number = TELEGRAM_CHUNK_CHARS): string[] {
+  const parts: string[] = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    const window = rest.slice(0, max);
+    let cut = window.lastIndexOf("\n\n");
+    if (cut < max / 2) cut = window.lastIndexOf("\n");
+    if (cut < max / 2) cut = window.lastIndexOf(" ");
+    if (cut <= 0) cut = max;
+    parts.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest.length > 0) parts.push(rest);
+  return parts;
+}
+
+export interface LongTelegramResult {
+  /** True when every part was delivered. */
+  ok: boolean;
+  parts: number;
+  delivered: number;
+  /** Parts sent as plain text because Telegram rejected their formatting. */
+  plainFallbacks: number;
+  /** The first failure, for logging. */
+  firstError?: string;
+}
+
+/**
+ * Sends text of any length as one or more messages. A part that Telegram refuses with 400
+ * (usually unbalanced Markdown or HTML, for example a code block cut in two) is sent again
+ * as plain text, so the content still arrives.
+ */
+export async function sendLongTelegramMessage(msg: TelegramMessage): Promise<LongTelegramResult> {
+  const chunks = splitTelegramText(msg.text);
+  const result: LongTelegramResult = { ok: true, parts: chunks.length, delivered: 0, plainFallbacks: 0 };
+  for (const [i, chunk] of chunks.entries()) {
+    const text = chunks.length > 1 ? `${chunk}\n\n(${i + 1}/${chunks.length})` : chunk;
+    let res = await sendTelegramMessage({ ...msg, text, replyMarkup: i === chunks.length - 1 ? msg.replyMarkup : undefined });
+    if (!res.ok && res.status === 400 && msg.parseMode !== undefined) {
+      res = await sendTelegramMessage({ ...msg, text, parseMode: undefined, replyMarkup: undefined });
+      if (res.ok) result.plainFallbacks++;
+    }
+    if (res.ok) {
+      result.delivered++;
+    } else {
+      result.ok = false;
+      result.firstError ??= res.error?.message ?? `HTTP ${res.status}: ${res.description ?? res.body ?? "no body"}`;
+    }
+  }
+  if (chunks.length === 0) result.ok = false;
+  return result;
+}

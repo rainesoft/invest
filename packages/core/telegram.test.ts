@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { sendTelegramMessage, telegramPayload, TELEGRAM_TIMEOUT_MS } from "./telegram.ts";
+import { sendLongTelegramMessage, sendTelegramMessage, splitTelegramText, telegramPayload, TELEGRAM_TIMEOUT_MS } from "./telegram.ts";
 
 // Every test mocks fetch: nothing here reaches api.telegram.org.
 const realFetch = globalThis.fetch;
@@ -91,4 +91,51 @@ test("a timeout is returned as an error", async () => {
   const res = await sendTelegramMessage({ token: TOKEN, chatId: "1", text: "t" });
   assert.equal(res.ok, false);
   assert.equal(res.error?.name, "TimeoutError");
+});
+
+test("splitTelegramText keeps short text whole and breaks long text at paragraphs", () => {
+  assert.deepEqual(splitTelegramText("hello"), ["hello"]);
+  const para = "x".repeat(30);
+  const text = [para, para, para, para].join("\n\n");
+  const parts = splitTelegramText(text, 70);
+  assert.ok(parts.every((p) => p.length <= 70));
+  assert.equal(parts.join("\n\n"), text);
+  assert.equal(parts.length, 2);
+});
+
+test("splitTelegramText cuts a single over-long word when it has to", () => {
+  const parts = splitTelegramText("y".repeat(25), 10);
+  assert.deepEqual(parts.map((p) => p.length), [10, 10, 5]);
+});
+
+test("sendLongTelegramMessage sends every part and numbers them", async () => {
+  const calls = mockFetch(() => new Response('{"ok":true}', { status: 200 }));
+  const text = Array.from({ length: 3 }, (_, i) => `${i}`.repeat(3000)).join("\n\n");
+  const res = await sendLongTelegramMessage({ token: TOKEN, chatId: "42", text, parseMode: "Markdown" });
+  assert.deepEqual(res, { ok: true, parts: 3, delivered: 3, plainFallbacks: 0 });
+  assert.equal(calls.length, 3);
+  const sent = calls.map((c) => JSON.parse(String(c.init.body)));
+  assert.ok(sent.every((b) => b.text.length <= 4096));
+  assert.match(sent[2].text, /\(3\/3\)$/);
+});
+
+test("sendLongTelegramMessage resends a part as plain text when its formatting is refused", async () => {
+  const calls = mockFetch(() => {
+    const n = calls.length;
+    return n === 1
+      ? new Response('{"ok":false,"description":"Bad Request: can\'t parse entities"}', { status: 400 })
+      : new Response('{"ok":true}', { status: 200 });
+  });
+  const res = await sendLongTelegramMessage({ token: TOKEN, chatId: "42", text: "*broken", parseMode: "Markdown" });
+  assert.deepEqual(res, { ok: true, parts: 1, delivered: 1, plainFallbacks: 1 });
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.parse(String(calls[1].init.body)).parse_mode, undefined);
+});
+
+test("sendLongTelegramMessage reports a part that fails for good", async () => {
+  mockFetch(() => new Response('{"ok":false,"description":"Forbidden: bot was blocked"}', { status: 403 }));
+  const res = await sendLongTelegramMessage({ token: TOKEN, chatId: "42", text: "hi", parseMode: "HTML" });
+  assert.equal(res.ok, false);
+  assert.equal(res.delivered, 0);
+  assert.match(res.firstError ?? "", /403: Forbidden: bot was blocked/);
 });
