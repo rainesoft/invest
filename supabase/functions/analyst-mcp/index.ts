@@ -18,7 +18,7 @@ import { McpServer } from "npm:@modelcontextprotocol/sdk@1.32.2/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "npm:@modelcontextprotocol/sdk@1.32.2/server/webStandardStreamableHttp.js";
 import { z } from "npm:zod@4.4.3";
 import { safeEqual } from "../../../packages/core/auth.ts";
-import { fetchAllMacroEvents } from "../../../packages/core/news.ts";
+import { cachedMacroEvents } from "../../../packages/core/news.ts";
 import { getTradingSymbols } from "../../../packages/core/settings.ts";
 import { fetchPaperBars, timeframeMs } from "../../../packages/execution/index.ts";
 import { getContextSnapshot } from "../../../packages/strategy/indicators.ts";
@@ -81,7 +81,7 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
   }, async ({ profile, symbols }: { profile: AnalystProfile; symbols?: string[] }) => {
     const configured = await getTradingSymbols(supabase as any);
     const list = (symbols?.length ? symbols : configured?.length ? configured : DEFAULT_SYMBOLS).slice(0, MAX_SYMBOLS);
-    const events = await fetchAllMacroEvents().catch(() => null);
+    const events = await cachedMacroEvents(supabase);
     const candidates: string[] = [];
     const skipped: { symbol: string; gate: string; reason: string }[] = [];
     for (const symbol of list) {
@@ -160,7 +160,7 @@ function buildServer(supabase: ReturnType<typeof serviceClient>): McpServer {
     let check = checkAssessment({ ...a, symbol: a.symbol }, market);
     let deadline: { at: Date; reason: string } | null = null;
     if (check.ok && a.decision === "TRADE") {
-      const events = await fetchAllMacroEvents().catch(() => null);
+      const events = await cachedMacroEvents(supabase);
       if (!Number.isFinite(market.current_price)) {
         check = { ...check, ok: false, error: "no live price to check the levels against" };
       } else {

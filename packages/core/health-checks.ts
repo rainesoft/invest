@@ -151,3 +151,18 @@ export function newsShadowGapIssue(now: Date, lastShadow: Date | null): string |
 export function isDailyDigestRun(now: Date): boolean {
   return now.getUTCHours() === 7;
 }
+
+/**
+ * True for an HTTP response that a function sent on purpose to say it skipped a cycle,
+ * such as agent-trade's 503 `{"ok":false,"skipped":"broker read failed"}` when a MetaAPI
+ * read fails. Those are recorded as REVERSE_SYNC_SKIPPED and are not faults.
+ */
+export function isDeliberateSkip(e: { status_code?: number | null; content?: string | null; error_msg?: string | null }): boolean {
+  if (e.error_msg || e.status_code !== 503) return false;
+  try {
+    const body = JSON.parse(String(e.content ?? ""));
+    return body?.ok === false && typeof body?.skipped === "string" && body.skipped.length > 0;
+  } catch {
+    return false;
+  }
+}
