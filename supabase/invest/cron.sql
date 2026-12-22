@@ -180,6 +180,20 @@ SELECT cron.schedule('invest-agent-swing-commodities-london', '27 7 * * 1-5', $c
       timeout_milliseconds := 150000
     );
 $cron$);
+-- Weekly post-mortem: Saturday 08:23 UTC, after the Friday close. Reads the last 7 days of
+-- scored signals and trades, labels shadow_ledger outcomes, and sends the summary and the
+-- LLM risk review to the admin Telegram chat. Writes WEEKLY_POST_MORTEM_GENERATED to audit_log.
+SELECT cron.schedule('invest-agent-post-mortem', '23 8 * * 6', $cron$
+  SELECT net.http_post(
+      url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-post-mortem',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'invest_cron_secret' LIMIT 1)
+      ),
+      body := '{"mode": "ALL", "days": 7}'::jsonb,
+      timeout_milliseconds := 150000
+    );
+$cron$);
 SELECT cron.schedule('invest-agent-swing-indices-ny', '35 14 * * 1-5', $cron$
   SELECT net.http_post(
       url := 'https://gllwpzoiiqajxqznwago.supabase.co/functions/v1/agent-swing',
