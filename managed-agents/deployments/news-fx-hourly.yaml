@@ -1,0 +1,20 @@
+# Scheduled raine-news run for the forex majors (shadow). Hourly on weekdays, 06:37-20:37 UTC.
+#
+# Same agent, environment and vault as news-hourly.yaml. It is a separate deployment so the
+# forex symbols get their own $2 budget and do not cut short the hourly run for the other
+# symbols. :37 keeps it clear of news-hourly (:07) and lands before the :41 agent-day forex run.
+# The symbol list must match NEWS_FX_MAJORS in packages/core/news-analyst.ts (a test checks it).
+# Pause with `ant beta:deployments pause` or in the Console.
+name: raine-news-fx-hourly
+agent: ../agents/raine-news.md
+environment_id: ../environments/news.yaml
+vault_ids: [vlt_011CiDgGZRgqbbCeDfCmHWia]
+# Hard cap per run, in US cents at list price.
+budget: {type: limit, max_list_cost: {amount: "200", currency: USD}}
+schedule: {type: cron, expression: "37 6-20 * * 1-5", timezone: UTC}
+initial_events:
+  - type: user.message
+    content:
+      - type: text
+        text: |
+          Run the hourly news assessment for the forex majors: call list_news_symbols with symbols [EURUSD, GBPUSD, USDJPY, AUDUSD, USDCHF, USDCAD, NZDUSD]. Use run_label "hourly-fx" on every submit_news_assessment call.

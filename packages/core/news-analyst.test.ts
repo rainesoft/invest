@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   checkNewsAssessment, currenciesFor, filterHeadlines, headlineId, headlineQueriesFor, hourStart,
   httpHost, isFreshTimestamp, parseRssItems, publisherDomain, verifyHeadlineId,
-  FORCED_NEUTRAL_MAX_CONFIDENCE, NARRATIVE_MAX,
+  FORCED_NEUTRAL_MAX_CONFIDENCE, NARRATIVE_MAX, NEWS_FX_MAJORS, NEWS_SYMBOLS,
 } from "./news-analyst.ts";
 
 const NOW = new Date("2026-12-20T12:30:00Z");
@@ -154,4 +154,18 @@ test("symbol, bias and narrative are validated; horizon, confidence and narrativ
 
 test("hourStart truncates to the UTC hour", () => {
   assert.equal(hourStart(NOW).toISOString(), "2026-12-20T12:00:00.000Z");
+});
+
+test("forex majors are all assessable, with both currencies' events", () => {
+  for (const s of NEWS_FX_MAJORS) assert.ok(NEWS_SYMBOLS.includes(s), `${s} missing from NEWS_SYMBOLS`);
+  assert.deepEqual(currenciesFor("USDCAD").sort(), ["CAD", "USD"]);
+  assert.deepEqual(currenciesFor("USDCHF").sort(), ["CHF", "USD"]);
+  assert.match(headlineQueriesFor("USDCAD").tavily[1], /USD CAD USDCAD central bank/);
+});
+
+test("the forex deployment names exactly the forex majors", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const yaml = await readFile(new URL("../../managed-agents/deployments/news-fx-hourly.yaml", import.meta.url), "utf8");
+  const listed = [...(yaml.match(/symbols \[([^\]]*)\]/)?.[1] ?? "").matchAll(/[A-Z]{6}/g)].map((m) => m[0]);
+  assert.deepEqual(listed, NEWS_FX_MAJORS);
 });
