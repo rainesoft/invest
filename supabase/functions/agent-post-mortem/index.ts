@@ -3,7 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
-import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
+import { sendLongTelegramMessage } from "../../../packages/core/telegram.ts";
 import { buildCalibrationTable, calibrationMarkdown, type CalibrationTable } from "../../../packages/strategy/calibration.ts";
 
 /**
@@ -46,10 +46,25 @@ async function confidenceCalibration(supabase: any): Promise<CalibrationTable | 
   })));
 }
 
-async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HTML") {
-  if (!TG_TOKEN || !TG_CHAT) return;
-  const res = await sendTelegramMessage({ token: TG_TOKEN, chatId: TG_CHAT, text, parseMode, disablePreview: true });
-  if (res.error) console.error("[Agent Post-Mortem] Telegram dispatch failed:", res.error);
+/** The AI review kept in the audit row, so it survives a failed Telegram send. */
+const MAX_STORED_REPORT_CHARS = 60_000;
+
+/**
+ * Sends a report of any length, split into parts under Telegram's limit. Returns true only
+ * when Telegram accepted every part (a part with broken formatting is resent as plain text).
+ */
+async function notifyTelegram(text: string, parseMode: "HTML" | "Markdown" = "HTML"): Promise<boolean> {
+  if (!TG_TOKEN || !TG_CHAT) {
+    console.warn("[Agent Post-Mortem] TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set; report not sent.");
+    return false;
+  }
+  const res = await sendLongTelegramMessage({ token: TG_TOKEN, chatId: TG_CHAT, text, parseMode, disablePreview: true });
+  if (!res.ok) {
+    console.error(`[Agent Post-Mortem] Telegram delivered ${res.delivered}/${res.parts} part(s): ${res.firstError}`);
+  } else if (res.plainFallbacks > 0) {
+    console.warn(`[Agent Post-Mortem] ${res.plainFallbacks}/${res.parts} part(s) sent as plain text after a formatting error.`);
+  }
+  return res.ok;
 }
 
 serve(async (req) => {
@@ -226,8 +241,7 @@ serve(async (req) => {
         `<i>Live ledger and delayed feed are available at https://raineinvest.com.</i>`,
       ].join("\n");
 
-      await notifyTelegram(executiveCopy, "HTML");
-      executiveMessageSent = true;
+      executiveMessageSent = await notifyTelegram(executiveCopy, "HTML");
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -341,8 +355,7 @@ Format in clear, institutional Markdown without wrapping the entire output in co
           });
           if (reflectionReport) {
             const header = `🧠 *AI WEEKLY POST-MORTEM & RISK REPORT* 🧠\n\n`;
-            await notifyTelegram(header + reflectionReport, "Markdown");
-            croReportSent = true;
+            croReportSent = await notifyTelegram(header + reflectionReport, "Markdown");
           }
         } catch (aiErr) {
           console.error("[Agent Post-Mortem] LLM reflection failed:", aiErr);
@@ -368,6 +381,9 @@ Format in clear, institutional Markdown without wrapping the entire output in co
         confidence_calibration: calibrationSummary,
         executiveMessageSent,
         croReportSent,
+        // Kept whether or not Telegram accepted it: the review is the week's lessons.
+        cro_report: reflectionReport ? reflectionReport.slice(0, MAX_STORED_REPORT_CHARS) : null,
+        cro_report_truncated: reflectionReport.length > MAX_STORED_REPORT_CHARS,
       },
     });
 
