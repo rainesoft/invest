@@ -120,6 +120,22 @@ export async function fetchAllMacroEvents(): Promise<FFEvent[] | null> {
   }
 }
 
+/**
+ * The economic calendar from agent-news's cache (`system_settings.macro_oracle_context`,
+ * refreshed hourly), falling back to a live ForexFactory fetch only when the cache is empty.
+ * ForexFactory rate-limits repeated fetches (HTTP 429), so callers that run often should use this.
+ */
+export async function cachedMacroEvents(supabase: any): Promise<FFEvent[] | null> {
+  try {
+    const { data } = await supabase.from("system_settings").select("value")
+      .eq("key", "macro_oracle_context").maybeSingle();
+    if (Array.isArray(data?.value) && data.value.length > 0) return data.value as FFEvent[];
+  } catch (error: any) {
+    console.warn(`[Macro News] Calendar cache read failed: ${error?.message}`);
+  }
+  return await fetchAllMacroEvents().catch(() => null);
+}
+
 export function generateMacroContext(symbol: string, events: FFEvent[] | null, headlines: string[] | null): string {
   let report = "";
 

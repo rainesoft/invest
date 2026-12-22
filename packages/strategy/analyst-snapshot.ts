@@ -10,7 +10,7 @@
  */
 import { fetchPaperBars, type Bar } from "../execution/index.ts";
 import { calculatePivotPoints, getContextSnapshot, type LogicContext } from "./indicators.ts";
-import { fetchAllMacroEvents, fetchRealtimeNews, generateMacroContext } from "../core/news.ts";
+import { cachedMacroEvents, fetchRealtimeNews, generateMacroContext } from "../core/news.ts";
 import type { AnalystProfile } from "./analyst-gates.ts";
 
 export const PROFILE_TIMEFRAME: Record<AnalystProfile, string> = { intraday: "30m", swing: "1D" };
@@ -96,7 +96,7 @@ export async function buildAnalystSnapshot(
   if (mtfaBars.length >= MIN_BARS) mtfa_trend = trendOf(snapshotOf(mtfaBars, symbol));
 
   const [events, headlines] = await Promise.all([
-    fetchAllMacroEvents().catch(() => null),
+    cachedMacroEvents(supabase),
     fetchRealtimeNews(symbol).catch(() => null),
   ]);
 

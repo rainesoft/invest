@@ -6,7 +6,7 @@ import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 import { insertSystemAuditLog } from "../../../packages/core/audit.ts";
 import {
-  analystGapIssue, isDailyDigestRun, newsShadowGapIssue, pipelineStarvation, telegramWebhookIssue,
+  analystGapIssue, isDailyDigestRun, isDeliberateSkip, newsShadowGapIssue, pipelineStarvation, telegramWebhookIssue,
   undeliveredSignals, unconfirmedSignupsIssue, type WebhookInfo,
 } from "../../../packages/core/health-checks.ts";
 
@@ -109,7 +109,8 @@ serve(async (req) => {
     const { data: httpErrors, error: httpFetchError } = await supabase.rpc("check_http_response_errors");
 
     if (!httpFetchError && httpErrors && httpErrors.length > 0) {
-      const networkOrStatusErrors = httpErrors.filter((e: any) => e.error_msg || (e.status_code && e.status_code >= 400));
+      // A deliberate skip (agent-trade's 503 when a broker read fails) is not a fault.
+      const networkOrStatusErrors = httpErrors.filter((e: any) => (e.error_msg || (e.status_code && e.status_code >= 400)) && !isDeliberateSkip(e));
       const contentSystemErrors = httpErrors.filter((e: any) => {
         const c = String(e.content || "");
         return /System Error/i.test(c) || /ReferenceError/i.test(c) || /TypeError/i.test(c);

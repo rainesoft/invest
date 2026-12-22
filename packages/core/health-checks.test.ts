@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  analystGapIssue, isDailyDigestRun, isStandAsideCategory, newsShadowGapIssue, pipelineStarvation, reasonCategory, telegramWebhookIssue,
+  analystGapIssue, isDailyDigestRun, isDeliberateSkip, isStandAsideCategory, newsShadowGapIssue, pipelineStarvation, reasonCategory, telegramWebhookIssue,
   undeliveredSignals, unconfirmedSignupsIssue,
 } from "./health-checks.ts";
 
@@ -77,4 +77,13 @@ test("analyst gap: weekday hours for intraday, Tue-Fri for swing", () => {
 test("daily digest runs at 07 UTC", () => {
   assert.equal(isDailyDigestRun(new Date("2026-12-18T07:15:00Z")), true);
   assert.equal(isDailyDigestRun(new Date("2026-12-18T08:15:00Z")), false);
+});
+
+test("agent-trade's deliberate 503 on a failed broker read is not an HTTP fault", () => {
+  const skip = '{"ok":false,"skipped":"broker read failed","reason":"positions read failed (HTTP 429)"}';
+  assert.equal(isDeliberateSkip({ status_code: 503, content: skip, error_msg: null }), true);
+  assert.equal(isDeliberateSkip({ status_code: 503, content: "Service Unavailable" }), false);
+  assert.equal(isDeliberateSkip({ status_code: 500, content: skip }), false);
+  assert.equal(isDeliberateSkip({ status_code: 503, content: skip, error_msg: "Timeout" }), false);
+  assert.equal(isDeliberateSkip({ status_code: 503, content: '{"ok":false,"skipped":""}' }), false);
 });
