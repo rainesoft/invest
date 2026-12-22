@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
-import { fetchPaperBars, Bar, placePaperOrder, makeClientOrderId } from "../../../packages/execution/index.ts";
+import { fetchClosedBars, fetchPaperBars, Bar, placePaperOrder, makeClientOrderId } from "../../../packages/execution/index.ts";
 import { sma, rsi, detectRegime } from "../../../packages/strategy/index.ts";
 import { insertAuditLog } from "../../../packages/core/audit.ts";
 import { isMarketOpen, isCrypto, marketClock } from "../../../packages/core/market.ts";
@@ -808,8 +808,8 @@ serve(async (req) => {
 
             if (timeframe !== '1D') {
               try {
-                const result = await fetchPaperBars(symbol, '1D', 300, supabase);
-                // Trend from closed daily bars only: today's candle is still moving.
+                // Closed daily bars only (today's candle is still moving), from the cache when it is current.
+                const result = await fetchClosedBars(symbol, '1D', 300, supabase);
                 const dailyClosed = closedBars(result, 86_400_000);
                 const dailySnapshot = getContextSnapshot(
                   dailyClosed.map((b: any) => b.t),
@@ -840,7 +840,7 @@ serve(async (req) => {
                 
                 // Fetch MTFA (1H or 4H) for confluence
                 const mtfaTf = timeframe === '15Min' ? '1H' : '4H';
-                const mtfaResult = closedBars(await fetchPaperBars(symbol, mtfaTf, 300, supabase), timeframeMs(mtfaTf));
+                const mtfaResult = closedBars(await fetchClosedBars(symbol, mtfaTf, 300, supabase), timeframeMs(mtfaTf));
                 const mtfaSnapshot = getContextSnapshot(
                   mtfaResult.map((b: any) => b.t),
                   mtfaResult.map((b: any) => b.o),

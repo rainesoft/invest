@@ -1,6 +1,7 @@
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../core/audit.ts";
 import { fetchFirstCandles } from "./candle-fetch.ts";
+import { closedBarsFromCache } from "./bar-cache.ts";
 
 function getEnv(name: string): string | undefined {
   const _Deno = (globalThis as any).Deno;
@@ -409,6 +410,42 @@ export async function fetchPaperBars(
     console.warn(`[Bars] Live MetaApi fetch returned nothing for ${symbol} ${timeframe}; trying the cache.`);
   }
   return fetchBarsImpl(symbol, timeframe, limit, supabase, false);
+}
+
+/**
+ * Closed bars only, oldest first, for higher-timeframe context (4H and daily trend, pivots).
+ *
+ * Every agent-day run used to fetch these live, for every symbol, although they change at most
+ * once per bar; that load drew most of MetaApi's 429s. When the cache already holds the bar that
+ * is forming now, it was written after the previous bar closed, so its closed bars are final and
+ * are served without a MetaApi call (see bar-cache.ts). Otherwise this fetches live as before.
+ */
+export async function fetchClosedBars(
+  symbol: string,
+  timeframe: string,
+  limit = 300,
+  supabase?: any,
+): Promise<Bar[]> {
+  const barMs = timeframeMs(timeframe);
+  if (supabase && barMs) {
+    try {
+      const { data } = await supabase
+        .from('market_data_pti')
+        .select('ts, o, h, l, c, v')
+        .eq('symbol', symbol)
+        .eq('timeframe', timeframe.toLowerCase())
+        .order('ts', { ascending: false })
+        .limit(limit);
+      const cached = closedBarsFromCache(data, barMs, limit);
+      if (cached) return cached;
+    } catch (e) {
+      console.warn(`[Bars] Cache read failed for ${symbol} ${timeframe}; fetching live: ${e}`);
+    }
+  }
+  const bars = await fetchPaperBars(symbol, timeframe, limit, supabase);
+  if (!barMs || bars.length === 0) return bars;
+  const last = bars[bars.length - 1];
+  return Date.parse(last.t) + barMs > Date.now() ? bars.slice(0, -1) : bars;
 }
 
 async function fetchBarsImpl(
