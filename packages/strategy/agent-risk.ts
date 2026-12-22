@@ -4,6 +4,8 @@ import { SupabaseClient as BaseSupabaseClient } from "npm:@supabase/supabase-js@
 // deno-lint-ignore no-explicit-any
 type SupabaseClient = BaseSupabaseClient<any, any, any>;
 import { LogicContext } from "./indicators.ts";
+import { parseMasterRiskSettings, type MasterRiskSettings } from "./master-risk.ts";
+export type { MasterRiskSettings } from "./master-risk.ts";
 import { llmToolDecision, hasLlmKey } from "../core/llm/index.ts";
 
 export type RiskValidationResult = {
@@ -187,30 +189,19 @@ export function solveAccountCompliantEntry(
   };
 }
 
-// Queries master user_risk_settings for live portfolio capital and risk parameters
-export async function fetchMasterRiskSettings(supabase: SupabaseClient): Promise<{
-  portfolioCapital: number;
-  riskPerTradePct: number;
-  highWaterMark: number;
-}> {
+// Queries master user_risk_settings for live portfolio capital and risk parameters. Fails closed:
+// an unreadable, missing or invalid row returns { ok: false } and the caller stops the run
+// (no more silent fallback to DEFAULT_PORTFOLIO_CAPITAL at 2%).
+export async function fetchMasterRiskSettings(supabase: SupabaseClient): Promise<MasterRiskSettings> {
   try {
     const { data, error } = await supabase
       .from("user_risk_settings")
       .select("portfolio_capital, risk_per_trade_pct, high_water_mark_equity")
       .eq("is_master_account", true)
       .maybeSingle();
-
-    if (error || !data) {
-      return { portfolioCapital: DEFAULT_PORTFOLIO_CAPITAL, riskPerTradePct: 0.02, highWaterMark: DEFAULT_PORTFOLIO_CAPITAL };
-    }
-
-    return {
-      portfolioCapital: Number(data.portfolio_capital) || DEFAULT_PORTFOLIO_CAPITAL,
-      riskPerTradePct: Number(data.risk_per_trade_pct) || 0.02,
-      highWaterMark: Number(data.high_water_mark_equity) || DEFAULT_PORTFOLIO_CAPITAL
-    };
-  } catch (_e) {
-    return { portfolioCapital: DEFAULT_PORTFOLIO_CAPITAL, riskPerTradePct: 0.02, highWaterMark: DEFAULT_PORTFOLIO_CAPITAL };
+    return parseMasterRiskSettings(data, error);
+  } catch (e) {
+    return parseMasterRiskSettings(null, { message: e instanceof Error ? e.message : String(e) });
   }
 }
 

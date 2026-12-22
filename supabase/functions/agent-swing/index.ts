@@ -661,6 +661,20 @@ serve(async (req) => {
   });
 
   const masterRisk = await fetchMasterRiskSettings(supabase);
+  if (!masterRisk.ok) {
+    // Fail closed: every stop check below is sized from these settings.
+    console.error(`[agent-swing] Stopping: ${masterRisk.reason}`);
+    try {
+      await supabase.from("audit_log").insert({
+        actor_type: "SYSTEM", action: "RISK_SETTINGS_UNAVAILABLE", entity_type: "user_risk_settings",
+        payload_json: { agent: "agent-swing", reason: masterRisk.reason },
+      });
+    } catch (_e) { /* the 503 below still reports it */ }
+    return new Response(JSON.stringify({ ok: false, error: `Risk settings unavailable: ${masterRisk.reason}` }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    });
+  }
   const livePortfolioCapital = masterRisk.portfolioCapital;
   const liveRiskPerTradePct = masterRisk.riskPerTradePct;
 
