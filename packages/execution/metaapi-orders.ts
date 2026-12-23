@@ -77,7 +77,7 @@ const TWO_DECIMALS = [
   "AAPL", "MSFT", "NVDA", "AMZN", "TSLA", "META", "GOOGL",
 ];
 
-function decimalsFor(symbol: string): number {
+export function decimalsFor(symbol: string): number {
   if (TWO_DECIMALS.includes(symbol)) return 2;
   if (symbol === "JP225") return 1;
   if (symbol.endsWith("JPY")) return 3;
@@ -249,6 +249,28 @@ export async function placeOrder(
 }
 
 /** Close a position. An already-closed position counts as closed. */
+/**
+ * Send a trade request that was built and checked elsewhere (the owner's pending orders). Like
+ * placeOrder it never retries: after an unclear reply it looks for the order by its client id.
+ */
+export async function placeRawOrder(cfg: MetaApiConfig, body: Record<string, any>): Promise<OrderResult> {
+  const pending = "openPrice" in body;
+  let why = "MetaApi returned no order id";
+  try {
+    const { data, error } = await sendTrade(cfg, body);
+    if (error) return { ok: false, error, unconfirmed: false };
+    const ticket = pending ? data.orderId : data.positionId || data.orderId;
+    if (ticket) return { ok: true, ticket: String(ticket), pending, openPrice: null };
+  } catch (e: any) {
+    why = e.message;
+  }
+  try {
+    const found = await findByClientId(cfg, String(body.clientId));
+    if (found) return { ok: true, ...found };
+  } catch { /* reported as unconfirmed below */ }
+  return { ok: false, error: `UNCONFIRMED, check the broker account (${body.clientId}): ${why}`, unconfirmed: true };
+}
+
 export async function closePosition(cfg: MetaApiConfig, positionId: string): Promise<{ ok: boolean; error?: string }> {
   try {
     const { error } = await sendTrade(cfg, { actionType: "POSITION_CLOSE_ID", positionId });
