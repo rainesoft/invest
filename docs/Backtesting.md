@@ -130,6 +130,27 @@ Conclusion: no setup in `setups.ts` has an edge on the forex majors at 30m, 1h, 
 cost alone does not make these rules work. A new idea needs its own pre-registered test before it
 goes near live trading.
 
+**2026-12-23: crypto and metals, 30m to 1d** ([30m/1h run 51291846254](https://github.com/rainesoft/invest/actions/runs/51291846254), [4h/1d run 51291858100](https://github.com/rainesoft/invest/actions/runs/51291858100)).
+XAUUSD, XAGUSD, BTCUSD and ETHUSD; 30m and 1h on 2 years, 4h and 1d on 8 years (2018-12-26 to
+2026-12-23); no bars upserted, setups unchanged.
+
+- **Passed the gate: 0 of 64** on 30m/1h and **0 of 64** on 4h/1d.
+- 30m/1h: every setup is negative pooled (best `donchian-breakout+trend` 1h −0.03R). Costs are
+  lower than on forex (median 0.13R a trade on 30m, 0.10R on 1h), so the rules themselves lack an
+  edge here. `trend-pullback` 30m: 692 trades, −0.36R, t −6.0.
+- 4h/1d: `donchian-breakout+trend`, pooled out of sample: 4h 218 trades, 37% won, +0.34R, t 2.7,
+  PF 1.52; 1d 47 trades, 55% won, +1.00R, t 3.6, PF 3.30. Random entries: 4h −0.05R, 1d −0.09R.
+  Positive on all four symbols on both timeframes, and positive in sample on most of them.
+- Why it is not yet evidence enough: it fails the gate on trade count (9–85 out-of-sample trades a
+  market, 100 needed); the out-of-sample period (about mid-2024 to 2026) held strong trends in
+  gold, silver and crypto, the regime a breakout rule does best in; and 128 runs were tested.
+- Account fit at 0.01 lot with today's ATR (stop 2 ATR, cap $5.83 at 1% of $583): ETH 4h $0.79 and
+  1d $1.85 fit; BTC ($23 / $52), XAU ($52 / $158) and XAG ($63 / $184) do not.
+
+Conclusion: `donchian-breakout+trend` on 4h/1d for metals and crypto is the only candidate so far.
+Next step: run it unchanged as a shadow signal (recorded and scored, never traded) to collect
+genuinely out-of-sample trades before any live use.
+
 ## Writing a rule
 
 A rule is a pure function of the bars it is shown:
