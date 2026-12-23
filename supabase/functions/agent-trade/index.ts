@@ -36,6 +36,7 @@ import {
   sizingCapital,
   sumOpenRisk,
 } from "../../../packages/risk/execution-guards.ts";
+import { agentEquity, manualFloatingPnl } from "../../../packages/risk/drawdown-baseline.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 import { insertAuditLogSafe, type AuditEntry } from "../../../packages/core/audit.ts";
@@ -2073,6 +2074,31 @@ for (const [orderId, trade] of orderMap) {
       }
     }
 
+    // Sizing and the drawdown limits use the agents' equity: broker equity without the floating
+    // P&L of positions the platform did not open (the owner's manual trades). If the positions or
+    // the platform's own IDs cannot be read, raw equity is used (it still counts manual losses,
+    // so it is never the looser choice). The account-wide open-risk cap (E4) keeps raw equity.
+    let sizingEquity: number | null = liveEquity;
+    if (liveEquity !== null) {
+      const [positionsRead, trackedRead] = await Promise.all([
+        readBrokerList(metaApiConfig(), "/positions"),
+        supabase.from("user_trades").select("meta_api_order_id")
+          .in("status", [...ACTIVE_TRADE_STATUSES]).not("meta_api_order_id", "is", null),
+      ]);
+      if (positionsRead.ok && !trackedRead.error) {
+        const tracked = new Set<string>((trackedRead.data ?? []).map((r: any) => String(r.meta_api_order_id)));
+        const manual = manualFloatingPnl(positionsRead.items, tracked);
+        sizingEquity = agentEquity(liveEquity, manual);
+        if (manual !== null && manual !== 0) {
+          console.log(`[PAMM Router] Agents' equity ${sizingEquity} (broker equity ${liveEquity}, manual positions floating ${manual}).`);
+        } else if (manual === null) {
+          console.warn("[PAMM Router] A manual position has no readable profit; sizing on raw broker equity.");
+        }
+      } else {
+        console.warn(`[PAMM Router] Positions could not be read (${positionsRead.ok ? trackedRead.error?.message : positionsRead.reason}); sizing on raw broker equity.`);
+      }
+    }
+
     // Prepare execution parameters
     const entryPlan = signal.entry_plan_json || {};
     const stopPlan = signal.stop_plan_json || {};
@@ -2683,7 +2709,7 @@ for (const [orderId, trade] of orderMap) {
           return await rejectExecution(supabase, signal, "EXECUTION_BLOCKED_RISK_CHECK_FAILED",
             `risk check "USD basket" has no master account capital (${masterErr?.message ?? "missing"}).`);
         }
-        const masterCapital = liveEquity !== null ? Math.min(storedMasterCapital, liveEquity) : storedMasterCapital;
+        const masterCapital = sizingEquity !== null ? Math.min(storedMasterCapital, sizingEquity) : storedMasterCapital;
         const maxUsdRiskBudget = masterCapital * 0.020;
 
         // If proposed trade pushes in the same direction as saturated exposure:
@@ -2882,7 +2908,7 @@ for (const [orderId, trade] of orderMap) {
         if (settingsProblem) { block(settingsProblem); continue; }
 
         // Live accounts size from min(stored capital, broker equity); paper from stored capital.
-        const userCapital = sizingCapital(user.portfolio_capital, liveEquity, isLiveUser);
+        const userCapital = sizingCapital(user.portfolio_capital, sizingEquity, isLiveUser);
         if (userCapital === null) { block("no usable capital or live equity"); continue; }
         const baseRiskPct = Number(user.risk_per_trade_pct);
 
