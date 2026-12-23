@@ -112,14 +112,17 @@ export function validateOwnerOrder(
 }
 
 /**
- * MetaApi stores clientId in the order comment, so clientId plus comment may be at most 30
- * characters (31 when only one is set); a longer pair is rejected ("clientId: Value must match
- * required pattern", 23 Dec 14:04). "RO_" marks an owner order (the agents use "RI_").
+ * MetaApi validates clientId against its documented format `${strategyId}_${positionId}_${orderId}`
+ * (two underscores, alphanumeric parts) and stores it in the order comment, so clientId plus comment
+ * may be at most 30 characters. "RO_<12>_<8>" (24 characters, no comment) is the agents' own
+ * "RI_<12>_<8>" format with an owner prefix. "RO_<16>" with a comment was rejected twice on 23 Dec
+ * ("clientId: Value must match required pattern").
  */
-export const OWNER_COMMENT = "owner";
 export const METAAPI_ID_COMMENT_MAX = 30;
+export const METAAPI_CLIENT_ID_PATTERN = /^[A-Za-z0-9]+_[A-Za-z0-9]+_[A-Za-z0-9]+$/;
 export function ownerClientId(nonce: string): string {
-  return `RO_${nonce.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
+  const hex = nonce.replace(/[^a-zA-Z0-9]/g, "");
+  return `RO_${hex.slice(0, 12)}_${hex.slice(-8)}`;
 }
 
 /** The MetaApi trade request for a validated owner order. */
@@ -136,6 +139,5 @@ export function ownerOrderBody(o: OwnerOrder, brokerSymbol: string, clientId: st
     takeProfitUnits: "ABSOLUTE_PRICE",
     expiration: { type: "ORDER_TIME_SPECIFIED", time: o.expiresAt },
     clientId,
-    comment: OWNER_COMMENT,
   };
 }
