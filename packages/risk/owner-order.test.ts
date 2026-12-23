@@ -1,7 +1,7 @@
 // Runs under Node >= 22.18 (`node --test packages/risk/*.test.ts`) and Deno (`deno test`).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ownerClientId, ownerOrderBody, ownerRiskPct, validateOwnerOrder } from "./owner-order.ts";
+import { METAAPI_ID_COMMENT_MAX, ownerClientId, ownerOrderBody, ownerRiskPct, validateOwnerOrder } from "./owner-order.ts";
 
 const now = new Date("2026-12-23T14:20:00Z");
 const sellStop = {
@@ -48,12 +48,14 @@ test("builds the MetaApi pending order with both SL and TP and an expiry", () =>
   const v = validateOwnerOrder(sellStop, 654.34, { now });
   assert.ok(v.ok);
   const id = ownerClientId("0f3c2b6e-1a2b-4c5d-9e8f-001122334455");
-  assert.ok(id.startsWith("RO_") && id.length <= 31);
+  assert.ok(id.startsWith("RO_"));
   const body = ownerOrderBody((v as any).order, "XAUUSDm", id, 2);
   assert.deepEqual(body, {
     actionType: "ORDER_TYPE_SELL_STOP", symbol: "XAUUSDm", volume: 0.01, openPrice: 3580,
     stopLoss: 3592, stopLossUnits: "ABSOLUTE_PRICE", takeProfit: 3556, takeProfitUnits: "ABSOLUTE_PRICE",
     expiration: { type: "ORDER_TIME_SPECIFIED", time: "2026-12-23T20:00:00.000Z" },
-    clientId: id, comment: "owner order",
+    clientId: id, comment: "owner",
   });
+  // MetaApi rejects clientId + comment over 30 characters (23 Dec 14:04: 23 + 11 = 34).
+  assert.ok(String(body.clientId).length + String(body.comment).length <= METAAPI_ID_COMMENT_MAX);
 });

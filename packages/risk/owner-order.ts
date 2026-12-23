@@ -111,9 +111,15 @@ export function validateOwnerOrder(
   };
 }
 
-/** MetaApi client ids are at most 31 characters. "RO_" marks an owner order (the agents use "RI_"). */
+/**
+ * MetaApi stores clientId in the order comment, so clientId plus comment may be at most 30
+ * characters (31 when only one is set); a longer pair is rejected ("clientId: Value must match
+ * required pattern", 23 Dec 14:04). "RO_" marks an owner order (the agents use "RI_").
+ */
+export const OWNER_COMMENT = "owner";
+export const METAAPI_ID_COMMENT_MAX = 30;
 export function ownerClientId(nonce: string): string {
-  return `RO_${nonce.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20)}`;
+  return `RO_${nonce.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
 }
 
 /** The MetaApi trade request for a validated owner order. */
@@ -130,6 +136,6 @@ export function ownerOrderBody(o: OwnerOrder, brokerSymbol: string, clientId: st
     takeProfitUnits: "ABSOLUTE_PRICE",
     expiration: { type: "ORDER_TIME_SPECIFIED", time: o.expiresAt },
     clientId,
-    comment: "owner order",
+    comment: OWNER_COMMENT,
   };
 }
