@@ -5,6 +5,7 @@ import { SupabaseClient as BaseSupabaseClient } from "npm:@supabase/supabase-js@
 type SupabaseClient = BaseSupabaseClient<any, any, any>;
 import { LogicContext } from "./indicators.ts";
 import { heatBudget, parseMasterRiskSettings, type MasterRiskSettings } from "./master-risk.ts";
+import { blocksCandidate } from "./signal-discipline.ts";
 export type { MasterRiskSettings } from "./master-risk.ts";
 import { llmToolDecision, hasLlmKey } from "../core/llm/index.ts";
 
@@ -209,26 +210,28 @@ export async function fetchMasterRiskSettings(supabase: SupabaseClient): Promise
 export async function validateSymbolGenerationDebounce(
   supabase: SupabaseClient,
   symbol: string,
-  debounceHours: number = 2
+  debounceHours: number = 2,
+  source?: string,
 ): Promise<RiskValidationResult> {
   const windowAgo = new Date(Date.now() - debounceHours * 60 * 60 * 1000).toISOString();
   const { data: recentSignals, error } = await supabase
     .from("trade_opportunities")
-    .select("id, symbol, side, created_at, status, source")
+    .select("id, symbol, side, created_at, status, source, edge_shadow")
     .eq("symbol", symbol)
     .in("status", ["APPROVED", "PENDING_APPROVAL", "ACTIVE", "QUEUED"])
     .eq("is_archived", false)
     .gte("created_at", windowAgo)
     .order("created_at", { ascending: false })
-    .limit(1);
+    .limit(20);
 
   if (error) {
     console.warn(`[Debounce Guard] Error querying recent signals for ${symbol}: ${error.message}`);
     return { valid: true };
   }
 
-  if (recentSignals && recentSignals.length > 0) {
-    const prev = recentSignals[0];
+  // Another source's shadow rows are not live ideas (blocksCandidate).
+  const prev = (recentSignals ?? []).find((r: any) => blocksCandidate(r, source));
+  if (prev) {
     return {
       valid: false,
       reason: `REJECTED: 2-Hour Symbol Debounce active for ${symbol}. Opportunity ${prev.id} (${prev.source || "agent"} ${prev.side}) was generated at ${prev.created_at} (${prev.status}). Anti-burst cooldown active.`
@@ -255,7 +258,9 @@ export async function validateSiblingAgentConsensus(
     .select("id, symbol, side, status, source, created_at")
     .gte("created_at", windowAgo)
     .in("status", ["APPROVED", "PENDING_APPROVAL", "ACTIVE", "QUEUED", "WON"])
-    .eq("is_archived", false);
+    .eq("is_archived", false)
+    // Shadow rows are never shown or traded, so they cannot conflict with a live signal.
+    .eq("edge_shadow", false);
 
   if (error || !recentSignals) {
     return { valid: true };
@@ -307,7 +312,9 @@ export async function validateGlobalSignal(
   symbol: string,
   currentSnapshot?: LogicContext,
   isManual: boolean = false,
-  proposedSide?: string
+  proposedSide?: string,
+  /** The calling agent (trade_opportunities.source); its own shadow rows still debounce it. */
+  source?: string,
 ): Promise<RiskValidationResult> {
   if (isManual) {
     console.log(`[Risk Manager] Manual bypass engaged for ${symbol}. Skipping correlation and isolation guards.`);
@@ -315,7 +322,7 @@ export async function validateGlobalSignal(
   }
 
   // --- 2-HOUR SYMBOL GENERATION DEBOUNCE & ANTI-BURST LOCKOUT ---
-  const debounceCheck = await validateSymbolGenerationDebounce(supabase, symbol, 2);
+  const debounceCheck = await validateSymbolGenerationDebounce(supabase, symbol, 2, source);
   if (!debounceCheck.valid) {
     return debounceCheck;
   }
@@ -346,7 +353,9 @@ export async function validateGlobalSignal(
     .from("trade_opportunities")
     .select("id, symbol, side, entry_plan_json, stop_plan_json")
     .in("status", ["APPROVED", "PENDING_APPROVAL"])
-    .eq("is_archived", false);
+    .eq("is_archived", false)
+    // Shadow rows hold no exposure: they are stored and scored, never traded.
+    .eq("edge_shadow", false);
 
   if (activeError) {
     return { valid: false, reason: "Risk Check Failed: Could not query active signals" };

@@ -220,11 +220,22 @@ export interface LiveSignal {
 }
 
 /**
- * Block a candidate when any live signal (from any agent) is open on the same symbol, either side,
- * or on a correlated symbol in the same direction. Returns a reason or null.
+ * Whether an existing row may block a new candidate. A shadow row is never shown or traded, so it
+ * blocks only candidates from its own source (one open signal per symbol, as in the backtest, and
+ * no stacked shadow rows skewing that source's record). It never blocks another agent's signal.
  */
-export function concentrationBlock(candidate: { symbol: string; side: Side }, live: LiveSignal[]): string | null {
-  const open = live.filter(isLiveSignal);
+export function blocksCandidate(row: { edge_shadow?: boolean | null; source?: string | null }, candidateSource?: string | null): boolean {
+  if (row.edge_shadow !== true) return true;
+  return candidateSource != null && row.source === candidateSource;
+}
+
+/**
+ * Block a candidate when any live signal (from any agent) is open on the same symbol, either side,
+ * or on a correlated symbol in the same direction. Returns a reason or null. Shadow rows count only
+ * against a candidate from the same source (blocksCandidate).
+ */
+export function concentrationBlock(candidate: { symbol: string; side: Side; source?: string | null }, live: LiveSignal[]): string | null {
+  const open = live.filter(isLiveSignal).filter((r) => blocksCandidate(r, candidate.source));
   const same = open.find((r) => r.symbol === candidate.symbol);
   if (same) return `a ${same.side} signal on ${same.symbol} from ${same.created_at}${same.source ? ` (${same.source})` : ""} is still live`;
   const group = correlationGroupOf(candidate.symbol);

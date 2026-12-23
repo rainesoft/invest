@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  closedBars, concentrationBlock, concentrationSymbols, correlationGroupOf, isLiveSignal, netRewardRisk, orderTypeFor,
+  blocksCandidate, closedBars, concentrationBlock, concentrationSymbols, correlationGroupOf, isLiveSignal, netRewardRisk, orderTypeFor,
   repeatBlock, structuralLimitEntry, trendDisagreement,
 } from "./signal-discipline.ts";
 
@@ -100,4 +100,23 @@ test("concentrationBlock: one live idea per symbol and per correlated group and 
   // Over signals do not count, and unrelated symbols never block.
   assert.equal(concentrationBlock({ symbol: "XAGUSD", side: "SHORT" }, [live("XAUUSD", "SHORT", "EXPIRED")]), null);
   assert.equal(concentrationBlock({ symbol: "EURUSD", side: "SHORT" }, [live("XAUUSD", "SHORT")]), null);
+});
+
+test("blocksCandidate: a shadow row blocks only its own source", () => {
+  assert.equal(blocksCandidate({ edge_shadow: false, source: "agent-day" }, "agent-swing"), true);
+  assert.equal(blocksCandidate({ edge_shadow: null, source: "agent-day" }), true);
+  assert.equal(blocksCandidate({ edge_shadow: true, source: "rule-donchian" }, "agent-day"), false);
+  assert.equal(blocksCandidate({ edge_shadow: true, source: "rule-donchian" }), false);
+  assert.equal(blocksCandidate({ edge_shadow: true, source: "agent-day" }, "agent-day"), true);
+});
+
+test("concentrationBlock: another source's shadow row never blocks a live candidate", () => {
+  const shadow = { symbol: "XAUUSD", side: "LONG", source: "rule-donchian", status: "PENDING_APPROVAL", scored_at: null,
+    created_at: "2026-12-23T00:20:00Z", edge_shadow: true };
+  assert.equal(concentrationBlock({ symbol: "XAUUSD", side: "SHORT", source: "agent-day" }, [shadow]), null);
+  assert.equal(concentrationBlock({ symbol: "XAGUSD", side: "LONG", source: "agent-swing" }, [shadow]), null);
+  // The same source is still held to one open signal per symbol.
+  assert.match(String(concentrationBlock({ symbol: "XAUUSD", side: "LONG", source: "rule-donchian" }, [shadow])), /still live/);
+  // A published row blocks every source.
+  assert.match(String(concentrationBlock({ symbol: "XAUUSD", side: "SHORT", source: "agent-day" }, [{ ...shadow, edge_shadow: false }])), /still live/);
 });

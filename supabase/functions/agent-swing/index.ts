@@ -1089,7 +1089,7 @@ serve(async (req) => {
           // === ASSET ISOLATION (PYRAMIDING) GUARD ===
           sendEvent({ type: "progress", message: `[Pre-AI Guard] Validating global signal constraints for ${symbol}...` });
           const candidateSide = (snapshot.trend_alignment?.startsWith('BULLISH') || (snapshot as any).weekly_trend?.startsWith('BULLISH')) ? 'LONG' : (((snapshot.trend_alignment?.startsWith('BEARISH') || (snapshot as any).weekly_trend?.startsWith('BEARISH'))) ? 'SHORT' : undefined);
-          const riskValidation = await validateGlobalSignal(supabase, symbol as string, snapshot, isManual, candidateSide);
+          const riskValidation = await validateGlobalSignal(supabase, symbol as string, snapshot, isManual, candidateSide, "agent-swing");
           if (!riskValidation.valid) {
             console.log(`[Pre-AI Guard] [Trace: ${traceId}] REJECTED ${symbol}: ${riskValidation.reason}`);
             sendEvent({ type: "progress", message: `[Pre-AI Guard] Skipped ${symbol}: Exposure constraints violated.` });
@@ -2214,7 +2214,7 @@ serve(async (req) => {
           // correlated group and side (packages/strategy/signal-discipline.ts).
           if (!isManual) {
             const live = await fetchLiveSignals(supabase, concentrationSymbols(symbol as string)).catch(() => []);
-            const concentrated = concentrationBlock({ symbol: symbol as string, side: dbSide as "LONG" | "SHORT" }, live);
+            const concentrated = concentrationBlock({ symbol: symbol as string, side: dbSide as "LONG" | "SHORT", source: "agent-swing" }, live);
             if (concentrated) {
               await rejectPlan(`Concentration limit: ${concentrated}.`, "Signal Discipline");
               return;
