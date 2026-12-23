@@ -87,6 +87,29 @@ node --experimental-strip-types scripts/research/run-setups.ts --data data/histo
 The setup parameters were fixed before the first run. Changing them after reading out-of-sample
 results turns that period into in-sample data: re-test on fresh data instead.
 
+### Research log
+
+**2026-12-23: forex majors, 30m and 1h** ([run 51287161417](https://github.com/rainesoft/invest/actions/runs/51287161417)).
+EURUSD, GBPUSD, USDJPY, AUDUSD, USDCHF, USDCAD and NZDUSD, 2 years (about 24,860 bars of 30m and
+12,430 of 1h per symbol), no bars upserted. Run to test whether a pullback entry could trade the
+markets the live trend-agreement rule stands aside from.
+
+- **Passed the gate: 0 of 112** setup × market runs.
+- `trend-pullback`, pooled out of sample: 30m 784 trades, 30% won, −0.33R, t −5.0, PF 0.67;
+  1h 472 trades, 32% won, −0.14R, t −1.7, PF 0.83. Worse than random entries on 30m (−0.28R),
+  slightly better on 1h (−0.17R), negative on every major except AUDUSD/USDCAD 1h, none significant.
+- Costs dominate: random entries lose 0.17–0.28R a trade, and the cost per trade is 0.35–0.5R on
+  30m and about 0.25R on 1h, because forex stops are small next to the spread.
+- Best pooled result: `donchian-breakout+trend` 1h, 351 trades, +0.006R, t 0.06 (break-even).
+  Single-market positives (for example USDCAD 1h `donchian-breakout+trend` +0.29R, t 1.2, 54
+  trades) are small samples out of 112 runs and are not evidence of an edge.
+
+Conclusion: no setup in `setups.ts` has an edge on 30m or 1h forex after costs. Do not add a
+pullback entry to the live agents; the trend-agreement stand-asides are correct. The pullback rule
+the agents would need (stall at SMA20 or the 23.6% retracement) differs from `trend-pullback`, but
+tuning it after reading these results would make this period in-sample. Longer timeframes, where
+cost is a smaller share of the stop, are the next thing to test, on fresh data.
+
 ## Writing a rule
 
 A rule is a pure function of the bars it is shown:
