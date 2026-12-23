@@ -1167,10 +1167,19 @@ serve(async (req) => {
           for (const pos of syncGate.positions) {
              const posId = pos.id;
               if (!knownMap.has(posId)) {
-                 console.log(`[Position Manager] Reverse-Sync: Found orphaned broker trade ${posId} (${pos.symbol}). Recovering...`);
-                 // Recover the trade in the database
-                 await supabase.from("user_trades").update({ status: "OPEN", open_price: pos.openPrice || null }).eq("meta_api_order_id", posId);
-                 
+                 // A broker position no active row tracks. Re-open it only if the platform placed it
+                 // (a user_trades row carries its ID, e.g. one wrongly marked closed); a position
+                 // opened by hand has no row and is left alone.
+                 const { data: recovered } = await supabase.from("user_trades")
+                   .update({ status: "OPEN", open_price: pos.openPrice || null })
+                   .eq("meta_api_order_id", posId)
+                   .select("id");
+                 if (!recovered || recovered.length === 0) {
+                    console.log(`[Position Manager] Reverse-Sync: broker position ${posId} (${pos.symbol}) was not placed by the platform (manual trade); left alone.`);
+                    continue;
+                 }
+                 console.log(`[Position Manager] Reverse-Sync: platform trade ${posId} (${pos.symbol}) is open at the broker but was not marked open; re-opened it in user_trades.`);
+
                  // Fetch the recovered trade to manage it in this cycle
                  const { data: recoveredTrade } = await supabase
                    .from("user_trades")
