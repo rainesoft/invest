@@ -6,6 +6,21 @@
 // its final values. The closed bars can then be served from the cache. In any other case the
 // caller fetches live.
 
+/**
+ * Can a cached series stand in for live data (the fallback after a failed live fetch)? Its newest
+ * row must be the bar forming now. Then every earlier row was written, or overwritten, after it
+ * closed, so its values are final. A newest row that is the last closed bar may have been written
+ * while it was still forming (23 Dec 11:31: an 11:00 XAUUSD bar with a quarter of its volume), so
+ * it is not served. Non-crypto markets are closed at the weekend, so up to 72h is accepted then.
+ */
+export function cacheIsCurrent(symbol: string, barMs: number, latestTs: number, now: Date = new Date()): boolean {
+  const age = now.getTime() - latestTs;
+  if (!Number.isFinite(age) || age < 0) return false;
+  const day = now.getUTCDay();
+  if ((day === 0 || day === 6) && !/BTC|ETH|XRP|SOL|ADA/.test(symbol)) return age < 72 * 3_600_000;
+  return age < barMs;
+}
+
 export interface CachedBarRow {
   ts: string;
   o: number | string;
