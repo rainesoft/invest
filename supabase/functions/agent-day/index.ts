@@ -745,6 +745,8 @@ serve(async (req) => {
                 .in("symbol", group || [symbol])
                 .eq("timeframe", "1d")
                 .in("status", ["ACTIVE", "APPROVED", "PUBLISHED", "PENDING_APPROVAL"])
+                // A shadow daily row (e.g. rule-signals) is not a live swing position.
+                .eq("edge_shadow", false)
                 .order("created_at", { ascending: false })
                 .limit(1);
 
@@ -1024,7 +1026,7 @@ serve(async (req) => {
 
             sendEvent({ type: 'progress', message: `[Pre-AI Guard] Validating global signal constraints for ${symbol}...` });
             const candidateSide = (snapshot.trend_alignment?.startsWith('BULLISH') || snapshot.htf_trend === 'BULLISH') ? 'LONG' : ((snapshot.trend_alignment?.startsWith('BEARISH') || snapshot.htf_trend === 'BEARISH') ? 'SHORT' : undefined);
-            const riskValidation = await validateGlobalSignal(supabase, symbol, snapshot, isManual, candidateSide);
+            const riskValidation = await validateGlobalSignal(supabase, symbol, snapshot, isManual, candidateSide, "agent-day");
             if (!riskValidation.valid) {
               console.log(`[Pre-AI Guard] REJECTED ${symbol}: ${riskValidation.reason}`);
               sendEvent({ type: 'progress', message: `[Pre-AI Guard] Skipped ${symbol}: Exposure constraints violated.` });
@@ -1105,7 +1107,7 @@ serve(async (req) => {
               if (!blockReason && permittedSide) {
                 // Any agent, either side on this symbol, or the same side on a correlated symbol.
                 const live = await fetchLiveSignals(supabase, concentrationSymbols(symbol)).catch(() => []);
-                const concentrated = concentrationBlock({ symbol, side: permittedSide }, live);
+                const concentrated = concentrationBlock({ symbol, side: permittedSide, source: "agent-day" }, live);
                 if (concentrated) blockReason = `Concentration limit: ${concentrated}.`;
               }
               if (blockReason) {

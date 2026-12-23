@@ -210,6 +210,8 @@ serve(async (req) => {
       .from("trade_opportunities")
       .select("id, symbol, side, created_at")
       .eq("status", "PENDING_APPROVAL")
+      // Shadow rows wait for no review: resolve-outcomes scores them at their own time limit.
+      .eq("edge_shadow", false)
       .lte("created_at", twentyFourHoursAgoIso);
 
     if (stalePendingApproval && stalePendingApproval.length > 0) {
@@ -528,6 +530,8 @@ serve(async (req) => {
       .from("trade_opportunities")
       .select("id, symbol, side, created_at")
       .eq("status", "PENDING_APPROVAL")
+      // Shadow rows are not in the approval queue: never rejected, pruned or counted here.
+      .eq("edge_shadow", false)
       .order("created_at", { ascending: false });
 
     if (pendingApprovalOpps && pendingApprovalOpps.length > 0) {
