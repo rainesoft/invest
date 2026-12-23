@@ -9,7 +9,8 @@ import {
   fetchLiveSignals,
 } from "../../../packages/strategy/signal-discipline.ts";
 import { fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
-import { donchianBreakout } from "../../../packages/backtest/setups.ts";
+import { donchianBreakout, withTrend } from "../../../packages/backtest/setups.ts";
+import type { StrategyContext } from "../../../packages/backtest/types.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 
 /**
@@ -28,12 +29,42 @@ import { safeEqual } from "../../../packages/core/auth.ts";
  * resolve-outcomes scores every row either way.
  *
  * One open signal per symbol, as in the backtest: a symbol with an unscored rule signal is skipped.
+ *
+ * Body `{"timeframe":"4h"}` runs the 4h variant instead (docs/Backtesting.md, research log,
+ * 2026-12-23: `donchian-breakout+trend` on 4h, 218 out-of-sample trades, +0.34R, t 2.7 pooled, not
+ * yet through the gate). Same channel, stop, target and time limit, plus the 50/200 EMA trend
+ * filter, source "rule-donchian-4h". It is a shadow test only: never published or traded, whatever
+ * its record, until a separate change says otherwise.
  */
 
-const SOURCE = "rule-donchian";
 const DAY_MS = 86_400_000;
 const DEFAULT_SYMBOLS = ["XAUUSD", "XAGUSD", "BTCUSD", "ETHUSD"];
 const TTL_BARS = 60;
+
+interface Variant {
+  source: string;
+  barMs: number;
+  /** Bars to fetch: enough for the 200 EMA (and its 20-bar slope) when the trend filter is on. */
+  fetchBars: number;
+  minBars: number;
+  trend: boolean;
+  /** Whether the edge gate may publish it. False keeps every signal in shadow. */
+  publishable: boolean;
+  setupType: string;
+  barLabel: string;
+  channelLabel: string;
+}
+
+const VARIANTS: Record<string, Variant> = {
+  "1d": {
+    source: "rule-donchian", barMs: DAY_MS, fetchBars: 300, minBars: 100, trend: false, publishable: true,
+    setupType: "DONCHIAN_BREAKOUT", barLabel: "Daily", channelLabel: "55-day",
+  },
+  "4h": {
+    source: "rule-donchian-4h", barMs: 4 * 3_600_000, fetchBars: 500, minBars: 260, trend: true, publishable: false,
+    setupType: "DONCHIAN_BREAKOUT_TREND", barLabel: "4h", channelLabel: "55-bar 4h",
+  },
+};
 
 serve(async (req) => {
   const url = Deno.env.get("SUPABASE_URL");
@@ -50,22 +81,32 @@ serve(async (req) => {
     ? body.symbols.map((s: unknown) => String(s).toUpperCase()).filter((s: string) => /^[A-Z0-9._]{2,20}$/.test(s))
     : DEFAULT_SYMBOLS;
 
+  const timeframe = typeof body?.timeframe === "string" ? body.timeframe.toLowerCase() : "1d";
+  const variant = VARIANTS[timeframe];
+  if (!variant) return json({ ok: false, error: `Unsupported timeframe ${timeframe}` }, 400);
+  const SOURCE = variant.source;
+  // Exactly the backtested rules (packages/backtest/setups.ts): 55-bar channel, 2 ATR stop, 3R
+  // target, 60-bar time limit; the 4h variant adds withTrend. Keep these in step with the backtest
+  // so the live record measures the rule that was tested.
+  const breakout = (ctx: StrategyContext) => donchianBreakout(ctx, 55, 2, 3, TTL_BARS);
+  const rule = variant.trend ? withTrend(breakout) : breakout;
+
   const supabase = createClient(url, key, { db: { schema: "invest" } });
   const results: Record<string, string> = {};
 
   for (const symbol of symbols) {
     try {
-      const all = await fetchPaperBars(symbol, "1d", 300, supabase);
-      const bars = closedBars(all, DAY_MS);
-      if (bars.length < 100) {
-        results[symbol] = `skipped: only ${bars.length} closed daily bars`;
+      const all = await fetchPaperBars(symbol, timeframe, variant.fetchBars, supabase);
+      const bars = closedBars(all, variant.barMs);
+      if (bars.length < variant.minBars) {
+        results[symbol] = `skipped: only ${bars.length} closed ${timeframe} bars`;
         continue;
       }
 
-      // Cache the closed daily bars so resolve-outcomes can score the signal later. Existing rows
-      // are kept (first-seen values), new days are added.
+      // Cache the closed bars so resolve-outcomes can score the signal later. Existing rows are
+      // kept (first-seen values), new bars are added.
       const rows = bars.slice(-30).map((b) => ({
-        symbol, timeframe: "1d", ts: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, revision: 0, hash: `${b.t}_${b.o}_${b.c}`,
+        symbol, timeframe, ts: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, revision: 0, hash: `${b.t}_${b.o}_${b.c}`,
       }));
       const { error: cacheErr } = await supabase.from("market_data_pti")
         .upsert(rows, { onConflict: "symbol,timeframe,ts", ignoreDuplicates: true });
@@ -79,30 +120,34 @@ serve(async (req) => {
       }
 
       const last = bars[bars.length - 1];
-      // Exactly the backtested variant (docs/Gap Analysis.md, Step 2, "1d Donchian breakout": 108
-      // trades, +0.57R, t 3.2 pooled): 55-day channel, 2 ATR stop, 3R target, 60-bar time limit, no
-      // trend filter. Keep these in step with packages/backtest/setups.ts so the live record
-      // measures the rule that was tested.
-      const signal = donchianBreakout({ symbol, timeframe: "1d", index: bars.length - 1, bars }, 55, 2, 3, TTL_BARS);
+      // 1d: the backtested daily variant (docs/Gap Analysis.md, Step 2, "1d Donchian breakout": 108
+      // trades, +0.57R, t 3.2 pooled), no trend filter. 4h: with the trend filter (see the header).
+      const signal = rule({ symbol, timeframe, index: bars.length - 1, bars });
+      const barTime = timeframe === "1d" ? last.t.slice(0, 10) : last.t.slice(0, 16);
       if (!signal) {
-        results[symbol] = `no signal (close ${last.c} on ${last.t.slice(0, 10)})`;
+        results[symbol] = `no signal (close ${last.c} on ${barTime})`;
         continue;
       }
 
       // Publication policy, then concentration: one published idea per symbol and per
       // correlated group and side, from any agent. Fails closed (shadow) if the check errors.
       // A failed read of the live record is not "no record": it keeps the signal in shadow.
-      let statsError: string | null = null;
-      const stats = await fetchSegmentStats(supabase, { source: SOURCE, symbol, timeframe: "1d", side: signal.side })
-        .catch((e) => { statsError = (e as Error).message; return null; });
-      const gate = publishDecision(
-        stats,
-        publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
-        { source: SOURCE, symbol, timeframe: "1d" },
-      );
-      const edge = statsError
-        ? { ...gate, publish: false, reason: `Live record could not be read (${statsError}); kept in shadow.` }
-        : gate;
+      let edge: { publish: boolean; verdict: string; reason: string };
+      if (!variant.publishable) {
+        edge = { publish: false, verdict: "SHADOW_TEST", reason: `Shadow test of the ${timeframe} breakout; never published or traded.` };
+      } else {
+        let statsError: string | null = null;
+        const stats = await fetchSegmentStats(supabase, { source: SOURCE, symbol, timeframe, side: signal.side })
+          .catch((e) => { statsError = (e as Error).message; return null; });
+        const gate = publishDecision(
+          stats,
+          publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
+          { source: SOURCE, symbol, timeframe },
+        );
+        edge = statsError
+          ? { ...gate, publish: false, reason: `Live record could not be read (${statsError}); kept in shadow.` }
+          : gate;
+      }
       let concentration: string | null = null;
       if (edge.publish) {
         concentration = await fetchLiveSignals(supabase, concentrationSymbols(symbol))
@@ -113,11 +158,11 @@ serve(async (req) => {
       const shadowReason = concentration ? `Concentration: ${concentration}. Kept in shadow.` : edge.reason;
 
       const risk = Math.abs(signal.entry - signal.stop);
-      const date = last.t.slice(0, 10);
       const level = signal.side === "LONG" ? "high" : "low";
-      const plan = `Daily close ${signal.entry} on ${date} broke the 55-day ${level} (breakout ${signal.side}) | ` +
-        `Stop ${signal.stop} (2 x ATR) | Target ${signal.takeProfit} (3 x the risk) | ` +
-        `Closed after ${TTL_BARS} daily bars if neither level is hit`;
+      const withTrendNote = variant.trend ? ", with the 50/200 EMA trend" : "";
+      const plan = `${variant.barLabel} close ${signal.entry} on ${barTime} broke the ${variant.channelLabel} ${level} ` +
+        `(breakout ${signal.side}${withTrendNote}) | Stop ${signal.stop} (2 x ATR) | Target ${signal.takeProfit} (3 x the risk) | ` +
+        `Closed after ${TTL_BARS} ${timeframe === "1d" ? "daily" : timeframe} bars if neither level is hit`;
       // Tier label: telegram-broadcast sends only S/A-tier rows. A published rule signal is A-Tier
       // because it comes from a fixed rule that cleared the backtest screen for this symbol
       // (RULE_TREND_SYMBOLS); S-Tier is not used for rule signals.
@@ -129,17 +174,17 @@ serve(async (req) => {
       const { data: row, error } = await supabase.from("trade_opportunities").insert({
         symbol,
         side: signal.side,
-        timeframe: "1d",
+        timeframe,
         // APPROVED is what publishes (published_at trigger, Telegram); shadow rows wait unpublished.
         status: publish ? "APPROVED" : "PENDING_APPROVAL",
         edge_shadow: !publish,
         source: SOURCE,
-        setup_type: "DONCHIAN_BREAKOUT",
+        setup_type: variant.setupType,
         entry_plan_json: { price: signal.entry, order_type: "MARKET", max_holding_bars: TTL_BARS, signal_bar: last.t },
         stop_plan_json: { stop: signal.stop, initial: signal.stop },
         take_profit_json: { tp: signal.takeProfit, tp2: signal.takeProfit },
         ai_summary: aiSummary,
-        ai_risks: publish ? "Fixed daily trend rule (rule-signals)" : shadowReason,
+        ai_risks: publish ? `Fixed ${timeframe} trend rule (rule-signals)` : shadowReason,
         risk_summary: `Risk ${risk.toFixed(4)} per unit`,
       }).select("id").single();
       if (error || !row) throw new Error(error?.message ?? "insert failed");
@@ -151,7 +196,7 @@ serve(async (req) => {
         entity_id: row.id,
         payload_json: {
           symbol, side: signal.side, entry: signal.entry, stop: signal.stop, take_profit: signal.takeProfit,
-          signal_bar: last.t, verdict: edge.verdict, reason: publish ? edge.reason : shadowReason,
+          timeframe, source: SOURCE, signal_bar: last.t, verdict: edge.verdict, reason: publish ? edge.reason : shadowReason,
         },
       });
       results[symbol] = `${publish ? "published" : "shadow"} ${signal.side} ${signal.entry} (id ${row.id}): ${publish ? edge.reason : shadowReason}`;
@@ -160,8 +205,8 @@ serve(async (req) => {
     }
   }
 
-  console.log(`[rule-signals] ${JSON.stringify(results)}`);
-  return json({ ok: true, results });
+  console.log(`[rule-signals] ${timeframe} ${JSON.stringify(results)}`);
+  return json({ ok: true, timeframe, results });
 });
 
 function json(body: unknown, status = 200): Response {

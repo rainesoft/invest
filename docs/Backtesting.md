@@ -150,6 +150,10 @@ XAUUSD, XAGUSD, BTCUSD and ETHUSD; 30m and 1h on 2 years, 4h and 1d on 8 years (
 Conclusion: `donchian-breakout+trend` on 4h/1d for metals and crypto is the only candidate so far.
 Next step: run it unchanged as a shadow signal (recorded and scored, never traded) to collect
 genuinely out-of-sample trades before any live use.
+It runs as `rule-signals` with `{"timeframe":"4h"}` (source `rule-donchian-4h`, cron
+`invest-rule-signals-4h`), always in shadow. On this history, the live 499-bar window and the full
+history give the same signal on over 99% of bars, never the opposite side. Its live record is
+`signal_segment_performance` where `source = 'rule-donchian-4h'`.
 
 ## Writing a rule
 
