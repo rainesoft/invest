@@ -110,6 +110,26 @@ the agents would need (stall at SMA20 or the 23.6% retracement) differs from `tr
 tuning it after reading these results would make this period in-sample. Longer timeframes, where
 cost is a smaller share of the stop, are the next thing to test, on fresh data.
 
+**2026-12-23: forex majors, 4h and 1d** ([run 51289765305](https://github.com/rainesoft/invest/actions/runs/51289765305)).
+Same seven majors, 8 years (2018-12-26 to 2026-12-23: 10,293 bars of 4h and 2,495 of 1d per
+symbol), no bars upserted, setups unchanged. "Fresh" here means timeframes no rule had been graded
+on: `fetch-history.ts` only downloads the most recent N years, so the out-of-sample 30% (about 2.4
+years) overlaps the out-of-sample period of the 30m/1h run above.
+
+- **Passed the gate: 0 of 112** setup × market runs.
+- Costs shrink with the timeframe: median cost 0.10R a trade on 4h and 0.04R on 1d (0.35–0.5R on
+  30m). Random entries: −0.03R on 4h (break-even), −0.10R on 1d.
+- Every setup is negative pooled and none beats random. `trend-pullback`: 4h 525 trades, −0.17R,
+  t −2.3; 1d 126 trades, −0.13R, t −1.0. The least bad is `range-fade` 4h (−0.06R).
+- 19 of 112 single-market runs are positive, about what chance gives; the best t is 1.7, and most
+  have too few trades (EURUSD 1d `sr-flip-retest+trend`: 13).
+- Daily forex stops (120–280 pips, $12–28 at 0.01 lot) would not fit a $583 account at 1% risk
+  even with an edge.
+
+Conclusion: no setup in `setups.ts` has an edge on the forex majors at 30m, 1h, 4h or 1d. Low
+cost alone does not make these rules work. A new idea needs its own pre-registered test before it
+goes near live trading.
+
 ## Writing a rule
 
 A rule is a pure function of the bars it is shown:
