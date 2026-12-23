@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { insertAuditLog } from "../core/audit.ts";
 import { fetchFirstCandles } from "./candle-fetch.ts";
-import { closedBarsFromCache } from "./bar-cache.ts";
+import { cacheIsCurrent, closedBarsFromCache } from "./bar-cache.ts";
 
 function getEnv(name: string): string | undefined {
   const _Deno = (globalThis as any).Deno;
@@ -374,19 +374,9 @@ export function timeframeMs(timeframe: string): number | null {
   return null;
 }
 
-/**
- * Is a cached series recent enough to stand in for live data? Its newest bar
- * must be the forming bar or the last closed one (opened less than two bar
- * lengths ago), so a decision never runs on a candle that closed hours ago.
- * Non-crypto markets are closed at the weekend, so up to 72h is accepted then.
- */
+/** Is a cached series current enough to stand in for live data? See `cacheIsCurrent` (bar-cache.ts). */
 function cacheIsFresh(symbol: string, timeframe: string, latestTs: number): boolean {
-  const age = Date.now() - latestTs;
-  const day = new Date().getUTCDay();
-  const isCryptoSym = /BTC|ETH|XRP|SOL|ADA/.test(symbol);
-  if ((day === 0 || day === 6) && !isCryptoSym) return age < 72 * 3_600_000;
-  const barMs = timeframeMs(timeframe) ?? 3_600_000;
-  return age < 2 * barMs + 5 * 60_000;
+  return cacheIsCurrent(symbol, timeframeMs(timeframe) ?? 3_600_000, latestTs);
 }
 
 /**
@@ -395,7 +385,8 @@ function cacheIsFresh(symbol: string, timeframe: string, latestTs: number): bool
  * When MetaApi credentials are set, live candles come first: the cache used to
  * be read first and accepted 30m bars up to 4h old (daily bars up to 48h), so
  * most runs re-scored stale candles. The cache is now only a fallback when the
- * live fetch fails, and only if it still holds the last closed bar.
+ * live fetch fails, and only if its newest row is the bar forming now (so the
+ * closed bars before it are final); otherwise the symbol gets no bars this run.
  */
 export async function fetchPaperBars(
   symbol: string,
