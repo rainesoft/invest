@@ -4,7 +4,7 @@ import { SupabaseClient as BaseSupabaseClient } from "npm:@supabase/supabase-js@
 // deno-lint-ignore no-explicit-any
 type SupabaseClient = BaseSupabaseClient<any, any, any>;
 import { LogicContext } from "./indicators.ts";
-import { parseMasterRiskSettings, type MasterRiskSettings } from "./master-risk.ts";
+import { heatBudget, parseMasterRiskSettings, type MasterRiskSettings } from "./master-risk.ts";
 export type { MasterRiskSettings } from "./master-risk.ts";
 import { llmToolDecision, hasLlmKey } from "../core/llm/index.ts";
 
@@ -665,15 +665,15 @@ export async function validateAggregateCommittedHeat(
     .eq("is_master_account", true)
     .maybeSingle();
 
-  // Fail closed: an unreadable setting means no trade. A missing master row uses the agents'
-  // default capital (signal-validation math only; agent-trade sizes from live broker equity).
+  // Fail closed: an unreadable setting, a missing master row or a bad capital means no trade.
   if (settingsError) {
     return { valid: false, reason: "Risk Check Failed: Could not read master risk settings for aggregate heat" };
   }
-
-  const capital = Number(masterSettings?.portfolio_capital) || DEFAULT_PORTFOLIO_CAPITAL;
-  const heatPct = Number(masterSettings?.max_portfolio_heat_pct) || maxGlobalHeatPct;
-  const maxAllowedHeatUsd = capital * Math.min(heatPct, maxGlobalHeatPct);
+  const budget = heatBudget(masterSettings, maxGlobalHeatPct);
+  if (!budget.ok) {
+    return { valid: false, reason: budget.reason };
+  }
+  const { capital, heatPct, maxAllowedHeatUsd } = budget;
 
   // Query all active and pending user trades
   const { data: activeTrades, error: tradesError } = await supabase
