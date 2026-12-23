@@ -9,6 +9,9 @@ import {
   newTradeStatus,
   parseExecutionProvider,
   placeOrder,
+  placeRawOrder,
+  decimalsFor,
+  resolveBrokerSymbol,
   type MetaApiConfig,
   type OrderInput,
 } from "../../../packages/execution/metaapi-orders.ts";
@@ -37,6 +40,7 @@ import {
   sumOpenRisk,
 } from "../../../packages/risk/execution-guards.ts";
 import { agentEquity, manualFloatingPnl } from "../../../packages/risk/drawdown-baseline.ts";
+import { ownerClientId, ownerOrderBody, ownerRiskPct, validateOwnerOrder } from "../../../packages/risk/owner-order.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 import { insertAuditLogSafe, type AuditEntry } from "../../../packages/core/audit.ts";
@@ -64,9 +68,10 @@ interface WebhookPayload {
   table?: "trade_opportunities";
   record?: any;
   old_record?: any;
-  action?: "MANUAL_EXECUTION" | "RUNNER_HANDOFF" | "MANAGE_POSITIONS" | "WEEKEND_DEFENSE" | "AUTO_EJECT" | "MODIFY_ORDER" | "EXECUTE_PENDING" | "PROCESS_RETRIES";
+  action?: "MANUAL_EXECUTION" | "OWNER_ORDER" | "RUNNER_HANDOFF" | "MANAGE_POSITIONS" | "WEEKEND_DEFENSE" | "AUTO_EJECT" | "MODIFY_ORDER" | "EXECUTE_PENDING" | "PROCESS_RETRIES";
   user_id?: string;
   opportunity_id?: string;
+  order?: any;
 }
 
 // Never throws: agent-trade keeps going when an audit write fails.
@@ -646,6 +651,69 @@ async function executePendingOrders(supabase: any) {
   return { status: "success", evaluated: pendingTrades.length, executed: executedCount };
 }
 
+/**
+ * OWNER_ORDER: one pending order for the owner on the master broker account. Limits are in
+ * packages/risk/owner-order.ts (SL and TP required, at most 0.1 lots, loss at the stop at most
+ * OWNER_MAX_RISK_PCT of broker equity, 3% by default and never above 5%, expiry within 24h). The
+ * agents' open-risk cap still applies: their open legs plus this order stay within 6% of equity.
+ * The order is not written to user_trades: it is the owner's trade, so the position manager leaves
+ * it alone and the drawdown ledger counts it as manual. Every attempt is audited.
+ */
+async function handleOwnerOrder(supabase: any, payload: WebhookPayload): Promise<Response> {
+  const reply = (status: number, body: Record<string, unknown>) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const audit = (action: string, payload_json: Record<string, unknown>) =>
+    insertAuditLog(supabase, { actor_type: "USER", actor_id: payload.user_id, action, entity_type: "broker_order", payload_json });
+  const refuse = async (reason: string, status = 400) => {
+    await audit("OWNER_ORDER_REJECTED", { reason, request: payload.order ?? null });
+    return reply(status, { ok: false, reason });
+  };
+
+  if (!payload.user_id) return await refuse("user_id is required");
+  const { data: master, error: masterErr } = await supabase
+    .from("user_risk_settings").select("user_id, is_master_account")
+    .eq("user_id", payload.user_id).eq("is_master_account", true).maybeSingle();
+  if (masterErr) return await refuse(`master account could not be read (${masterErr.message})`, 503);
+  if (!master) return await refuse("only the master account owner can place owner orders", 403);
+
+  const account = await readBrokerAccount(metaApiConfig());
+  if (!account.ok) return await refuse(`broker equity could not be read (${account.reason})`, 503);
+
+  const verdict = validateOwnerOrder(payload.order ?? {}, account.equity, { maxRiskPct: ownerRiskPct(Deno.env.get("OWNER_MAX_RISK_PCT")) });
+  if (!verdict.ok) return await refuse(verdict.reason);
+  const order = verdict.order;
+
+  const { data: legs, error: legsErr } = await supabase
+    .from("user_trades").select("user_id, status, risk_amount").in("status", [...ACTIVE_TRADE_STATUSES]);
+  if (legsErr || !legs) return await refuse(`open risk could not be read (${legsErr?.message ?? "no data"})`, 503);
+  const openCap = openRiskCheck(sumOpenRisk(legs, { liveOnly: true }), order.riskUsd, account.equity);
+  if (!openCap.ok) return await refuse(openCap.reason);
+
+  let symbols: string[];
+  try {
+    symbols = await fetchBrokerSymbols(metaApiConfig());
+  } catch (e: any) {
+    return await refuse(`broker symbols could not be read (${e?.message ?? e})`, 503);
+  }
+  const brokerSymbol = resolveBrokerSymbol(order.symbol, symbols);
+  if (!brokerSymbol) return await refuse(`the broker account does not offer ${order.symbol}`);
+
+  const clientId = ownerClientId(crypto.randomUUID());
+  const body = ownerOrderBody(order, brokerSymbol, clientId, decimalsFor(order.symbol));
+  const result = await placeRawOrder(metaApiConfig(), body);
+  const record = { order, equity: account.equity, client_id: clientId, broker_symbol: brokerSymbol };
+  if (!result.ok) {
+    await audit("OWNER_ORDER_FAILED", { ...record, error: result.error, unconfirmed: result.unconfirmed });
+    if (result.unconfirmed) {
+      await notifyTelegram(`🚨 <b>CHECK BROKER:</b> owner ${order.symbol} ${order.side} ${order.kind} (${order.volume} lots) may be at the broker (${clientId}).`);
+    }
+    return reply(502, { ok: false, reason: result.error, unconfirmed: result.unconfirmed, client_id: clientId });
+  }
+  await audit("OWNER_ORDER_PLACED", { ...record, ticket: result.ticket, pending: result.pending });
+  console.log(`[Owner Order] ${order.side} ${order.kind} ${order.volume} ${order.symbol} @ ${order.entry}, SL ${order.stopLoss}, TP ${order.takeProfit}, risk $${order.riskUsd}, ticket ${result.ticket}.`);
+  return reply(200, { ok: true, ticket: result.ticket, pending: result.pending, client_id: clientId, order });
+}
+
 async function processRetryQueue(_supabase: any) {
   // meta_api_retry_queue was deprecated and dropped in migration 20260822000001_metaapi_cleanup.sql
   // in favor of zero-latency MT5 VPS execution architecture.
@@ -696,7 +764,7 @@ serve(async (req) => {
       // A signed-in user may only run a manual trade for themselves, and only if
       // they are an admin. Every other action, and any database webhook payload,
       // needs the cron secret, the webhook secret or the service role key.
-      if (payload.action !== "MANUAL_EXECUTION" || payload.type || payload.record) {
+      if ((payload.action !== "MANUAL_EXECUTION" && payload.action !== "OWNER_ORDER") || payload.type || payload.record) {
         return new Response("Forbidden: action not allowed for user sessions", { status: 403 });
       }
       if (payload.user_id !== user.id) {
@@ -716,6 +784,10 @@ serve(async (req) => {
     if (!autoTrading && !isDefensiveAction) {
       console.log("[Agent Guard] Skipped: Auto-trading is disabled.");
       return new Response(JSON.stringify({ ok: true, message: "Auto-trading is paused" }), { headers: { "content-type": "application/json" } });
+    }
+
+    if (payload.action === "OWNER_ORDER") {
+      return await handleOwnerOrder(supabase, payload);
     }
 
     // --- AUTO-EJECT LOGIC (Signal Invalidation Webhook) ---

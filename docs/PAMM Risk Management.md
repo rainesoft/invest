@@ -401,3 +401,27 @@ Policy for using the numbers:
 The model learns only from the history it is given. It cannot foresee a regime the strategy has never
 traded, a broker failure, or liquidity gaps larger than any in the sample. It complements the hard
 breakers in §6 and §8; it does not replace them.
+
+## Owner orders (`agent-trade` action `OWNER_ORDER`)
+
+The owner can place their own pending orders on the master broker account through `agent-trade`,
+without the agents' signal pipeline. Limits in code (`packages/risk/owner-order.ts`):
+
+- pending orders only: `SELL`/`BUY` with `LIMIT` or `STOP`; both a stop loss and a take profit;
+- 0.01 to 0.1 lots; take profit at least as far from entry as the stop;
+- loss at the stop at most `OWNER_MAX_RISK_PCT` of live broker equity (3% by default, never above 5%);
+- the agents' open legs plus this order within the 6% open-risk cap;
+- an expiry no more than 24 hours ahead; the auto-trading kill switch still applies.
+
+Callers: the cron secret or the service role key, or the owner's own session (admin JWT with a
+matching `user_id`). The `user_id` must be the master account's. Body:
+
+```json
+{ "action": "OWNER_ORDER", "user_id": "<master user id>",
+  "order": { "symbol": "XAUUSD", "side": "SELL", "order_type": "STOP", "volume": 0.01,
+             "entry": 3580, "stop_loss": 3592, "take_profit": 3556, "expires_at": "2026-12-23T20:00:00Z" } }
+```
+
+Owner orders are not written to `user_trades`. They are the owner's trades: the position manager
+leaves them alone and the drawdown ledger counts their result as manual. Each attempt is audited as
+`OWNER_ORDER_PLACED`, `OWNER_ORDER_REJECTED` or `OWNER_ORDER_FAILED`; the client id starts with `RO_`.
