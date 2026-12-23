@@ -27,3 +27,27 @@ export function parseMasterRiskSettings(row: unknown, readError?: { message?: st
   const hwm = Number(r.high_water_mark_equity);
   return { ok: true, portfolioCapital: capital, riskPerTradePct: risk, highWaterMark: Number.isFinite(hwm) && hwm > 0 ? hwm : capital };
 }
+
+export type HeatBudget =
+  | { ok: true; capital: number; heatPct: number; maxAllowedHeatUsd: number }
+  | { ok: false; reason: string };
+
+/**
+ * The aggregate committed-risk budget from the master row (portfolio_capital,
+ * max_portfolio_heat_pct). The stored heat % can only lower the cap, never raise it above
+ * maxGlobalHeatPct. A missing row or a capital that is not positive fails closed, so the
+ * budget is never worked out against a default account.
+ */
+export function heatBudget(row: unknown, maxGlobalHeatPct: number): HeatBudget {
+  if (!row || typeof row !== "object") {
+    return { ok: false, reason: "Risk Check Failed: no master account in user_risk_settings for aggregate heat" };
+  }
+  const r = row as Record<string, unknown>;
+  const capital = Number(r.portfolio_capital);
+  if (!Number.isFinite(capital) || capital <= 0) {
+    return { ok: false, reason: `Risk Check Failed: master portfolio_capital is not a positive number (${String(r.portfolio_capital)}) for aggregate heat` };
+  }
+  const stored = Number(r.max_portfolio_heat_pct);
+  const heatPct = Number.isFinite(stored) && stored > 0 ? Math.min(stored, maxGlobalHeatPct) : maxGlobalHeatPct;
+  return { ok: true, capital, heatPct, maxAllowedHeatUsd: capital * heatPct };
+}
