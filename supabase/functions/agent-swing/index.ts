@@ -10,7 +10,7 @@ import { runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { revalidateOpportunity } from "../../../packages/strategy/revalidation.ts";
 
 import { validateLevels } from "../../../packages/strategy/levels.ts";
-import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
+import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publishModeFrom, reliablyLosing } from "../../../packages/strategy/edge-gate.ts";
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fillMissingTargets } from "../../../packages/strategy/target-fill.ts";
@@ -2222,17 +2222,20 @@ serve(async (req) => {
           }
 
           // Edge gate: see packages/strategy/edge-gate.ts.
-          const edge = isManual ? null : publishDecision(
-            await fetchSegmentStats(supabase, { source: "agent-swing", symbol: symbol as string, timeframe, side: dbSide }).catch(() => null),
-            publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
-          );
+          const segmentStats = isManual ? null
+            : await fetchSegmentStats(supabase, { source: "agent-swing", symbol: symbol as string, timeframe, side: dbSide }).catch(() => null);
+          const edge = isManual ? null : publishDecision(segmentStats, publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")));
           const edgeShadow = edge ? !edge.publish : false;
           // Execute-only: a shadow S/A signal still goes to agent-trade (owner's account), unpublished.
           const execOnly = executeOnly({
             shadow: edgeShadow, isManual, confidence: Number(adjustedConfidence),
             tiers: executeTiersFrom(Deno.env.get("EXECUTE_TIERS")),
             mode: publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
+            stats: segmentStats,
           });
+          if (!isManual && edgeShadow && reliablyLosing(segmentStats)) {
+            console.log(`[Execute-only] ${symbol} ${dbSide} not sent to agent-trade: the agent-swing ${timeframe} segment is reliably losing (${segmentStats!.trades} trades, ${Number(segmentStats!.expectancy_r).toFixed(2)}R, t ${Number(segmentStats!.t_stat).toFixed(2)}). Kept as a scored shadow row.`);
+          }
 
           const approvedObj = {
               symbol: symbol as string,
