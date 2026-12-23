@@ -7,7 +7,7 @@ import { isMarketOpen, isCrypto, marketClock } from "../../../packages/core/mark
 import { correlationGroup, runPreAiGates } from "../../../packages/strategy/analyst-gates.ts";
 import { netEdge, transactionCost, slippage } from "../../../packages/strategy/index.ts";
 import { validateLevels } from "../../../packages/strategy/levels.ts";
-import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publishModeFrom } from "../../../packages/strategy/edge-gate.ts";
+import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publishModeFrom, reliablyLosing } from "../../../packages/strategy/edge-gate.ts";
 import { closedBars, trendDisagreement, orderTypeFor, netRewardRisk, repeatBlock, fetchRecentSameSideSignals, concentrationBlock, concentrationSymbols, fetchLiveSignals, MIN_NET_RR } from "../../../packages/strategy/signal-discipline.ts";
 import { timeframeMs } from "../../../packages/backtest/replay.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
@@ -2189,17 +2189,20 @@ serve(async (req) => {
 
             // Publication policy: by default only segments with a proven scored record are published;
             // the rest stay in shadow (stored and scored). See publishDecision in edge-gate.ts.
-            const edge = isManual ? null : publishDecision(
-              await fetchSegmentStats(supabase, { source: "agent-day", symbol, timeframe, side: dbSide }).catch(() => null),
-              publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
-            );
+            const segmentStats = isManual ? null
+              : await fetchSegmentStats(supabase, { source: "agent-day", symbol, timeframe, side: dbSide }).catch(() => null);
+            const edge = isManual ? null : publishDecision(segmentStats, publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")));
             const edgeShadow = edge ? !edge.publish : false;
             // Execute-only: a shadow S/A signal still goes to agent-trade (owner's account), unpublished.
             const execOnly = executeOnly({
               shadow: edgeShadow, isManual, confidence: Number(confidence_score),
               tiers: executeTiersFrom(Deno.env.get("EXECUTE_TIERS")),
               mode: publishModeFrom(Deno.env.get("SIGNAL_PUBLISH_MODE")),
+              stats: segmentStats,
             });
+            if (!isManual && edgeShadow && reliablyLosing(segmentStats)) {
+              console.log(`[Execute-only] ${symbol} ${dbSide} not sent to agent-trade: the agent-day ${timeframe} segment is reliably losing (${segmentStats!.trades} trades, ${Number(segmentStats!.expectancy_r).toFixed(2)}R, t ${Number(segmentStats!.t_stat).toFixed(2)}). Kept as a scored shadow row.`);
+            }
 
             const { data, error } = await supabase
               .from("trade_opportunities")

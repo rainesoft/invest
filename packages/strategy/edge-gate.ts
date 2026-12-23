@@ -263,14 +263,33 @@ export function tierFromConfidence(confidence: number): "S" | "A" | "B" | "C" {
   return "C";
 }
 
+/**
+ * A segment whose own record is reliably losing: at least LOSING_SEGMENT_MIN_TRADES filled trades,
+ * expectancy below zero and t <= LOSING_SEGMENT_T. Execute-only skips such a segment (added 23 Dec
+ * 2026): its S/A signals stay shadow rows, still scored, so the segment can earn its way back once
+ * t rises above the line. Fewer trades are not enough to judge (4 trades at t -2.77 is mostly noise).
+ */
+export const LOSING_SEGMENT_MIN_TRADES = 10;
+export const LOSING_SEGMENT_T = -2;
+
+export function reliablyLosing(stats: SegmentStats | null | undefined): boolean {
+  const n = Number(stats?.trades ?? 0);
+  const e = stats?.expectancy_r == null ? null : Number(stats.expectancy_r);
+  const t = stats?.t_stat == null ? null : Number(stats.t_stat);
+  return n >= LOSING_SEGMENT_MIN_TRADES && e !== null && e < 0 && t !== null && t <= LOSING_SEGMENT_T;
+}
+
 export function executeOnly(opts: {
   shadow: boolean;
   isManual: boolean;
   confidence: number;
   tiers: Set<ExecuteTier>;
   mode: PublishMode;
+  /** The segment's record. Unknown (null) does not block: a failed read must not halt trading. */
+  stats?: SegmentStats | null;
 }): boolean {
   if (!opts.shadow || opts.isManual || opts.mode === "OFF" || opts.tiers.size === 0) return false;
+  if (reliablyLosing(opts.stats)) return false;
   const tier = tierFromConfidence(opts.confidence);
   return (tier === "S" || tier === "A") && opts.tiers.has(tier);
 }

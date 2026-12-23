@@ -144,3 +144,20 @@ test("executeOnly: shadow S/A executes, everything else does not", () => {
   assert.equal(executeOnly({ ...base, tiers: executeTiersFrom("") }), false, "unset = off");
   assert.equal(executeOnly({ ...base, tiers: executeTiersFrom("S") }), false, "A not enabled");
 });
+
+import { reliablyLosing } from "./edge-gate.ts";
+
+test("executeOnly: an S/A signal from a reliably losing segment is not executed", () => {
+  const base = { shadow: true, isManual: false, confidence: 85, tiers: executeTiersFrom("S,A"), mode: "EVIDENCE" as const };
+  const losing = { trades: 12, expectancy_r: -0.5, t_stat: -2.4 };
+  assert.equal(reliablyLosing(losing), true);
+  assert.equal(executeOnly({ ...base, stats: losing }), false);
+  // 23 Dec 2026: agent-day XAUUSD 30m SHORT, 4 trades at -0.69R, t -2.77. Too few to judge.
+  assert.equal(executeOnly({ ...base, stats: { trades: 4, expectancy_r: -0.69, t_stat: -2.77 } }), true);
+  // Negative but not reliably so, or positive: still executes.
+  assert.equal(executeOnly({ ...base, stats: { trades: 40, expectancy_r: -0.1, t_stat: -1.2 } }), true);
+  assert.equal(executeOnly({ ...base, stats: { trades: 40, expectancy_r: 0.2, t_stat: 2.5 } }), true);
+  // No record, or a failed read: does not block.
+  assert.equal(executeOnly({ ...base, stats: null }), true);
+  assert.equal(executeOnly({ ...base, stats: { trades: 12, expectancy_r: -0.5, t_stat: null } }), true);
+});
