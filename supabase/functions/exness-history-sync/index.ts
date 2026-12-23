@@ -4,7 +4,11 @@ import { isVpsActive, modifyPosition, parseExecutionProvider } from "../../../pa
 import { withBrokerMargin } from "../../../packages/core/treasury.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { insertSystemAuditLog, type SystemAuditEntry } from "../../../packages/core/audit.ts";
-import { readBrokerList, reconcileBroker, type BrokerReconciliation } from "../../../packages/execution/broker-reads.ts";
+import { readBrokerList, readHistoryDeals, reconcileBroker, type BrokerReconciliation } from "../../../packages/execution/broker-reads.ts";
+import { nonAgentChange, shiftBaselines, type LedgerCursor } from "../../../packages/risk/drawdown-baseline.ts";
+
+/** system_settings key: where the drawdown ledger stopped reading broker deals. */
+const LEDGER_CURSOR_KEY = "drawdown_ledger_cursor";
 
 const baseUrl = Deno.env.get("META_API_BASE_URL") || "https://mt-client-api-v1.london.agiliumtrade.ai";
 
@@ -62,7 +66,7 @@ serve(async (req) => {
         if (reportedBalance > 0) {
           const { data: masterAccounts } = await supabase
             .from("user_risk_settings")
-            .select("id, user_id, portfolio_capital, daily_starting_equity, high_water_mark_equity")
+            .select("id, user_id, portfolio_capital, daily_starting_equity, high_water_mark_equity, updated_at")
             .eq("is_master_account", true);
 
           if (masterAccounts && masterAccounts.length > 0) {
@@ -71,24 +75,68 @@ serve(async (req) => {
               const capitalDelta = reportedBalance - prevCapital;
 
               if (Math.abs(capitalDelta) >= 0.01) {
+                // Capital follows the broker balance. The drawdown baselines move only with the
+                // agents' results: manual trades and deposits/withdrawals shift them by the same
+                // amount (packages/risk/drawdown-baseline.ts). If the deals or the agents' position
+                // IDs cannot be read, nothing is changed this sweep: the next one retries, so the
+                // capital never moves without its baselines.
+                const cfg = { token: masterToken, accountId: masterAccountId, baseUrl };
+                const { data: cursorRow, error: cursorErr } = await supabase
+                  .from("system_settings").select("value").eq("key", LEDGER_CURSOR_KEY).maybeSingle();
+                const stored = cursorRow?.value as LedgerCursor | undefined;
+                // First pass: start from the last time this row changed, the best record of when
+                // the capital was last set.
+                const cursor: LedgerCursor = stored && typeof stored.time === "string"
+                  ? { time: stored.time, ids: Array.isArray(stored.ids) ? stored.ids.map(String) : [] }
+                  : { time: new Date(master.updated_at ?? Date.now() - 15 * 60_000).toISOString(), ids: [] };
+                const [dealsRead, agentIdsRead] = await Promise.all([
+                  readHistoryDeals(cfg, cursor.time, new Date(Date.now() + 60_000).toISOString()),
+                  supabase.from("user_trades").select("meta_api_order_id").not("meta_api_order_id", "is", null).limit(10000),
+                ]);
+                if (cursorErr || !dealsRead.ok || agentIdsRead.error) {
+                  const why = cursorErr?.message ?? (!dealsRead.ok ? dealsRead.reason : agentIdsRead.error?.message);
+                  console.warn(`[History Sync] Balance moved by ${capitalDelta.toFixed(2)} but the drawdown ledger could not be read (${why}); capital and baselines left for the next sweep.`);
+                  continue;
+                }
+                const agentIds = new Set<string>((agentIdsRead.data ?? []).map((r: any) => String(r.meta_api_order_id)));
+                const change = nonAgentChange(dealsRead.items, agentIds, cursor);
+
                 const currentDailyStart = Number(master.daily_starting_equity || prevCapital);
                 const currentHwm = Number(master.high_water_mark_equity || prevCapital);
+                const next = shiftBaselines({ dailyStart: currentDailyStart, hwm: currentHwm }, change.shift, reportedBalance);
 
-                // Step up daily starting equity on deposits
-                const updatedDailyStart = reportedBalance > currentDailyStart ? reportedBalance : currentDailyStart;
-                const updatedHwm = Math.max(currentHwm, reportedBalance);
-
-                await supabase
+                const { error: updErr } = await supabase
                   .from("user_risk_settings")
                   .update({
                     portfolio_capital: reportedBalance,
-                    daily_starting_equity: updatedDailyStart,
-                    high_water_mark_equity: updatedHwm,
+                    daily_starting_equity: next.dailyStart,
+                    high_water_mark_equity: next.hwm,
                     updated_at: nowIso,
                   })
                   .eq("id", master.id);
+                if (updErr) {
+                  console.error(`[History Sync] Capital update failed: ${updErr.message}`);
+                  continue;
+                }
+                const { error: curErr } = await supabase
+                  .from("system_settings").upsert({ key: LEDGER_CURSOR_KEY, value: change.cursor });
+                if (curErr) {
+                  // Without the cursor the same deals would shift the baselines again: undo.
+                  console.error(`[History Sync] Ledger cursor write failed (${curErr.message}); restoring the previous capital and baselines.`);
+                  await supabase.from("user_risk_settings").update({
+                    portfolio_capital: prevCapital,
+                    daily_starting_equity: master.daily_starting_equity,
+                    high_water_mark_equity: master.high_water_mark_equity,
+                  }).eq("id", master.id);
+                  continue;
+                }
 
-                if (Math.abs(capitalDelta) >= 1.00) {
+                if (Math.abs(capitalDelta) >= 1.00 || Math.abs(change.shift) >= 1.00) {
+                  const parts = [
+                    change.agentDeals ? `agent trades ${change.agent.toFixed(2)}` : null,
+                    change.manualDeals ? `manual trades ${change.manual.toFixed(2)}` : null,
+                    change.balanceDeals ? `deposits/withdrawals ${change.balanceOps.toFixed(2)}` : null,
+                  ].filter(Boolean).join(", ");
                   await insertAudit(supabase, {
                     action: "BROKER_BALANCE_AUTO_SYNC",
                     entity_type: "user_risk_settings",
@@ -98,13 +146,21 @@ serve(async (req) => {
                       previous_capital: prevCapital,
                       new_capital: reportedBalance,
                       delta: Number(capitalDelta.toFixed(2)),
+                      agent_pnl: change.agent,
+                      manual_pnl: change.manual,
+                      balance_ops: change.balanceOps,
+                      baseline_shift: change.shift,
+                      previous_daily_start: currentDailyStart,
+                      daily_start: next.dailyStart,
+                      previous_hwm: currentHwm,
+                      hwm: next.hwm,
                       equity: reportedEquity,
                       free_margin: reportedFreeMargin,
                       source: "METAAPI_POLL",
-                      reason: capitalDelta > 0 ? "Deposit / Realized Profit Detected" : "Withdrawal / Realized Loss Reconciled",
+                      reason: parts ? `Balance change: ${parts}. Baselines moved by the non-agent part.` : "Balance change with no new deals",
                     },
                   });
-                  console.log(`[History Sync] Auto-synced Master Account ${master.user_id.slice(0, 8)} Capital from $${prevCapital.toFixed(2)} to $${reportedBalance.toFixed(2)} (Delta: $${capitalDelta.toFixed(2)})`);
+                  console.log(`[History Sync] Master capital ${prevCapital.toFixed(2)} -> ${reportedBalance.toFixed(2)}; baselines moved by ${change.shift.toFixed(2)} (${parts || "no new deals"}).`);
                 }
               }
             }
@@ -324,29 +380,9 @@ serve(async (req) => {
           .update(updateData)
           .eq("id", trade.id);
 
-        // --- DRAWDOWN BREAKER: UPDATE PORTFOLIO CAPITAL & HWM ---
-        // Only the master account: the database keeps customer capital equal to their wallet balance.
-        const { data: userRisk } = await supabase
-          .from("user_risk_settings")
-          .select("portfolio_capital, high_water_mark_equity")
-          .eq("user_id", trade.user_id)
-          .eq("is_master_account", true)
-          .maybeSingle();
-          
-        if (userRisk) {
-            const newCapital = Number(userRisk.portfolio_capital) + userProfitUsd;
-            const newHighWaterMark = Math.max(Number(userRisk.high_water_mark_equity) || 0, newCapital);
-            
-            await supabase
-              .from("user_risk_settings")
-              .update({
-                  portfolio_capital: newCapital,
-                  high_water_mark_equity: newHighWaterMark
-              })
-              .eq("user_id", trade.user_id);
-              
-            console.log(`[History Sync] Updated User ${trade.user_id} Capital to $${newCapital.toFixed(2)}. HWM: $${newHighWaterMark.toFixed(2)}`);
-        }
+        // Master capital and the drawdown baselines are not changed here: the balance sync at the
+        // top of every sweep sets capital from the broker balance and moves the baselines (adding
+        // the profit here as well counted it twice). Customer capital follows their wallet balance.
 
         resolvedTrades.push({ id: trade.id, finalStatus });
 

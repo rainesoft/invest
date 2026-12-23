@@ -67,6 +67,16 @@ Each investor or vault participant has an independent record in the `user_risk_s
 | `max_daily_drawdown_pct` | `numeric` | `0.05` (5%) | Maximum intraday loss threshold relative to the 5 PM NY baseline equity. |
 | `high_water_mark_equity` | `numeric` | `0` | Tracks peak equity. Resetting updates baseline to current capital. |
 | `daily_starting_equity` | `numeric` | `0` | Snapshot of capital at 5:00 PM NY reset cycle. |
+
+**Master account: manual trades are outside the drawdown limits.** The owner also trades the master
+broker account by hand. `portfolio_capital` follows the broker balance, but `exness-history-sync`
+moves `high_water_mark_equity` and `daily_starting_equity` by the result of every deal on a position
+the platform did not open, and by every deposit, withdrawal or other balance operation
+(`packages/risk/drawdown-baseline.ts`, cursor in `system_settings.drawdown_ledger_cursor`). Only the
+agents' own trades count as drawdown or a new high. `agent-trade` sizes and checks the limits on broker
+equity without the floating P&L of manual positions; the account-wide open-risk cap still uses raw
+equity. If deals or positions cannot be read, the sync waits for the next sweep and `agent-trade` uses
+raw equity, so a failed read never loosens a limit.
 | `max_volume_per_trade` | `numeric` | `0.05` | Hard lot speed limit on physical trade volume per position. |
 | `max_spread_points` | `numeric` | `50` | Maximum allowable broker spread before aborting order dispatch. |
 | `auto_trade_enabled` | `boolean` | `true` | Enables/pauses automated PAMM routing for this user. |

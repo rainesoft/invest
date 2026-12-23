@@ -72,6 +72,19 @@ export async function readBrokerList(cfg: MetaApiConfig, path: "/positions" | "/
   }
 }
 
+/**
+ * Read the account's history deals between two times. Errors come back as `ok: false`, never
+ * thrown, and never as an empty list.
+ */
+export async function readHistoryDeals(cfg: MetaApiConfig, fromIso: string, toIso: string): Promise<ListRead> {
+  try {
+    const res = await get(cfg, `/history-deals/time/${fromIso}/${toIso}`);
+    return classifyListRead(res.status, res.ok ? await readJson(res) : undefined);
+  } catch (e: any) {
+    return { ok: false, reason: e?.message ?? String(e) };
+  }
+}
+
 export type AccountRead =
   | { ok: true; equity: number; balance: number | null; freeMargin: number | null }
   | { ok: false; reason: string };
