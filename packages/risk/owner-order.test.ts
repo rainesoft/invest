@@ -61,3 +61,13 @@ test("builds the MetaApi pending order with both SL and TP and an expiry", () =>
   assert.ok(String(body.clientId).length <= METAAPI_ID_COMMENT_MAX);
   assert.equal("comment" in body, false);
 });
+
+test("a JPY cross needs a USDJPY rate and is sized with it", () => {
+  const order = { symbol: "GBPJPY", side: "SELL", order_type: "LIMIT", volume: 0.01, entry: 208.55, stop_loss: 209.8, take_profit: 206.12, expires_at: "2026-12-25T10:00:00Z" };
+  const at = { now: new Date("2026-12-24T10:40:00Z") };
+  assert.equal(validateOwnerOrder(order, 644.02, at).ok, false, "no USDJPY rate");
+  const v = validateOwnerOrder(order, 644.02, { ...at, usdjpy: 161.977 });
+  assert.ok(v.ok);
+  // 1.25 yen x 1,000 GBP = 1,250 JPY = $7.72 at 161.977.
+  assert.ok(Math.abs((v as any).order.riskUsd - 7.72) < 0.02);
+});

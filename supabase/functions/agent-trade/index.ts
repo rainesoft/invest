@@ -679,7 +679,20 @@ async function handleOwnerOrder(supabase: any, payload: WebhookPayload): Promise
   const account = await readBrokerAccount(metaApiConfig());
   if (!account.ok) return await refuse(`broker equity could not be read (${account.reason})`, 503);
 
-  const verdict = validateOwnerOrder(payload.order ?? {}, account.equity, { maxRiskPct: ownerRiskPct(Deno.env.get("OWNER_MAX_RISK_PCT")) });
+  // JPY-quoted symbols are valued in dollars through USDJPY. Use the latest stored bar if it is
+  // under 6 hours old; otherwise pass null and validateOwnerOrder rejects the JPY order.
+  let usdjpy: number | null = null;
+  try {
+    const { data: uj } = await supabase
+      .from("market_data_pti").select("c, ts").eq("symbol", "USDJPY")
+      .order("ts", { ascending: false }).limit(1).maybeSingle();
+    const ageMs = uj ? Date.now() - new Date(uj.ts).getTime() : Infinity;
+    if (uj && Number(uj.c) > 0 && ageMs < 6 * 3_600_000) usdjpy = Number(uj.c);
+  } catch (_) { /* leave null */ }
+  const verdict = validateOwnerOrder(payload.order ?? {}, account.equity, {
+    maxRiskPct: ownerRiskPct(Deno.env.get("OWNER_MAX_RISK_PCT")),
+    usdjpy,
+  });
   if (!verdict.ok) return await refuse(verdict.reason);
   const order = verdict.order;
 
