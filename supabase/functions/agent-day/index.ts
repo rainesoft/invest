@@ -1046,7 +1046,10 @@ serve(async (req) => {
             }
 
             // --- CENTRAL BANK INTERVENTION & SOVEREIGN YIELD VETO ---
-            const cbValidation = await validateCentralBankIntervention(supabase, symbol, (snapshot.trend_alignment?.startsWith('BULLISH') ? 'LONG' : (snapshot.trend_alignment?.startsWith('BEARISH') ? 'SHORT' : 'LONG')));
+            // Checked only when the 30m trend has a direction. In CHOP there is no side to veto (trend
+            // agreement stands aside below); defaulting to LONG blocked USDJPY hourly on 23-24 Dec 2026.
+            const cbSide = snapshot.trend_alignment?.startsWith('BULLISH') ? 'LONG' : snapshot.trend_alignment?.startsWith('BEARISH') ? 'SHORT' : null;
+            const cbValidation = cbSide ? await validateCentralBankIntervention(supabase, symbol, cbSide) : { valid: true as const };
             if (!cbValidation.valid) {
               console.log(`[Pre-AI Guard] REJECTED ${symbol}: ${cbValidation.reason}`);
               sendEvent({ type: 'progress', message: `[Pre-AI Guard] Skipped ${symbol}: Central Bank Intervention lockout.` });

@@ -6,6 +6,7 @@ type SupabaseClient = BaseSupabaseClient<any, any, any>;
 import { LogicContext } from "./indicators.ts";
 import { heatBudget, parseMasterRiskSettings, type MasterRiskSettings } from "./master-risk.ts";
 import { blocksCandidate } from "./signal-discipline.ts";
+import { interventionRegime, quoteHeadline } from "./intervention-regime.ts";
 export type { MasterRiskSettings } from "./master-risk.ts";
 import { llmToolDecision, hasLlmKey } from "../core/llm/index.ts";
 
@@ -908,55 +909,40 @@ export async function validateCentralBankIntervention(
       }
     }
 
-    const combinedNews = textSources.join(" ").toLowerCase();
+    // Each pattern is matched within one headline at a time (packages/strategy/intervention-regime.ts).
+    const regime = interventionRegime(textSources);
 
-    // Specific Central Bank Intervention Patterns:
-    // A. JPY Intervention (BOJ / Ministry of Finance defending Yen)
-    const isJpyIntervention = 
-      /bank of japan.*interven/i.test(combinedNews) ||
-      /yen.*intervention/i.test(combinedNews) ||
-      /boj.*rate hike/i.test(combinedNews) ||
-      /kanda.*intervention/i.test(combinedNews) ||
-      /mof.*currency intervention/i.test(combinedNews) ||
-      /japan.*currency.*warn/i.test(combinedNews);
-
-    if (isJpyIntervention && decomp) {
-      // JPY is Bullish (Strengthening) during active intervention
-      // If JPY is Quote (e.g. USDJPY, EURJPY, GBPJPY): LONG = Short JPY (Opposes intervention!), SHORT = Long JPY (Aligns)
+    // A. JPY intervention (BoJ / Ministry of Finance defending the yen): the yen strengthens.
+    // JPY quote (USDJPY, EURJPY, GBPJPY): LONG sells yen against the intervention.
+    if (regime.jpy && decomp) {
+      const quoted = quoteHeadline(regime.jpy);
       if (decomp.quote === "JPY" && isLong) {
         return {
           valid: false,
-          reason: `REJECTED: Active Bank of Japan currency intervention regime detected. Going LONG on ${symbol} opposes sovereign Yen defense.`
+          reason: `REJECTED: Bank of Japan currency intervention reported ("${quoted}"). Going LONG on ${symbol} opposes the yen defense.`
         };
       }
       if (decomp.base === "JPY" && !isLong) {
         return {
           valid: false,
-          reason: `REJECTED: Active Bank of Japan currency intervention regime detected. Going SHORT on ${symbol} opposes sovereign Yen defense.`
+          reason: `REJECTED: Bank of Japan currency intervention reported ("${quoted}"). Going SHORT on ${symbol} opposes the yen defense.`
         };
       }
     }
 
-    // B. CHF Intervention (SNB FX Intervention)
-    const isChfIntervention = /snb.*interven/i.test(combinedNews) || /swiss national bank.*interven/i.test(combinedNews);
-    if (isChfIntervention && decomp) {
-      if (decomp.quote === "CHF" && isLong) {
-        return {
-          valid: false,
-          reason: `REJECTED: Active SNB currency intervention regime detected. Proposed ${symbol} ${side} opposes sovereign CHF flows.`
-        };
-      }
-    }
-
-    // C. Gold / Metals vs Hawkish Fed Yield Surge
-    const isHawkishFedSurge = 
-      (/hawkish fed/i.test(combinedNews) || /higher for longer/i.test(combinedNews) || /yield surge/i.test(combinedNews) || /rate hike expected/i.test(combinedNews)) &&
-      !(/dovish fed/i.test(combinedNews) || /rate cut/i.test(combinedNews));
-
-    if (isHawkishFedSurge && (symbol.includes("XAU") || symbol.includes("XAG")) && isLong) {
+    // B. CHF intervention (SNB)
+    if (regime.chf && decomp && decomp.quote === "CHF" && isLong) {
       return {
         valid: false,
-        reason: `REJECTED: Active Hawkish Fed & Treasury Yield Surge regime detected. Going LONG on precious metals (${symbol}) opposes macro sovereign rate flow.`
+        reason: `REJECTED: SNB currency intervention reported ("${quoteHeadline(regime.chf)}"). Proposed ${symbol} ${side} opposes CHF flows.`
+      };
+    }
+
+    // C. Gold / metals vs a hawkish Fed and rising yields
+    if (regime.hawkishFed && (symbol.includes("XAU") || symbol.includes("XAG")) && isLong) {
+      return {
+        valid: false,
+        reason: `REJECTED: Hawkish Fed and rising yields reported ("${quoteHeadline(regime.hawkishFed)}"). Going LONG on precious metals (${symbol}) opposes the rate flow.`
       };
     }
 
