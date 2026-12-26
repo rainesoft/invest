@@ -271,6 +271,26 @@ export async function placeRawOrder(cfg: MetaApiConfig, body: Record<string, any
   return { ok: false, error: `UNCONFIRMED, check the broker account (${body.clientId}): ${why}`, unconfirmed: true };
 }
 
+/**
+ * Cancel a pending order. Success when MetaApi accepts ORDER_CANCEL, or when the order is already
+ * gone (404 on GET /orders/{id}). A 5xx is re-checked the same way before it counts as a failure.
+ */
+export async function cancelPendingOrder(cfg: MetaApiConfig, orderId: string): Promise<{ ok: boolean; alreadyGone?: boolean; error?: string }> {
+  let why = "";
+  try {
+    const { error } = await sendTrade(cfg, { actionType: "ORDER_CANCEL", orderId });
+    if (!error) return { ok: true };
+    why = error;
+  } catch (e: any) {
+    why = e.message;
+  }
+  try {
+    const res = await request(cfg, `/orders/${orderId}`);
+    if (res.status === 404) return { ok: true, alreadyGone: true };
+  } catch { /* reported below */ }
+  return { ok: false, error: why || "cancel not confirmed" };
+}
+
 export async function closePosition(cfg: MetaApiConfig, positionId: string): Promise<{ ok: boolean; error?: string }> {
   try {
     const { error } = await sendTrade(cfg, { actionType: "POSITION_CLOSE_ID", positionId });

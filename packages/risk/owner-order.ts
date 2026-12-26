@@ -141,3 +141,23 @@ export function ownerOrderBody(o: OwnerOrder, brokerSymbol: string, clientId: st
     clientId,
   };
 }
+
+/**
+ * OWNER_CANCEL (26 Dec 2026): which pending order the owner may cancel. Only an order that an
+ * OWNER_ORDER_PLACED audit row recorded (so never an agent's order or a manual broker order), and
+ * only while the broker still lists it as a pending order.
+ */
+export function ownerCancelTarget(
+  orderId: unknown,
+  placedTickets: string[],
+  brokerOrders: Array<Record<string, any>>,
+): { ok: true; order: Record<string, any> } | { ok: false; reason: string; gone?: boolean } {
+  const id = String(orderId ?? "").trim();
+  if (!/^\d+$/.test(id)) return { ok: false, reason: "order_id must be the broker's numeric order ticket" };
+  if (!placedTickets.includes(id)) {
+    return { ok: false, reason: `order ${id} was not placed by an owner order, so it is not cancelled here` };
+  }
+  const order = brokerOrders.find((o) => String(o?.id) === id);
+  if (!order) return { ok: false, reason: `order ${id} is no longer pending at the broker`, gone: true };
+  return { ok: true, order };
+}
