@@ -425,3 +425,11 @@ matching `user_id`). The `user_id` must be the master account's. Body:
 Owner orders are not written to `user_trades`. They are the owner's trades: the position manager
 leaves them alone and the drawdown ledger counts their result as manual. Each attempt is audited as
 `OWNER_ORDER_PLACED`, `OWNER_ORDER_REJECTED` or `OWNER_ORDER_FAILED`; the client id starts with `RO_`.
+
+**Cancelling (`OWNER_CANCEL`, 26 Dec 2026).** `{ "action": "OWNER_CANCEL", "user_id": ..., "order_id": "<ticket>" }`
+cancels one pending order, and only one that an `OWNER_ORDER_PLACED` audit row recorded, so an
+agent's order or one placed by hand at the broker is never touched (`ownerCancelTarget`). It runs
+even while auto-trading is paused, because it only removes exposure. Audited as
+`OWNER_ORDER_CANCELLED` (with the broker's expiration type and time), `OWNER_CANCEL_REJECTED` or
+`OWNER_CANCEL_FAILED`. Added after GBPJPY sell limit 648294831, sent with a 25 Dec 10:00 UTC expiry,
+was still pending at the broker on 26 Dec.

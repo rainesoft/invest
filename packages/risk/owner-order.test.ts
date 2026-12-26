@@ -71,3 +71,25 @@ test("a JPY cross needs a USDJPY rate and is sized with it", () => {
   // 1.25 yen x 1,000 GBP = 1,250 JPY = $7.72 at 161.977.
   assert.ok(Math.abs((v as any).order.riskUsd - 7.72) < 0.02);
 });
+
+import { ownerCancelTarget } from "./owner-order.ts";
+
+test("owner cancel: only an owner-placed order that is still pending", () => {
+  const broker = [
+    { id: "648294831", type: "ORDER_TYPE_SELL_LIMIT", symbol: "GBPJPY", volume: 0.01 },
+    { id: "700000001", type: "ORDER_TYPE_BUY_LIMIT", symbol: "EURUSD", volume: 0.02 },
+  ];
+  const placed = ["648294831"];
+  const ok = ownerCancelTarget("648294831", placed, broker);
+  assert.ok(ok.ok);
+  assert.equal((ok as any).order.symbol, "GBPJPY");
+  // An order the owner action never placed (an agent's or a manual one) is refused.
+  assert.equal(ownerCancelTarget("700000001", placed, broker).ok, false);
+  // Gone at the broker: refused, and flagged as gone.
+  const gone = ownerCancelTarget("648294831", placed, [broker[1]]);
+  assert.equal(gone.ok, false);
+  assert.equal((gone as any).gone, true);
+  // Not a ticket.
+  assert.equal(ownerCancelTarget("RO_abc", placed, broker).ok, false);
+  assert.equal(ownerCancelTarget(undefined, placed, broker).ok, false);
+});

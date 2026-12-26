@@ -13,8 +13,7 @@ import {
   decimalsFor,
   resolveBrokerSymbol,
   type MetaApiConfig,
-  type OrderInput,
-} from "../../../packages/execution/metaapi-orders.ts";
+  type OrderInput, cancelPendingOrder } from "../../../packages/execution/metaapi-orders.ts";
 import {
   brokerProfit,
   readBrokerList,
@@ -40,7 +39,7 @@ import {
   sumOpenRisk,
 } from "../../../packages/risk/execution-guards.ts";
 import { agentEquity, manualFloatingPnl } from "../../../packages/risk/drawdown-baseline.ts";
-import { ownerClientId, ownerOrderBody, ownerRiskPct, validateOwnerOrder } from "../../../packages/risk/owner-order.ts";
+import { ownerCancelTarget, ownerClientId, ownerOrderBody, ownerRiskPct, validateOwnerOrder } from "../../../packages/risk/owner-order.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendTelegramMessage } from "../../../packages/core/telegram.ts";
 import { insertAuditLogSafe, type AuditEntry } from "../../../packages/core/audit.ts";
@@ -68,7 +67,7 @@ interface WebhookPayload {
   table?: "trade_opportunities";
   record?: any;
   old_record?: any;
-  action?: "MANUAL_EXECUTION" | "OWNER_ORDER" | "RUNNER_HANDOFF" | "MANAGE_POSITIONS" | "WEEKEND_DEFENSE" | "AUTO_EJECT" | "MODIFY_ORDER" | "EXECUTE_PENDING" | "PROCESS_RETRIES";
+  action?: "MANUAL_EXECUTION" | "OWNER_ORDER" | "OWNER_CANCEL" | "RUNNER_HANDOFF" | "MANAGE_POSITIONS" | "WEEKEND_DEFENSE" | "AUTO_EJECT" | "MODIFY_ORDER" | "EXECUTE_PENDING" | "PROCESS_RETRIES";
   user_id?: string;
   opportunity_id?: string;
   order?: any;
@@ -727,6 +726,56 @@ async function handleOwnerOrder(supabase: any, payload: WebhookPayload): Promise
   return reply(200, { ok: true, ticket: result.ticket, pending: result.pending, client_id: clientId, order });
 }
 
+/**
+ * OWNER_CANCEL: cancel one pending owner order on the master broker account. Body:
+ * { action: "OWNER_CANCEL", user_id, order_id }. Allowed while auto-trading is paused (it only
+ * removes exposure). Only orders recorded by OWNER_ORDER_PLACED qualify (ownerCancelTarget).
+ * Audits OWNER_ORDER_CANCELLED, OWNER_CANCEL_REJECTED or OWNER_CANCEL_FAILED.
+ */
+async function handleOwnerCancel(supabase: any, payload: WebhookPayload): Promise<Response> {
+  const reply = (status: number, body: Record<string, unknown>) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const audit = (action: string, payload_json: Record<string, unknown>) =>
+    insertAuditLog(supabase, { actor_type: "USER", actor_id: payload.user_id, action, entity_type: "broker_order", payload_json });
+  const orderId = String((payload as any).order_id ?? "");
+  const refuse = async (reason: string, status = 400) => {
+    await audit("OWNER_CANCEL_REJECTED", { reason, order_id: orderId });
+    return reply(status, { ok: false, reason });
+  };
+
+  if (!payload.user_id) return await refuse("user_id is required");
+  const { data: master, error: masterErr } = await supabase
+    .from("user_risk_settings").select("user_id")
+    .eq("user_id", payload.user_id).eq("is_master_account", true).maybeSingle();
+  if (masterErr) return await refuse(`master account could not be read (${masterErr.message})`, 503);
+  if (!master) return await refuse("only the master account owner can cancel owner orders", 403);
+
+  const { data: placed, error: placedErr } = await supabase
+    .from("audit_log").select("payload_json").eq("action", "OWNER_ORDER_PLACED")
+    .eq("payload_json->>ticket", orderId).limit(1);
+  if (placedErr) return await refuse(`owner order history could not be read (${placedErr.message})`, 503);
+  const tickets = (placed ?? []).map((r: any) => String(r.payload_json?.ticket ?? ""));
+
+  const orders = await readBrokerList(metaApiConfig(), "/orders");
+  if (!orders.ok) return await refuse(`broker orders could not be read (${orders.reason})`, 503);
+  const target = ownerCancelTarget(orderId, tickets, orders.items);
+  if (!target.ok) return await refuse(target.reason, target.gone ? 404 : 400);
+
+  const o = target.order;
+  const record = {
+    order_id: orderId, symbol: o.symbol, type: o.type, volume: o.volume, open_price: o.openPrice,
+    expiration_type: o.expirationType ?? null, expiration_time: o.expirationTime ?? null,
+  };
+  const result = await cancelPendingOrder(metaApiConfig(), orderId);
+  if (!result.ok) {
+    await audit("OWNER_CANCEL_FAILED", { ...record, error: result.error });
+    return reply(502, { ok: false, reason: result.error, order: record });
+  }
+  await audit("OWNER_ORDER_CANCELLED", { ...record, already_gone: Boolean(result.alreadyGone) });
+  console.log(`[Owner Cancel] Cancelled ${o.type} ${o.volume} ${o.symbol} @ ${o.openPrice}, order ${orderId}.`);
+  return reply(200, { ok: true, cancelled: orderId, already_gone: Boolean(result.alreadyGone), order: record });
+}
+
 async function processRetryQueue(_supabase: any) {
   // meta_api_retry_queue was deprecated and dropped in migration 20260822000001_metaapi_cleanup.sql
   // in favor of zero-latency MT5 VPS execution architecture.
@@ -777,7 +826,7 @@ serve(async (req) => {
       // A signed-in user may only run a manual trade for themselves, and only if
       // they are an admin. Every other action, and any database webhook payload,
       // needs the cron secret, the webhook secret or the service role key.
-      if ((payload.action !== "MANUAL_EXECUTION" && payload.action !== "OWNER_ORDER") || payload.type || payload.record) {
+      if ((payload.action !== "MANUAL_EXECUTION" && payload.action !== "OWNER_ORDER" && payload.action !== "OWNER_CANCEL") || payload.type || payload.record) {
         return new Response("Forbidden: action not allowed for user sessions", { status: 403 });
       }
       if (payload.user_id !== user.id) {
@@ -791,6 +840,11 @@ serve(async (req) => {
       return new Response("Unauthorized: Missing credentials", { status: 401 });
     }
     // --- END SECURITY CHECK ---
+
+    // Cancelling an owner order only removes exposure, so it runs even while auto-trading is paused.
+    if (payload.action === "OWNER_CANCEL") {
+      return await handleOwnerCancel(supabase, payload);
+    }
 
     // Kill switch runs after authentication so unauthenticated callers learn nothing.
     const autoTrading = await isAutoTradingEnabled(supabase);
