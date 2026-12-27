@@ -4,6 +4,8 @@ import { SupabaseClient as BaseSupabaseClient } from "npm:@supabase/supabase-js@
 // deno-lint-ignore no-explicit-any
 type SupabaseClient = BaseSupabaseClient<any, any, any>;
 import { LogicContext } from "./indicators.ts";
+import { ASSET_CONTRACT_SIZES } from "./capital-fit.ts";
+export { ASSET_CONTRACT_SIZES, capitalFit, capitalFitNote, pointValueUsd, type CapitalFit } from "./capital-fit.ts";
 import { heatBudget, parseMasterRiskSettings, type MasterRiskSettings } from "./master-risk.ts";
 import { blocksCandidate } from "./signal-discipline.ts";
 import { interventionRegime, quoteHeadline } from "./intervention-regime.ts";
@@ -63,29 +65,6 @@ const CURRENCY_DECOMPOSITION: Record<string, { base: string, quote: string }> = 
   ETHUSD: { base: 'ETH', quote: 'USD' },
 };
 
-export const ASSET_CONTRACT_SIZES: Record<string, number> = {
-  XAGUSD: 5000,
-  UKOIL: 1000,
-  USOIL: 1000,
-  XAUUSD: 100,
-  US30: 1,
-  NAS100: 1,
-  SPX500: 1,
-  GER30: 1,
-  BTCUSD: 1,
-  ETHUSD: 1,
-  EURUSD: 100000,
-  GBPUSD: 100000,
-  USDJPY: 100000,
-  AUDUSD: 100000,
-  NZDUSD: 100000,
-  USDCAD: 100000,
-  USDCHF: 100000,
-  EURJPY: 100000,
-  GBPJPY: 100000,
-  CADJPY: 100000,
-  AUDJPY: 100000,
-};
 
 /** Account size the agents assume until a master account row exists in user_risk_settings. */
 export const DEFAULT_PORTFOLIO_CAPITAL = 5000;

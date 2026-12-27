@@ -12,7 +12,7 @@ import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publ
 import { closedBars, trendDisagreement, orderTypeFor, netRewardRisk, repeatBlock, fetchRecentSameSideSignals, concentrationBlock, concentrationSymbols, fetchLiveSignals, MIN_NET_RR } from "../../../packages/strategy/signal-discipline.ts";
 import { timeframeMs } from "../../../packages/backtest/replay.ts";
 import { getContextSnapshot, LogicContext, calculatePivotPoints, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
-import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
+import { validateGlobalSignal, validateCentralBankIntervention, fetchMasterRiskSettings, capitalFit, capitalFitNote, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fetchAllMacroEvents, generateMacroContext, fetchRealtimeNews, detectCentralBankEvent, detectUpcomingFedEvent, computeMacroConfidenceBoost, fetchETFFlowSentiment } from "../../../packages/core/news.ts";
 import { isAutoTradingEnabled, getTradingSymbols } from "../../../packages/core/settings.ts";
 
@@ -1443,34 +1443,8 @@ serve(async (req) => {
                   ? (snapshot.safe_long_stop_loss || (snapshot.recent_swing_low ? snapshot.recent_swing_low - 0.25 * atr : p - 1.25 * atr))
                   : (snapshot.safe_short_stop_loss || (snapshot.recent_swing_high ? snapshot.recent_swing_high + 0.25 * atr : p + 1.25 * atr));
 
-                // Check Account-Aware Stop Bound (Max equity cap at 0.01 lot) with Pullback Solver Feasibility
-                const stopBoundCheck = validateAccountStopBounds(symbol, candidateEntry, candidateSl, livePortfolioCapital, liveRiskPerTradePct);
-                if (!stopBoundCheck.valid) {
-                  const compliantCheck = solveAccountCompliantEntry(
-                    symbol,
-                    candidateSl,
-                    isBullish ? "LONG" : "SHORT",
-                    p,
-                    atr,
-                    livePortfolioCapital,
-                    liveRiskPerTradePct,
-                    0.75
-                  );
-                  if (!compliantCheck.achievable) {
-                    console.log(`[Deterministic Filter] Discarding ${symbol}: ${stopBoundCheck.reason}`);
-                    sendEvent({ type: 'progress', message: `[Deterministic Filter] ${symbol}: Stop exceeds ${(liveRiskPerTradePct * 100).toFixed(1)}% account equity cap and limit entry unachievable. Skipped LLM.` });
-                    await insertAuditLog(supabase, {
-                      actor_type: "SYSTEM",
-                      action: "REJECTED_BY_DETERMINISTIC_FILTER",
-                      entity_type: "research",
-                      payload_json: { symbol, reason: stopBoundCheck.reason },
-                    });
-                    rejections.push({ symbol, reason: stopBoundCheck.reason || "Account stop bound exceeded", layer: "Deterministic Filter" });
-                    return;
-                  } else {
-                    console.log(`[Deterministic Filter] [${symbol}] Spot stop exceeds bound, but discount Limit Entry ($${compliantCheck.compliantEntry}) is achievable (${compliantCheck.offsetAtrMultiple.toFixed(2)}x ATR). Retaining candidate for AI evaluation.`);
-                  }
-                }
+                // No account-size check here: a signal is judged on its quality. Whether an account can
+                // take it is agent-trade's decision (signal/trade separation, 27 Dec 2026).
 
                 // Check immediate opposing structural boundary / target ceiling
                 const candidateTarget = isBullish
@@ -1896,63 +1870,8 @@ serve(async (req) => {
             // Append actual math to AI rationale
             institutional_rationale += ` Execution Math: Structural target set at ${take_profit} yielding a 1:${rrRatio.toFixed(1)} Risk:Reward ratio.`;
 
-            // === ASSET-CLASS CONTRACT MULTIPLIER & MAX DOLLAR RISK GOVERNOR (3% BUDGET) ===
-            const assetContractSizes: Record<string, number> = {
-              XAGUSD: 5000,
-              UKOIL: 1000,
-              USOIL: 1000,
-              XAUUSD: 100,
-              US30: 1,
-              NAS100: 1,
-              SPX500: 1,
-              GER30: 1,
-              BTCUSD: 1,
-              EURUSD: 100000,
-              GBPUSD: 100000,
-              USDJPY: 100000,
-              AUDUSD: 100000,
-              NZDUSD: 100000,
-              USDCAD: 100000,
-              USDCHF: 100000,
-              EURJPY: 100000,
-              GBPJPY: 100000,
-            };
-            const contractSize = assetContractSizes[symbol] || 1;
-            const minLot = 0.01;
-            const maxPermissibleCapitalRisk = 45.0; // 3.0% cap on $1,500 base capital
-            
-            let pointValueUsd = contractSize;
-            if (symbol.endsWith("JPY") && snapshot.current_price > 0) {
-              pointValueUsd = contractSize / snapshot.current_price;
-            } else if (symbol === "GER30") {
-              pointValueUsd = contractSize * 1.1;
-            }
-
-            const maxAllowableStopDistance = maxPermissibleCapitalRisk / (minLot * pointValueUsd);
-            const isHighBeta = ["XAUUSD", "XAGUSD", "UKOIL", "USOIL", "BTCUSD", "ETHUSD", "US30", "NAS100", "GER30"].includes(symbol);
-            const maxPermissibleEntryOffset = isHighBeta
-              ? Math.max((snapshot.atr_14 || 1) * 0.60, snapshot.current_price * 0.008)
-              : Math.max((snapshot.atr_14 || 1) * 0.40, snapshot.current_price * 0.004);
-
-            if (maxAllowableStopDistance > 0 && risk > maxAllowableStopDistance) {
-              const rawRisk = risk * minLot * pointValueUsd;
-              const anchoredEntry = dbSide === "LONG"
-                ? Number((stop_loss + maxAllowableStopDistance).toFixed(3))
-                : Number((stop_loss - maxAllowableStopDistance).toFixed(3));
-
-              if (Math.abs(anchoredEntry - snapshot.current_price) > maxPermissibleEntryOffset) {
-                const msg = `Risk ($${rawRisk.toFixed(2)}) exceeds $${maxPermissibleCapitalRisk.toFixed(2)} cap at 0.01 lot minimum and entry offset (${Math.abs(anchoredEntry - snapshot.current_price).toFixed(3)}) exceeds dynamic ATR buffer (${maxPermissibleEntryOffset.toFixed(3)}). Setup rejected to preserve capital.`;
-                console.log(`[${symbol}] [Origination Risk Governor] REJECTED: ${msg}`);
-                sendEvent({ type: 'progress', message: `[${symbol}] REJECTED: ${msg}` });
-                rejections.push({ symbol, reason: msg, layer: "Risk Governor" });
-                return;
-              }
-
-              console.log(`[${symbol}] [Origination Risk Governor] Raw risk ($${rawRisk.toFixed(2)}) exceeds $${maxPermissibleCapitalRisk} cap. Anchoring entry to structural limit ($${entry_price} → ${anchoredEntry}).`);
-              entry_price = anchoredEntry;
-              risk = Math.abs(entry_price - stop_loss);
-              institutional_rationale += ` [Origination Risk Governor: Entry anchored to $${entry_price} within tight ATR buffer so 0.01 lot dollar risk stays strictly within 3% risk cap ($${maxPermissibleCapitalRisk.toFixed(2)})]`;
-            }
+            // Signal/trade separation (27 Dec 2026): the account size no longer rejects or moves a
+            // signal. The signal records the account it needs; agent-trade decides per account.
 
             const expectedReturnPct = Math.abs(take_profit - entry_price) / entry_price;
             
@@ -2208,6 +2127,8 @@ serve(async (req) => {
               console.log(`[Execute-only] ${symbol} ${dbSide} not sent to agent-trade: the agent-day ${timeframe} segment is reliably losing (${segmentStats!.trades} trades, ${Number(segmentStats!.expectancy_r).toFixed(2)}R, t ${Number(segmentStats!.t_stat).toFixed(2)}). Kept as a scored shadow row.`);
             }
 
+            const fit = capitalFit(symbol, entry_price, stop_loss, livePortfolioCapital, liveRiskPerTradePct);
+            console.log(`[${symbol}] [Capital Fit] 0.01 lot risks $${fit.risk_usd_min_lot} (owner cap $${fit.owner_cap_usd}); needs about $${fit.min_account_usd}.${fit.owner_fits ? "" : " The owner's account will skip it."}`);
             const { data, error } = await supabase
               .from("trade_opportunities")
               .insert({
@@ -2225,13 +2146,14 @@ serve(async (req) => {
                   max_holding_bars: 20,
                   horizon_hours: 10,
                   trading_central_levels: tcLevels,
+                  capital_fit: fit,
                 },
                 stop_plan_json: { stop: stop_loss, initial: stop_loss, atr: snapshot.atr_14 },
                 take_profit_json: { tp: finalTp2, tp1: finalTp1, tp2: finalTp2 },
                 features_json: candidateFeatures(snapshot, { side: dbSide, entry: entry_price, stop: stop_loss, target: finalTp2 }),
                 risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''}`,
                 confidence: Math.max(0, Math.min(95, Number(confidence_score) || 0)),
-                ai_summary: `${edge?.label ?? ""}${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]`,
+                ai_summary: `${edge?.label ?? ""}${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]\n\n${capitalFitNote(fit)}`,
                 ai_risks: edgeShadow ? `${execOnly ? "[EXECUTE-ONLY] " : ""}${edge!.reason}` : "Managed by AI Risk Officer",
                 model_id: modelId,
                 model_version: modelVersion,
