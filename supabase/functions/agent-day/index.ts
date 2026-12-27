@@ -1,3 +1,4 @@
+import { candidateFeatures } from "../../../packages/strategy/candidate-features.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { fetchClosedBars, fetchPaperBars, Bar, placePaperOrder, makeClientOrderId } from "../../../packages/execution/index.ts";
@@ -2227,6 +2228,7 @@ serve(async (req) => {
                 },
                 stop_plan_json: { stop: stop_loss, initial: stop_loss, atr: snapshot.atr_14 },
                 take_profit_json: { tp: finalTp2, tp1: finalTp1, tp2: finalTp2 },
+                features_json: candidateFeatures(snapshot, { side: dbSide, entry: entry_price, stop: stop_loss, target: finalTp2 }),
                 risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''}`,
                 confidence: Math.max(0, Math.min(95, Number(confidence_score) || 0)),
                 ai_summary: `${edge?.label ?? ""}${institutional_rationale}\n\n[Trading Central Adaptive Levels: Entry @ $${entry_price} (${order_type}), TP1 @ $${finalTp1}, TP2 @ $${finalTp2} (R:R 1:${tcLevels.current_rr_tp2})]`,

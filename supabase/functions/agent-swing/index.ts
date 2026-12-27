@@ -1,3 +1,4 @@
+import { candidateFeatures } from "../../../packages/strategy/candidate-features.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.108.2";
 import { fetchPaperBars, Bar } from "../../../packages/execution/index.ts";
@@ -2264,6 +2265,7 @@ serve(async (req) => {
                 tp2,
                 tp3,
               },
+              features_json: candidateFeatures(snapshot as Record<string, any>, { side: dbSide, entry, stop: sl, target: tp2 }),
               risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''} | ATR ${snapshot.atr_14}`,
               confidence: adjustedConfidence,
               ai_summary: `${edge?.label ?? ""}${aiSummary}`,
