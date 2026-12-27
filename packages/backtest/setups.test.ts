@@ -125,3 +125,47 @@ test("fetchHistory keeps the pages it has when MetaApi fails further back", asyn
   const bars = await fetchHistory("XAUUSD", "1h", { token: "t", accountId: "a", region: "london", from: new Date(end - 500 * step).toISOString(), to: new Date(end).toISOString(), fetchImpl: fake });
   assert.equal(bars.length, 50);
 });
+
+import { pullbackConfirmed, quietReversion } from "./setups.ts";
+
+const fx = (rows: number[][]): Bar[] => rows.map(([o, h, l, c], i) => bar(i, o, h, l, c));
+
+test("pullback-confirmed: trend, 1 ATR pullback to the 20 EMA, then a confirming close", () => {
+  const rows: number[][] = [];
+  let p = 1.1;
+  for (let i = 0; i < 240; i++) { const o = p; p += 0.0005; rows.push([o, p + 0.0004, o - 0.0004, p]); }
+  for (let i = 0; i < 5; i++) { const o = p; p -= 0.0012; rows.push([o, o + 0.0002, p - 0.0003, p]); }
+  const confirm = [p, p + 0.003, p - 0.0002, p + 0.0028];
+  const s = pullbackConfirmed({ symbol: "EURUSD", timeframe: "30m", index: 245, bars: fx([...rows, confirm]) });
+  assert.equal(s?.side, "LONG");
+  assert.equal(s?.setup, "PULLBACK_CONFIRMED");
+  // Target is exactly 2R.
+  assert.ok(Math.abs((s!.takeProfit - s!.entry) - 2 * (s!.entry - s!.stop)) < 1e-9);
+  // Without the confirming close (a bar that does not clear the previous high), no signal.
+  const weak = [p, p + 0.0002, p - 0.0002, p + 0.0001];
+  assert.equal(pullbackConfirmed({ symbol: "EURUSD", timeframe: "30m", index: 245, bars: fx([...rows, weak]) }), null);
+});
+
+test("quiet-reversion: only in a quiet trendless regime, back inside the 2 sd band", () => {
+  const rows: number[][] = [];
+  for (let i = 0; i < 260; i++) {
+    const amp = i < 200 ? 0.008 : 0.003; // loud, then quiet: the current ATR is in the lowest third
+    const c = 1.1 + amp * Math.sin(i / 3);
+    rows.push([c, c + amp * 0.4, c - amp * 0.4, c]);
+  }
+  const spike = [1.104, 1.1052, 1.1038, 1.105];
+  const back = [1.105, 1.1051, 1.1039, 1.104];
+  const s = quietReversion({ symbol: "EURUSD", timeframe: "30m", index: 261, bars: fx([...rows, spike, back]) });
+  assert.equal(s?.side, "SHORT");
+  assert.ok(s!.takeProfit < s!.entry && s!.stop > s!.entry);
+  // Same pattern while volatility is high (no quiet regime): no signal.
+  const loud = rows.map((r, i) => (i >= 200 ? [r[0], r[3] + 0.0032, r[3] - 0.0032, r[3]] : r));
+  assert.equal(quietReversion({ symbol: "EURUSD", timeframe: "30m", index: 261, bars: fx([...loud, spike, back]) }), null);
+});
+
+test("new setups skip when the spread is over 10% of the ATR", () => {
+  // A dead-flat EURUSD series: ATR far below 10x the 1.2-pip spread.
+  const rows = Array.from({ length: 262 }, () => [1.1, 1.10002, 1.09998, 1.1]);
+  assert.equal(pullbackConfirmed({ symbol: "EURUSD", timeframe: "30m", index: 261, bars: fx(rows) }), null);
+  assert.equal(quietReversion({ symbol: "EURUSD", timeframe: "30m", index: 261, bars: fx(rows) }), null);
+});

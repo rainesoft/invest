@@ -251,6 +251,111 @@ export function donchianBreakout(ctx: StrategyContext, channel = 55, stopAtr = 2
   return s ? { ...s, ttlBars } : null;
 }
 
+// ── Pre-registered 27 Dec 2026 (forex majors, 30m and 1h) ──────────────────────────────────
+// Written down before any run, after the 23 Dec research showed `trend-pullback` and `range-fade`
+// lose on 30m/1h forex mostly to costs. Both rules below differ from those in the ways the
+// owner's plan called for: a confirmed, shallower pullback with a cost-aware stop, and range
+// reversion only in a quiet, trendless regime where the spread is small next to the ATR.
+// Do not change a parameter after reading the results: re-test on fresh data instead.
+
+/** Spread as a fraction of ATR, from the cost table. */
+function spreadToAtr(symbol: string, price: number, atrV: number): number {
+  return costFor(symbol, price).spread / atrV;
+}
+
+/** Wilder ATR(14) at every bar (NaN before it exists). */
+function atrSeries(bars: readonly Bar[], period = 14): number[] {
+  const out = new Array<number>(bars.length).fill(NaN);
+  if (bars.length < period + 1) return out;
+  let a = 0;
+  for (let i = 1; i <= period; i++) a += trueRange(bars[i], bars[i - 1]);
+  a /= period;
+  out[period] = a;
+  for (let i = period + 1; i < bars.length; i++) {
+    a = (a * (period - 1) + trueRange(bars[i], bars[i - 1])) / period;
+    out[i] = a;
+  }
+  return out;
+}
+
+/**
+ * PULLBACK_CONFIRMED: with the 50/200 EMA trend, price pulls back at least 1 ATR from the 20-bar
+ * extreme and touches the 20 EMA within the last 6 bars; the signal bar then closes beyond the
+ * previous bar's extreme and on the trend side of the 20 EMA (the confirmation the 23 Dec
+ * `trend-pullback` lacked). Stop 0.25 ATR beyond the 6-bar pullback extreme, and at least 1 ATR
+ * from entry so the spread stays a small part of the risk. Target 2R. Skipped when the spread is
+ * more than 10% of the ATR.
+ */
+export function pullbackConfirmed(ctx: StrategyContext): Signal | null {
+  const { bars, symbol } = ctx;
+  if (bars.length < 230) return null;
+  const n = bars.length - 1;
+  const b = bars[n];
+  const prev = bars[n - 1];
+  const atrV = lastAtr(bars);
+  if (!(atrV > 0) || spreadToAtr(symbol, b.c, atrV) > 0.1) return null;
+  const closes = bars.map((x) => x.c);
+  const { trend } = emaTrend(closes);
+  const ema20 = emaSeries(closes, 20);
+  let touched = false;
+  for (let i = n - 6; i < n; i++) {
+    if (trend === "UP" && bars[i].l <= ema20[i]) touched = true;
+    if (trend === "DOWN" && bars[i].h >= ema20[i]) touched = true;
+  }
+  if (!touched) return null;
+  if (trend === "UP") {
+    const pullLow = minLow(bars, n - 6, n);
+    if (maxHigh(bars, n - 20, n - 1) - pullLow < atrV) return null;
+    if (!(b.c > prev.h && b.c > ema20[n] && b.c > b.o)) return null;
+    const stop = Math.min(pullLow - 0.25 * atrV, b.c - atrV);
+    return bracket(symbol, "LONG", b.c, stop, b.c + 2 * (b.c - stop), "PULLBACK_CONFIRMED");
+  }
+  if (trend === "DOWN") {
+    const pullHigh = maxHigh(bars, n - 6, n);
+    if (pullHigh - minLow(bars, n - 20, n - 1) < atrV) return null;
+    if (!(b.c < prev.l && b.c < ema20[n] && b.c < b.o)) return null;
+    const stop = Math.max(pullHigh + 0.25 * atrV, b.c + atrV);
+    return bracket(symbol, "SHORT", b.c, stop, b.c - 2 * (stop - b.c), "PULLBACK_CONFIRMED");
+  }
+  return null;
+}
+
+/**
+ * QUIET_REVERSION: only in a quiet, trendless regime (efficiency ratio < 0.2 over 48 bars and the
+ * current ATR in the lowest third of the last 200 bars' ATRs), with the spread at most 10% of
+ * the ATR. The previous bar closed outside the 48-bar mean +/- 2 standard deviations of closes
+ * and the signal bar closes back inside, against it. Stop 0.25 ATR beyond the 3-bar extreme;
+ * target the 48-bar mean (bracket skips it below 1.5 net R:R).
+ */
+export function quietReversion(ctx: StrategyContext): Signal | null {
+  const { bars, symbol } = ctx;
+  if (bars.length < 220) return null;
+  const n = bars.length - 1;
+  const b = bars[n];
+  const prev = bars[n - 1];
+  const atrs = atrSeries(bars);
+  const atrV = atrs[n];
+  if (!(atrV > 0) || spreadToAtr(symbol, b.c, atrV) > 0.1) return null;
+  if (!(efficiencyRatio(bars, 48) < 0.2)) return null;
+  const window = atrs.slice(n - 199, n + 1).filter(Number.isFinite).sort((x, y) => x - y);
+  if (window.length < 150 || atrV > window[Math.floor(window.length / 3)]) return null;
+  let sum = 0, sq = 0;
+  for (let i = n - 48; i < n; i++) { sum += bars[i].c; sq += bars[i].c ** 2; }
+  const mean = sum / 48;
+  const sd = Math.sqrt(Math.max(0, sq / 48 - mean ** 2));
+  if (!(sd > 0)) return null;
+  const upper = mean + 2 * sd, lower = mean - 2 * sd;
+  if (prev.c > upper && b.c < upper && b.c < b.o) {
+    const stop = maxHigh(bars, n - 2, n) + 0.25 * atrV;
+    return bracket(symbol, "SHORT", b.c, stop, mean, "QUIET_REVERSION");
+  }
+  if (prev.c < lower && b.c > lower && b.c > b.o) {
+    const stop = minLow(bars, n - 2, n) - 0.25 * atrV;
+    return bracket(symbol, "LONG", b.c, stop, mean, "QUIET_REVERSION");
+  }
+  return null;
+}
+
 /** Only take signals in the direction of the 50/200 EMA trend (a variant tested alongside each setup). */
 export function withTrend(rule: Strategy): Strategy {
   return (ctx) => {
@@ -273,4 +378,6 @@ export const SETUPS: Record<string, Strategy> = {
   "liquidity-sweep+trend": withTrend(liquiditySweep),
   "donchian-breakout": (ctx) => donchianBreakout(ctx),
   "donchian-breakout+trend": withTrend((ctx) => donchianBreakout(ctx)),
+  "pullback-confirmed": pullbackConfirmed,
+  "quiet-reversion": quietReversion,
 };

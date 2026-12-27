@@ -130,6 +130,24 @@ Conclusion: no setup in `setups.ts` has an edge on the forex majors at 30m, 1h, 
 cost alone does not make these rules work. A new idea needs its own pre-registered test before it
 goes near live trading.
 
+**2026-12-27: pre-registration, `pullback-confirmed` and `quiet-reversion` (forex majors, 30m and 1h).**
+Written into `setups.ts` before any run, with fixed parameters, to test two ideas that differ from
+the 23 Dec rules in the ways that run pointed to (costs dominated):
+
+- `pullback-confirmed`: 50/200 EMA trend; a pullback of at least 1 ATR from the 20-bar extreme that
+  touches the 20 EMA within 6 bars; a signal bar that closes beyond the previous bar's extreme on
+  the trend side of the 20 EMA. Stop 0.25 ATR beyond the pullback extreme and at least 1 ATR away;
+  target 2R.
+- `quiet-reversion`: efficiency ratio < 0.2 over 48 bars and ATR in the lowest third of the last
+  200 bars; previous close outside the 48-bar mean ± 2 sd, signal bar closes back inside against
+  it. Stop 0.25 ATR beyond the 3-bar extreme; target the 48-bar mean.
+- Both skip a bar when the spread is over 10% of the ATR, and keep the 1.5 net R:R floor.
+
+Pass mark, also fixed now: the existing go-live gate on the pooled out-of-sample trades, and a
+clear win over the random baseline. Caveat: `fetch-history.ts` downloads the most recent 2 years,
+so this out-of-sample period overlaps the 23 Dec run's. These rules were not tuned on it, but a
+pass would still need a live shadow record before going near real money.
+
 **2026-12-23: crypto and metals, 30m to 1d** ([30m/1h run 51291846254](https://github.com/rainesoft/invest/actions/runs/51291846254), [4h/1d run 51291858100](https://github.com/rainesoft/invest/actions/runs/51291858100)).
 XAUUSD, XAGUSD, BTCUSD and ETHUSD; 30m and 1h on 2 years, 4h and 1d on 8 years (2018-12-26 to
 2026-12-23); no bars upserted, setups unchanged.
