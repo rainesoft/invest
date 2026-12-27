@@ -433,3 +433,12 @@ even while auto-trading is paused, because it only removes exposure. Audited as
 `OWNER_ORDER_CANCELLED` (with the broker's expiration type and time), `OWNER_CANCEL_REJECTED` or
 `OWNER_CANCEL_FAILED`. Added after GBPJPY sell limit 648294831, sent with a 25 Dec 10:00 UTC expiry,
 was still pending at the broker on 26 Dec.
+
+## Signal and trade separation (27 Dec 2026)
+
+A **signal** is judged on its quality only: trend, structure, R:R, news, the edge gate and tier. A **trade** is one account's decision to act on it.
+
+- **agent-day and agent-swing no longer check the owner's account size.** The pre-AI stop bound, the Origination Risk Governors (agent-day's fixed $45 on $1,500, agent-swing's 2% of capital) and agent-swing's S-tier LTF drilldown routing were removed. No setup is rejected, moved or re-routed because one account is too small.
+- **Each signal records the account it needs** in `entry_plan_json.capital_fit` (`risk_usd_min_lot`, `min_account_usd`, `owner_cap_usd`, `owner_fits`, `risk_pct`), and its summary ends with a line such as "Needs an account of about $1,249 at 2% risk (0.01 lot risks $24.97)."
+- **agent-trade decides per account.** When every account is blocked (risk budget at the minimum lot, open-risk cap, drawdown breakers), the signal **stays APPROVED and published**; `trade_opportunities.execution_skip_reason` records why, and the audit row `EXECUTION_SKIPPED_NO_VOLUME` carries `signal_kept: true`. Signal-level guards in agent-trade (wrong-side stop, R:R after stop adjustment, stale price, fakeout volume) still reject the signal.
+- **An account's entry never overwrites the signal's.** When smart order sizing moves a limit entry so the minimum lot fits, it is stored as `entry_plan_json.executed_price`; `price` stays as published, and the position manager reads `executed_price` first.

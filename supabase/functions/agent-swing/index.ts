@@ -13,7 +13,7 @@ import { revalidateOpportunity } from "../../../packages/strategy/revalidation.t
 import { validateLevels } from "../../../packages/strategy/levels.ts";
 import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publishModeFrom, reliablyLosing } from "../../../packages/strategy/edge-gate.ts";
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
-import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
+import { validateGlobalSignal, validateCentralBankIntervention, fetchMasterRiskSettings, capitalFit, capitalFitNote, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fillMissingTargets } from "../../../packages/strategy/target-fill.ts";
 import { concentrationBlock, concentrationSymbols, fetchLiveSignals, swingStructuralEntry } from "../../../packages/strategy/signal-discipline.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
@@ -313,7 +313,7 @@ MACRO NOTE: If there are no major macroeconomic catalysts, treat macro sentiment
    - Scan the LTF timeframe (1H or 30m) provided in the snapshot. Find the nearest SMC Order Block (ltf_bullish_ob_nearest / ltf_bearish_ob_nearest) or FVG.
    - Anchor your Stop Loss directly behind the LTF Order Block or structural swing pivot with >= 1.0x ATR buffer.
    - LOCAL REACTION PIVOT ANCHORING (CRITICAL FOR COMMODITIES & METALS):
-     For high-point value assets (XAUUSD, UKOIL, USOIL, XAGUSD), NEVER set your Stop Loss at the macro cycle extreme (e.g. $4,626 - $4,728) when current price is hundreds of points away. Doing so generates a $300+ stop distance that violates the account capital risk cap ($45.00 on $1,500 capital at 0.01 lot).
+     For high-point value assets (XAUUSD, UKOIL, USOIL, XAGUSD), NEVER set your Stop Loss at the macro cycle extreme (e.g. $4,626 - $4,728) when current price is hundreds of points away. Doing so generates a $300+ stop that structure several levels away does not justify; anchor the stop to the nearest structure that invalidates the setup.
      Instead, anchor your Stop Loss to the IMMEDIATE LOCAL STRUCTURAL REACTION PIVOT (e.g. just above/below the local 50% or 61.8% Fib level, local D1/H4 Order Block, or recent breakdown pivot + 1.0x ATR buffer), keeping stop distance strictly within the asset's allowable cap (e.g. <= $41.00 for XAUUSD, <= $3.30 for UKOIL).
    - CRITICAL REQUIREMENT: Calculate your R:R mathematically before returning your parameters. Your TP2 MUST be at least 1.50x your Stop Loss distance. If current market price gives R:R < 1.50, calculate an optimal pullback Limit Order at the nearest Fib discount level to enforce an institutional >= 1:1.55 R:R.
    - EXACT PRICE FORMAT REQUIRED: Output suggested_entry_price, suggested_stop_loss, take_profit_1, take_profit_2, and take_profit_3.
@@ -1460,41 +1460,14 @@ serve(async (req) => {
               }
             }
 
-            // --- PRE-AI GEOMETRIC RISK:REWARD HARD GATE & ACCOUNT STOP BOUNDS ---
+            // --- PRE-AI GEOMETRIC RISK:REWARD HARD GATE ---
             if (currentPrice > 0 && fib.swing_low && fib.swing_high) {
               const isBullish = fib.direction === "BULLISH_RETRACEMENT";
               const candidateSl = isBullish
                 ? (snapshot.safe_long_stop_loss || fib.swing_low)
                 : (snapshot.safe_short_stop_loss || fib.swing_high);
 
-              // Account-Aware Dynamic Maximum Stop Bounds check with Backward Limit Solver Feasibility
-              const stopBoundCheck = validateAccountStopBounds(symbol as string, currentPrice, candidateSl, livePortfolioCapital, liveRiskPerTradePct);
-              if (!stopBoundCheck.valid) {
-                const compliantCheck = solveAccountCompliantEntry(
-                  symbol as string,
-                  candidateSl,
-                  isBullish ? "LONG" : "SHORT",
-                  currentPrice,
-                  snapshot.atr_14 || 1,
-                  livePortfolioCapital,
-                  liveRiskPerTradePct,
-                  1.50
-                );
-                if (!compliantCheck.achievable) {
-                  console.log(`[Deterministic Filter] Discarding ${symbol}: ${stopBoundCheck.reason}`);
-                  sendEvent({ type: 'progress', message: `[Deterministic Filter] ${symbol}: Stop exceeds ${(liveRiskPerTradePct * 100).toFixed(1)}% equity cap and limit entry unachievable. Skipped LLM.` });
-                  await insertAuditLog(supabase, {
-                    actor_type: "SYSTEM",
-                    action: "REJECTED_BY_DETERMINISTIC_FILTER",
-                    entity_type: "research",
-                    payload_json: { symbol, reason: stopBoundCheck.reason },
-                  });
-                  rejections.push({ symbol: symbol as string, reason: stopBoundCheck.reason || "Account stop bound exceeded", layer: "Deterministic Filter" });
-                  return;
-                } else {
-                  console.log(`[Deterministic Filter] [${symbol}] Spot stop exceeds bound, but discount Limit Entry ($${compliantCheck.compliantEntry}) is achievable (${compliantCheck.offsetAtrMultiple.toFixed(2)}x ATR). Retaining candidate for AI evaluation.`);
-                }
-              }
+              // No account-size check here (signal/trade separation, 27 Dec 2026): agent-trade decides.
 
               // Check candidate R:R against first Fibonacci extension or swing extreme
               const candidateTarget = isBullish
@@ -1983,42 +1956,9 @@ serve(async (req) => {
             console.log(`[${symbol as string}] Entry too close to live price (Dist: ${Math.abs(entryShift).toFixed(5)}). Converted to ${order_type} to prevent Error 10016. SL/TP adjusted.`);
           }
 
-          // === ORIGINATION RISK GOVERNOR ===
-          const assetContractSizes: Record<string, number> = {
-            UKOIL: 1000,
-            USOIL: 1000,
-            XAUUSD: 100,
-            XAGUSD: 5000,
-            US30: 1,
-            NAS100: 1,
-            SPX500: 1,
-            GER30: 1,
-            BTCUSD: 1,
-            EURUSD: 100000,
-            GBPUSD: 100000,
-            USDJPY: 100000,
-            AUDUSD: 100000,
-            NZDUSD: 100000,
-            USDCAD: 100000,
-            USDCHF: 100000,
-            EURJPY: 100000,
-            GBPJPY: 100000,
-          };
-          const contractSize = assetContractSizes[symbol as string] || 1;
-          const minLot = 0.01;
-          const maxPermissibleCapitalRisk = Math.max(livePortfolioCapital * liveRiskPerTradePct, 20.52); // Dynamic capital cap based on master account NAV
-          
-          let pointValueUsd = contractSize;
-          if ((symbol as string).endsWith("JPY") && currentPrice > 0) {
-            pointValueUsd = contractSize / currentPrice;
-          } else if (symbol === "GER30") {
-            pointValueUsd = contractSize * 1.1;
-          }
-
-          const maxAllowableStopDistance = maxPermissibleCapitalRisk / (minLot * pointValueUsd);
 
           // Reject a plan whose structural levels fail a check. Levels are never moved to pass the
-          // R:R floor or the account risk cap; the rejected plan is stored and returned as a
+          // R:R floor; the rejected plan is stored and returned as a
           // proposal so near misses stay visible.
           const rejectPlan = async (msg: string, layer: string) => {
             sendEvent({ type: "progress", message: `[${symbol as string}] REJECTED: ${msg}` });
@@ -2058,17 +1998,6 @@ serve(async (req) => {
             return;
           }
 
-          // The stop is structural and the entry is the model's; neither is moved to fit the cap.
-          // Position size adapts to the stop; when even the 0.01 lot minimum risks too much the
-          // setup is rejected. S-Tier setups (>= 90) go on to the final stop-bound check below,
-          // which routes them to agent-day for a tighter M30 structural stop.
-          if (maxAllowableStopDistance > 0 && Math.abs(entry - sl) > maxAllowableStopDistance && adjustedConfidence < 90) {
-            const rawRisk = Math.abs(entry - sl) * minLot * pointValueUsd;
-            const msg = `Risk ($${rawRisk.toFixed(2)}) exceeds $${maxPermissibleCapitalRisk.toFixed(2)} cap at 0.01 lot minimum; setup rejected to preserve capital.`;
-            console.log(`[${symbol as string}] [Origination Risk Governor] REJECTED: ${msg}`);
-            await rejectPlan(msg, "Risk Governor");
-            return;
-          }
 
           // === SWING INDEX & CRYPTO MARKET-TO-LIMIT CONVERTER ===
           // For high-volatility Index CFDs and wide-spread Crypto, converting market orders to 0.04x ATR limit pullbacks prevents chasing range ceilings
@@ -2170,48 +2099,10 @@ serve(async (req) => {
             evaluation.execution_parameters.suggested_stop_loss = sl;
           }
 
-          // Final Account-Aware Dynamic Maximum Stop Bounds check. The entry is not re-anchored to fit
-          // the cap: S-Tier setups route to agent-day for a tighter M30 structural stop, others are rejected.
-          const finalStopBoundCheck = validateAccountStopBounds(symbol as string, entry, sl, livePortfolioCapital, liveRiskPerTradePct);
-          if (!finalStopBoundCheck.valid) {
-            if (adjustedConfidence >= 90) {
-              console.log(`[Swing Execution Desk] [${symbol}] S-Tier setup stop exceeds the account cap at 0.01 lot. Routing to PENDING_LTF_DRILLDOWN for agent-day execution.`);
-              sendEvent({ type: "progress", message: `[${symbol as string}] S-Tier (${adjustedConfidence}%): Wide daily stop requires LTF Drilldown. Routing to agent-day.` });
-
-              const drilldownObj = {
-                symbol: symbol as string,
-                side: dbSide,
-                timeframe: timeframe.toLowerCase(),
-                status: "REJECTED",
-                source: "agent-swing",
-                entry_plan_json: { price: entry, order_type, scaled_entries: null, ltf_routing: true },
-                stop_plan_json: { stop: sl, initial: sl, atr: snapshot.atr_14 },
-                take_profit_json: { tp: tp2, tp1, tp2, tp3 },
-                ai_summary: `[SWING][${tier}][LTF Drilldown] ${safeRationale} | Routed to agent-day for tight M30 microstructure stop placement.`,
-                ai_risks: `Routed to Lower Timeframe (LTF) Drilldown: Wide daily stop distance (${Math.abs(entry - sl).toFixed(3)}) routed to M30 drilldown for account equity protection.`,
-                confidence: adjustedConfidence,
-                trace_id: traceId,
-              };
-              await supabase.from("trade_opportunities").insert(drilldownObj);
-
-              await supabase.from("market_context").insert({
-                symbol: symbol as string,
-                agent_persona: "MACRO_SWING_DRILLDOWN",
-                timeframe: "1D",
-                macro_bias: isLong ? "BULLISH" : "BEARISH",
-                narrative: `S-Tier Swing Direction (${dbSide}) confirmed by agent-swing (${adjustedConfidence}%). Daily stop too wide. agent-day should anchor tight M30 entry.`,
-                expires_at: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
-                trace_id: traceId,
-              });
-
-              rejections.push({ symbol: symbol as string, reason: "Routed to Lower Timeframe (LTF) Drilldown", layer: "Execution Desk" });
-              return;
-            } else {
-              console.log(`[Swing Execution Desk] REJECTED ${symbol}: ${finalStopBoundCheck.reason}`);
-              await rejectPlan(finalStopBoundCheck.reason || "Account stop bound exceeded", "Execution Desk");
-              return;
-            }
-          }
+          // Signal/trade separation (27 Dec 2026): the account size no longer rejects, routes or moves
+          // a swing signal. It records the account it needs; agent-trade decides per account.
+          const fit = capitalFit(symbol as string, entry, sl, livePortfolioCapital, liveRiskPerTradePct);
+          console.log(`[${symbol as string}] [Capital Fit] 0.01 lot risks $${fit.risk_usd_min_lot} (owner cap $${fit.owner_cap_usd}); needs about $${fit.min_account_usd}.${fit.owner_fits ? "" : " The owner's account will skip it."}`);
 
           // === R:R FILTER TO TARGET 2 (after every entry and stop adjustment) ===
           // A wider stop from the ATR floor is kept and the R:R re-checked; TP2 is never pushed out.
@@ -2281,6 +2172,7 @@ serve(async (req) => {
                 horizon_hours: 8,
                 horizon_days: 20,
                 trading_central_levels: tcLevels,
+                capital_fit: fit,
               },
               stop_plan_json: {
                 stop: sl,
@@ -2296,7 +2188,7 @@ serve(async (req) => {
               features_json: candidateFeatures(snapshot as Record<string, any>, { side: dbSide, entry, stop: sl, target: tp2 }),
               risk_summary: `RSI ${snapshot.rsi_14}${snapshot.rsi_divergence && snapshot.rsi_divergence !== 'NONE' ? ` | Div: ${snapshot.rsi_divergence}` : ''} | ATR ${snapshot.atr_14}`,
               confidence: adjustedConfidence,
-              ai_summary: `${edge?.label ?? ""}${aiSummary}`,
+              ai_summary: `${edge?.label ?? ""}${aiSummary} ${capitalFitNote(fit)}`,
               ai_risks: edgeShadow ? `${execOnly ? "[EXECUTE-ONLY] " : ""}${edge!.reason}` : "Managed by agent-risk",
               trace_id: traceId,
             };

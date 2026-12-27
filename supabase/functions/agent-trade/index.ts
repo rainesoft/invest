@@ -79,6 +79,29 @@ function insertAuditLog(supabase: any, entry: AuditEntry) {
 }
 
 /**
+ * Skip the trade but keep the signal: no account could take it. The signal stays APPROVED (it is
+ * still published and scored); execution_skip_reason records why the owner's account did not trade it.
+ */
+async function skipExecution(supabase: any, signal: any, reason: string, blocks: string[]) {
+  const detail = blocks.length ? `${reason} ${blocks.slice(0, 3).join("; ")}` : reason;
+  console.log(`[Execution Desk] SKIPPED (signal kept): ${signal.symbol} ${signal.side}: ${detail}`);
+  const { error } = await supabase.from("trade_opportunities")
+    .update({ execution_skip_reason: detail.slice(0, 500) })
+    .eq("id", signal.id);
+  if (error) console.error(`[Execution Desk] Could not record the skip on ${signal.id}: ${error.message}`);
+  await insertAuditLog(supabase, {
+    actor_type: "SYSTEM",
+    action: "EXECUTION_SKIPPED_NO_VOLUME",
+    entity_type: "trade_opportunity",
+    entity_id: signal.id,
+    payload_json: { symbol: signal.symbol, side: signal.side, reason, signal_kept: true, blocks: blocks.slice(0, 20) },
+  });
+  return new Response(JSON.stringify({ success: false, skipped: true, message: `Trade skipped, signal kept: ${detail}` }), {
+    status: 200, headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
  * Refuse to execute a signal: mark it REJECTED with the reason and write an audit row.
  * Used by the fail-closed risk guards, so a refusal is always visible after the fact.
  */
@@ -594,7 +617,7 @@ async function executePendingOrders(supabase: any) {
       const opp = trade.trade_opportunities;
       if (!opp || !opp.entry_plan_json) continue;
 
-      const entryPrice = opp.entry_plan_json.price || opp.entry_plan_json.entry_price || opp.entry_plan_json.limit_price;
+      const entryPrice = opp.entry_plan_json.executed_price || opp.entry_plan_json.price || opp.entry_plan_json.entry_price || opp.entry_plan_json.limit_price;
       const orderType = (opp.entry_plan_json.order_type || "").toUpperCase();
       let triggered = false;
 
@@ -1140,7 +1163,7 @@ serve(async (req) => {
        console.log(`[Runner Handoff] Intercepted +2.0R Scalp for ${trade.symbol}. Escalating to Swing Agent & Modifying Order to Break-Even.`);
        
        const opp = trade.trade_opportunities;
-       const entryPrice = opp?.entry_plan_json?.price || opp?.entry_plan_json?.entry_price || opp?.entry_plan_json?.limit_price;
+       const entryPrice = opp?.entry_plan_json?.executed_price || opp?.entry_plan_json?.price || opp?.entry_plan_json?.entry_price || opp?.entry_plan_json?.limit_price;
        
        if (!entryPrice || !trade.meta_api_order_id) {
            return new Response("Runner handoff skipped: no entry price or broker ticket", { status: 409 });
@@ -1495,7 +1518,7 @@ for (const [orderId, trade] of orderMap) {
                   // c. Ensure target is structurally aligned with trade direction
                   const currentPrice = orderData.currentPrice || ptiMap.get(trade.symbol)?.c;
                   const targetPrice = opp?.take_profit_json?.tp2 || opp?.take_profit_json?.tp;
-                  const entryPrice = opp?.entry_plan_json?.price || opp?.entry_plan_json?.suggested_entry_price;
+                  const entryPrice = opp?.entry_plan_json?.executed_price || opp?.entry_plan_json?.price || opp?.entry_plan_json?.suggested_entry_price;
                   const isLong = trade.side === "LONG" || trade.side === "BUY";
 
                   if (ageHours >= 1.0 && currentPrice && targetPrice && entryPrice) {
@@ -1547,8 +1570,8 @@ for (const [orderId, trade] of orderMap) {
                  // For VPS EXCLUSION, we bypass MetaAPI polling as the VPS EA locally manages position existence.
                  // We mock the position object with live PTI data so that AI invalidation and trailing stop math can execute.
                  const snap = ptiMap.get(trade.symbol);
-                 const currentPrice = snap?.c || (trade.trade_opportunities?.entry_plan_json?.price || 0);
-                 const entryPrice = trade.open_price || trade.trade_opportunities?.entry_plan_json?.price || currentPrice;
+                 const currentPrice = snap?.c || (trade.trade_opportunities?.entry_plan_json?.executed_price || trade.trade_opportunities?.entry_plan_json?.price || 0);
+                 const entryPrice = trade.open_price || trade.trade_opportunities?.entry_plan_json?.executed_price || trade.trade_opportunities?.entry_plan_json?.price || currentPrice;
                  const isLong = trade.side === "LONG" || trade.side === "BUY";
                  const syntheticProfit = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
 
@@ -1775,7 +1798,7 @@ for (const [orderId, trade] of orderMap) {
              }
              const profit = knownProfit;
              const currentVol = Number(position.volume) || 0.01;
-             const entryPrice = Number(trade.open_price) || Number(position.openPrice) || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
+             const entryPrice = Number(trade.open_price) || Number(position.openPrice) || opp.entry_plan_json?.executed_price || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
              
              if (profit > 0 && entryPrice) {
                  const isLong = trade.side === "LONG" || trade.side === "BUY";
@@ -1824,7 +1847,7 @@ for (const [orderId, trade] of orderMap) {
           if (isEodScalp && opp.timeframe === "30m") {
             const isCashSessionAsset = isUsEquity(trade.symbol) || isIndex(trade.symbol);
             const profit = Number(position.profit) || 0;
-            const entryPrice = opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
+            const entryPrice = opp.entry_plan_json?.executed_price || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
 
             if (profit > 0 && entryPrice) {
               const isLong = trade.side === "LONG" || trade.side === "BUY";
@@ -1880,7 +1903,7 @@ for (const [orderId, trade] of orderMap) {
 
           // --- 3. TRAILING STOP LOGIC ---
 
-          const entryPrice = Number(trade.open_price) || Number(position.openPrice) || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
+          const entryPrice = Number(trade.open_price) || Number(position.openPrice) || opp.entry_plan_json?.executed_price || opp.entry_plan_json?.price || opp.entry_plan_json?.entry_price;
           // R is measured from the stop actually sent at execution, not the agent's tighter plan (E1).
           const originalSl = riskBasisStop(opp.stop_plan_json);
           const originalTp = opp.take_profit_json?.tp;
@@ -3188,9 +3211,10 @@ for (const [orderId, trade] of orderMap) {
             riskAmount = maxPointsAtRisk * volumeStep * pointValueUsdForSymbol;
             volume = volumeStep;
 
-            // Backfill the optimized entry price into signal record and database for tracking
+            // Record the account's entry beside the signal's; the published entry is never changed
+            // by an account's size (signal/trade separation, 27 Dec 2026).
             if (signal.entry_plan_json) {
-              signal.entry_plan_json.price = optimizedEntryPrice;
+              signal.entry_plan_json.executed_price = optimizedEntryPrice;
               await supabase.from("trade_opportunities").update({
                 entry_plan_json: signal.entry_plan_json,
               }).eq("id", signal.id);
@@ -3240,7 +3264,10 @@ for (const [orderId, trade] of orderMap) {
       if (blockedByRiskManager) {
         rejectReason = `Execution Skipped: No volume allocated (risk budget or open-risk cap reached for all users).`;
       }
-      return await rejectExecution(supabase, signal, "EXECUTION_SKIPPED_NO_VOLUME", rejectReason, { blocks: blockReasons.slice(0, 20) });
+      // Signal/trade separation (27 Dec 2026): every block here is about an account (size, risk
+      // budget, open risk, drawdown), not the signal. The signal stays APPROVED and published; only
+      // the trade is skipped, with the reason recorded on the signal and in the audit log.
+      return await skipExecution(supabase, signal, rejectReason, blockReasons);
     }
 
     // The stop actually sent is the R basis for the position manager (E1). Persist it before routing.
