@@ -5,6 +5,7 @@ import { llmText, hasLlmKey } from "../../../packages/core/llm/index.ts";
 import { safeEqual } from "../../../packages/core/auth.ts";
 import { sendLongTelegramMessage } from "../../../packages/core/telegram.ts";
 import { buildCalibrationTable, calibrationMarkdown, type CalibrationTable } from "../../../packages/strategy/calibration.ts";
+import { buildEdgeModelReport, edgeModelMarkdown, type EdgeModelReport } from "../../../packages/strategy/edge-model.ts";
 
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
@@ -24,6 +25,33 @@ const TG_CHAT = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
  * table needs about 100 trades before it means anything. Read-only reporting; no signal decision
  * uses it. A win is a positive net R, as in the weekly figures.
  */
+/**
+ * Edge model over scored, filled signals that carry features_json (saved from 27 Dec 2026). Uses
+ * shadow rows too: they are scored like published ones and are the fastest way to build the
+ * sample. Read-only; inactive below MIN_EDGE_MODEL_N rows.
+ */
+async function edgeModelReport(supabase: any): Promise<EdgeModelReport | null> {
+  const { data, error } = await supabase
+    .from("trade_opportunities")
+    .select("features_json, r_multiple, created_at")
+    .not("scored_at", "is", null)
+    .not("filled_at", "is", null)
+    .not("r_multiple", "is", null)
+    .not("features_json", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(5000);
+  if (error) {
+    console.error("[Agent Post-Mortem] edge model query failed:", error.message);
+    return null;
+  }
+  return buildEdgeModelReport((data ?? []).map((r: any) => ({
+    features: r.features_json,
+    won: Number(r.r_multiple) > 0,
+    r: Number(r.r_multiple),
+    at: r.created_at,
+  })));
+}
+
 async function confidenceCalibration(supabase: any): Promise<CalibrationTable | null> {
   const { data, error } = await supabase
     .from("trade_opportunities")
@@ -218,6 +246,18 @@ serve(async (req) => {
       })),
     };
 
+    const edgeModel = await edgeModelReport(supabase).catch((e: any) => {
+      console.error("[Agent Post-Mortem] edge model failed:", e);
+      return null;
+    });
+    const edgeModelSummary = edgeModel && {
+      scored_with_features: edgeModel.n,
+      active: edgeModel.active,
+      useful: edgeModel.useful,
+      holdout_skill: edgeModel.holdoutSkill,
+      holdout_sa: edgeModel.holdoutSA,
+    };
+
     let executiveMessageSent = false;
     let croReportSent = false;
 
@@ -324,7 +364,7 @@ serve(async (req) => {
       if (hasLlmKey()) {
         const llmPayload = {
           summary: summaryPayload,
-          confidence_calibration: calibrationSummary,
+          confidence_calibration: calibrationSummary, edge_model: edgeModelSummary,
           shadow_ledger_stats: shadowStats,
           sample_opportunities: opportunities?.slice(0, 30).map((o: any) => ({
             symbol: o.symbol,
@@ -366,6 +406,9 @@ Format in clear, institutional Markdown without wrapping the entire output in co
       if (calibration) {
         await notifyTelegram(`*Confidence calibration*\n\n\`\`\`\n${calibrationMarkdown(calibration)}\n\`\`\``, "Markdown");
       }
+      if (edgeModel) {
+        await notifyTelegram(`*Edge model*\n\n\`\`\`\n${edgeModelMarkdown(edgeModel)}\n\`\`\``, "Markdown");
+      }
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -378,7 +421,7 @@ Format in clear, institutional Markdown without wrapping the entire output in co
       payload_json: {
         mode,
         summary: summaryPayload,
-        confidence_calibration: calibrationSummary,
+        confidence_calibration: calibrationSummary, edge_model: edgeModelSummary,
         executiveMessageSent,
         croReportSent,
         // Kept whether or not Telegram accepted it: the review is the week's lessons.
@@ -392,7 +435,7 @@ Format in clear, institutional Markdown without wrapping the entire output in co
         success: true,
         mode,
         summary: summaryPayload,
-        confidence_calibration: calibrationSummary,
+        confidence_calibration: calibrationSummary, edge_model: edgeModelSummary,
         executive_broadcast: executiveMessageSent,
         cro_report: croReportSent,
       }),
