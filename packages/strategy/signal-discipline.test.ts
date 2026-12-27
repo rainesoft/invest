@@ -120,3 +120,52 @@ test("concentrationBlock: another source's shadow row never blocks a live candid
   // A published row blocks every source.
   assert.match(String(concentrationBlock({ symbol: "XAUUSD", side: "SHORT", source: "agent-day" }, [{ ...shadow, edge_shadow: false }])), /still live/);
 });
+
+import { citedLevel, swingStructuralEntry } from "./signal-discipline.ts";
+
+test("swing entry keeps the cited level (the 24 Dec GBPJPY, EURUSD and USDCAD cases)", () => {
+  // GBPJPY short: price 206.80, cited 208.1-208.6 zone, stop 209.80, daily ATR 1.02 (1.6 ATR away).
+  const gj = swingStructuralEntry({ side: "SHORT", price: 206.8, stop: 209.8, dailyAtr: 1.02, modelEntry: 208.45 });
+  assert.equal(gj.kind, "LIMIT");
+  assert.equal((gj as any).entry, 208.45);
+  // EURUSD short at the 1.0717 channel line, price 1.06933.
+  const eu = swingStructuralEntry({ side: "SHORT", price: 1.06933, stop: 1.0755, dailyAtr: 0.0052, modelEntry: 1.0717 });
+  assert.deepEqual([eu.kind, (eu as any).entry], ["LIMIT", 1.0717]);
+  // USDCAD long at the 38.2% zone 1.428, price 1.43532.
+  const uc = swingStructuralEntry({ side: "LONG", price: 1.43532, stop: 1.419, dailyAtr: 0.0098, modelEntry: 1.428 });
+  assert.deepEqual([uc.kind, (uc as any).entry], ["LIMIT", 1.428]);
+});
+
+test("swing entry rejects a cited level it cannot honour, instead of going to market", () => {
+  // Wrong side: a "sell limit" below the price.
+  assert.equal(swingStructuralEntry({ side: "SHORT", price: 206.8, stop: 209.8, dailyAtr: 1, modelEntry: 205.9 }).kind, "REJECT");
+  // Beyond the stop.
+  assert.equal(swingStructuralEntry({ side: "SHORT", price: 206.8, stop: 209.8, dailyAtr: 2, modelEntry: 210.2 }).kind, "REJECT");
+  // Out of reach: 3 daily ATRs away.
+  const far = swingStructuralEntry({ side: "LONG", price: 100, stop: 90, dailyAtr: 1, modelEntry: 97 });
+  assert.equal(far.kind, "REJECT");
+  assert.match((far as any).reason, /3\.00 daily ATRs/);
+});
+
+test("swing entry: market when the model enters at the price, unless its Fibonacci level is a usable limit", () => {
+  assert.equal(swingStructuralEntry({ side: "LONG", price: 100, stop: 97, dailyAtr: 1, modelEntry: 100.05 }).kind, "MARKET");
+  const fib = swingStructuralEntry({ side: "LONG", price: 100, stop: 97, dailyAtr: 1, modelEntry: 100, fibEntryText: "61.8% retracement at $98.60" });
+  assert.deepEqual([fib.kind, (fib as any).entry], ["LIMIT", 98.6]);
+  // A Fibonacci level on the wrong side is ignored: market.
+  assert.equal(swingStructuralEntry({ side: "LONG", price: 100, stop: 97, dailyAtr: 1, modelEntry: null, fibEntryText: "38.2% at 101.2" }).kind, "MARKET");
+});
+
+test("swing entry: an LTF level refines the cited limit only when close to it", () => {
+  const near = swingStructuralEntry({ side: "SHORT", price: 206.8, stop: 209.8, dailyAtr: 1, modelEntry: 208.4, ltfLevels: [208.2, 207.0] });
+  assert.equal((near as any).entry, 208.2);
+  // 207.0 is 1.4 ATR from the cited level: it never replaces it.
+  const far = swingStructuralEntry({ side: "SHORT", price: 206.8, stop: 209.8, dailyAtr: 1, modelEntry: 208.4, ltfLevels: [207.0, null] });
+  assert.equal((far as any).entry, 208.4);
+});
+
+test("citedLevel reads the first price near the market, skipping percentages", () => {
+  assert.equal(citedLevel("61.8% retracement at $1,950.50", 2000), 1950.5);
+  assert.equal(citedLevel("38.2% zone at 1.428", 1.435), 1.428);
+  assert.equal(citedLevel("no level here", 100), null);
+  assert.equal(citedLevel("weekly 61.8%", 100), null);
+});

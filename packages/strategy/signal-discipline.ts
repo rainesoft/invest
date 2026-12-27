@@ -178,6 +178,88 @@ export function structuralLimitEntry(
   return passive && Math.abs(price - l) <= reach ? l : null;
 }
 
+/** Swing entries may rest up to this many daily ATRs from the price (20-day horizon). */
+export const SWING_ENTRY_REACH_ATR = 2;
+/** A lower-timeframe order block or FVG refines the cited level only when this close to it. */
+export const SWING_LTF_REFINE_ATR = 0.5;
+/** A model entry this close to the price is a market entry. */
+const AT_MARKET_ATR = 0.1;
+
+/** First price in a rationale string that sits within 10% of the current price (e.g. "61.8% retracement at $1.0717"). */
+export function citedLevel(text: unknown, price: number): number | null {
+  if (typeof text !== "string" || !(price > 0)) return null;
+  for (const m of text.replace(/,(?=\d{3})/g, "").matchAll(/\$?(\d+(?:\.\d+)?)(?!\s*%)/g)) {
+    const v = Number(m[1]);
+    if (v > 0 && Math.abs(v - price) / price <= 0.1) return v;
+  }
+  return null;
+}
+
+export type SwingEntry =
+  | { kind: "MARKET"; entry: number; note: string }
+  | { kind: "LIMIT"; entry: number; note: string }
+  | { kind: "REJECT"; reason: string };
+
+/**
+ * Swing entry from the structure the model cites (24 Dec 2026 finding: entries replaced the cited
+ * level while the stop stayed beyond it, so R:R collapsed; GBPJPY 206.8 against a 208.1-208.6
+ * zone, R:R 0.47). Order of preference:
+ *  1. the model's suggested entry, when it is a passive limit (below the price for a long, above
+ *     for a short), between the price and the stop, within SWING_ENTRY_REACH_ATR daily ATRs;
+ *  2. if the model gave a market entry, a level parsed from its fib_entry_level text, on the same
+ *     terms;
+ *  3. otherwise the market.
+ * A lower-timeframe order block or FVG refines the chosen limit only when it is on the passive side
+ * and within SWING_LTF_REFINE_ATR of it; it never replaces the cited level. A model limit that is
+ * on the wrong side, beyond the stop or out of reach is rejected rather than silently turned into a
+ * market order. R:R is checked afterwards; nothing here moves the stop or the targets.
+ */
+export function swingStructuralEntry(o: {
+  side: Side;
+  price: number;
+  stop: number;
+  dailyAtr: number;
+  modelEntry?: number | null;
+  fibEntryText?: unknown;
+  ltfLevels?: Array<number | null | undefined>;
+}): SwingEntry {
+  const { side, price, stop } = o;
+  const atr = o.dailyAtr > 0 ? o.dailyAtr : price * 0.01;
+  const reach = SWING_ENTRY_REACH_ATR * atr;
+  const fmt = (x: number) => Number(x.toFixed(5));
+  const passive = (l: number) => (side === "LONG" ? l < price && l > stop : l > price && l < stop);
+  const refine = (l: number): { entry: number; note: string } => {
+    let best: number | null = null;
+    for (const raw of o.ltfLevels ?? []) {
+      const v = Number(raw);
+      if (!Number.isFinite(v) || !passive(v) || Math.abs(v - l) > SWING_LTF_REFINE_ATR * atr) continue;
+      if (best === null || Math.abs(v - l) < Math.abs(best - l)) best = v;
+    }
+    return best === null ? { entry: fmt(l), note: "" } : { entry: fmt(best), note: ` refined to the LTF level ${fmt(best)}` };
+  };
+  const atrAway = (l: number) => (Math.abs(l - price) / atr).toFixed(2);
+
+  const model = Number(o.modelEntry);
+  const modelGiven = Number.isFinite(model) && model > 0;
+  if (modelGiven && Math.abs(model - price) > AT_MARKET_ATR * atr) {
+    if (!passive(model)) {
+      return { kind: "REJECT", reason: `Cited entry ${model} is not a ${side === "LONG" ? "buy" : "sell"} limit between the price ${price} and the stop ${stop}.` };
+    }
+    if (Math.abs(model - price) > reach) {
+      return { kind: "REJECT", reason: `Cited entry ${model} is ${atrAway(model)} daily ATRs from the price ${price} (limit ${SWING_ENTRY_REACH_ATR}); too far to rest an order.` };
+    }
+    const r = refine(model);
+    return { kind: "LIMIT", entry: r.entry, note: `limit at the cited level ${model} (${atrAway(model)} ATR away)${r.note}` };
+  }
+
+  const fib = citedLevel(o.fibEntryText, price);
+  if (fib !== null && passive(fib) && Math.abs(fib - price) <= reach && Math.abs(fib - price) > AT_MARKET_ATR * atr) {
+    const r = refine(fib);
+    return { kind: "LIMIT", entry: r.entry, note: `limit at the cited Fibonacci level ${fib} (${atrAway(fib)} ATR away)${r.note}` };
+  }
+  return { kind: "MARKET", entry: fmt(price), note: "market entry (no passive cited level within reach)" };
+}
+
 // ----------------------------------------------------------------------------------------------
 // Concentration: one live idea per symbol and per correlated group and side
 // ----------------------------------------------------------------------------------------------
