@@ -148,6 +148,21 @@ clear win over the random baseline. Caveat: `fetch-history.ts` downloads the mos
 so this out-of-sample period overlaps the 23 Dec run's. These rules were not tuned on it, but a
 pass would still need a live shadow record before going near real money.
 
+**2026-12-27: results, `pullback-confirmed` and `quiet-reversion`** ([run 52121460161](https://github.com/rainesoft/invest/actions/runs/52121460161)).
+Same seven majors, 2 years of 30m and 1h, no bars upserted, rules exactly as pre-registered above.
+
+- **Passed the gate: 0 of 140** setup × market runs (the two new rules: 0 of 28).
+- `pullback-confirmed` 30m: 77 out-of-sample trades, 43% won, +0.002R, t 0.02, PF 1.00. Break-even
+  after costs and 0.25R a trade better than random entries (−0.25R), but too few trades and no
+  edge. The spread filter removes most 30m forex bars, which is why it trades so rarely.
+- `pullback-confirmed` 1h: 163 trades, 29% won, −0.32R, t −4.8, PF 0.41. Worse than random (−0.16R).
+- `quiet-reversion`: 1 out-of-sample trade on 1h and none on 30m. The quiet-regime filters and the
+  1.5 net R:R floor (target = the mean) almost never agree, so the idea cannot be judged as written.
+
+Conclusion: neither rule has an edge, and neither goes to a live shadow. Six rule families have now
+failed on 30m/1h forex at retail costs. The one hint, `pullback-confirmed` 30m beating random by
+0.25R, must not be tuned on this data: a variant needs fresh data, i.e. months of live bars.
+
 **2026-12-23: crypto and metals, 30m to 1d** ([30m/1h run 51291846254](https://github.com/rainesoft/invest/actions/runs/51291846254), [4h/1d run 51291858100](https://github.com/rainesoft/invest/actions/runs/51291858100)).
 XAUUSD, XAGUSD, BTCUSD and ETHUSD; 30m and 1h on 2 years, 4h and 1d on 8 years (2018-12-26 to
 2026-12-23); no bars upserted, setups unchanged.
