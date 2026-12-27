@@ -15,7 +15,7 @@ import { executeOnly, executeTiersFrom, fetchSegmentStats, publishDecision, publ
 import { getContextSnapshot, LogicContext, isBullishEngulfing, isBearishRejection, computeHtfFibAlignment, calibrateProbability, computeLiquiditySweepScore, calculateInstitutionalTradingCentralLevels, calculateFibonacciProjections, FibonacciProjection, FibonacciProjectionsResult, computeQuantitativeConfidenceScore } from "../../../packages/strategy/indicators.ts";
 import { validateGlobalSignal, validateCentralBankIntervention, validateAccountStopBounds, solveAccountCompliantEntry, fetchMasterRiskSettings, ASSET_CONTRACT_SIZES } from "../../../packages/strategy/agent-risk.ts";
 import { fillMissingTargets } from "../../../packages/strategy/target-fill.ts";
-import { concentrationBlock, concentrationSymbols, fetchLiveSignals } from "../../../packages/strategy/signal-discipline.ts";
+import { concentrationBlock, concentrationSymbols, fetchLiveSignals, swingStructuralEntry } from "../../../packages/strategy/signal-discipline.ts";
 import { llmText, llmToolDecision, hasLlmKey, isLlmCreditError, EVALUATION_SYSTEM_PROMPT, type LlmTool } from "../../../packages/core/llm/index.ts";
 import { z } from "npm:zod";
 import { safeEqual } from "../../../packages/core/auth.ts";
@@ -1758,14 +1758,9 @@ serve(async (req) => {
           const dailyAtr = (snapshot as any).atr_14 || 10;
           const ltfAtr = (snapshot as any).ltf_atr_14 || (dailyAtr * 0.35);
 
+          // The model's own entry is the cited structure. An LTF order block or FVG may refine it
+          // (swingStructuralEntry, below) but never replaces it (24 Dec 2026 finding).
           let entry = evaluation.execution_parameters.suggested_entry_price || snapshot.current_price || 0;
-          
-          // If an LTF Order Block or FVG is nearby (within 3%), anchor entry directly inside the LTF zone
-          if (ltfOb && Math.abs(ltfOb - currentPrice) / currentPrice < 0.03) {
-            entry = Number(ltfOb.toFixed(5));
-          } else if (ltfFvg && Math.abs(ltfFvg - currentPrice) / currentPrice < 0.03) {
-            entry = Number(ltfFvg.toFixed(5));
-          }
 
           // Invalidation / Stop Loss: Prioritize structural LTF OB invalidation over wide daily ATR
           let aiSl: number = (evaluation.execution_parameters as any)?.suggested_stop_loss;
@@ -1827,6 +1822,21 @@ serve(async (req) => {
           }
 
           (evaluation.execution_parameters as any).suggested_stop_loss = sl;
+
+          // === STRUCTURAL ENTRY (packages/strategy/signal-discipline.ts) ===
+          // A cited limit level within 2 daily ATRs is kept as the entry through every step below
+          // (limit clamping, Trading Central levels). One on the wrong side or out of reach rejects
+          // the plan instead of becoming a market order with a collapsed R:R.
+          const swingEntry = swingStructuralEntry({
+            side: dbSide,
+            price: currentPrice,
+            stop: sl,
+            dailyAtr,
+            modelEntry: evaluation.execution_parameters.suggested_entry_price,
+            fibEntryText: evaluation.swing_rationale?.fib_entry_level,
+            ltfLevels: [ltfOb, ltfFvg],
+          });
+          console.log(`[${symbol as string}] [Structural Entry] ${swingEntry.kind === "REJECT" ? `REJECT: ${swingEntry.reason}` : `${swingEntry.kind} ${swingEntry.entry}: ${swingEntry.note}`}`);
           let tp1 = evaluation.execution_parameters.take_profit_1;
           let tp2 = evaluation.execution_parameters.take_profit_2;
           let tp3 = evaluation.execution_parameters.take_profit_3;
@@ -1925,7 +1935,12 @@ serve(async (req) => {
           const isStrongMomentum = Boolean(snapshot.adx_14 && snapshot.adx_14 >= 25);
           const limitAtrMultiplier = isStrongMomentum ? 0.08 : 0.15;
 
-          if (intradayHasOpposingRejection) {
+          if (swingEntry.kind === "LIMIT") {
+            entry = swingEntry.entry;
+            order_type = isLong ? "BUY LIMIT" : "SELL LIMIT";
+            evaluation.execution_parameters.suggested_entry_price = entry;
+            safeRationale += ` [Structural Entry: ${swingEntry.note}]`;
+          } else if (intradayHasOpposingRejection) {
             console.log(`[${symbol as string}] [Cross-Agent Confluence] Intraday agent rejected ${symbol as string} (${intradayRejectionDetail}). Converting to pullback LIMIT order entry.`);
             const maxLimitOffset = (dailyAtr && dailyAtr > 0) ? (dailyAtr * limitAtrMultiplier) : (currentPrice * 0.002);
             const deepFib = nearestFibs.find(f => isLong ? f.price < currentPrice : f.price > currentPrice);
@@ -2038,6 +2053,11 @@ serve(async (req) => {
             rejections.push({ symbol: symbol as string, reason: msg, layer, proposal });
           };
 
+          if (swingEntry.kind === "REJECT") {
+            await rejectPlan(swingEntry.reason, "Execution Desk");
+            return;
+          }
+
           // The stop is structural and the entry is the model's; neither is moved to fit the cap.
           // Position size adapts to the stop; when even the 0.01 lot minimum risks too much the
           // setup is rejected. S-Tier setups (>= 90) go on to the final stop-bound check below,
@@ -2123,11 +2143,19 @@ serve(async (req) => {
           order_type = tcLevels.order_type;
           tp1 = tcLevels.tp1;
           tp2 = tcLevels.tp2;
+          if (swingEntry.kind === "LIMIT") {
+            // Trading Central only keeps a limit within 1 ATR (agent-day's reach); swing keeps the
+            // cited level up to 2 daily ATRs.
+            entry = swingEntry.entry;
+            order_type = isLong ? "BUY LIMIT" : "SELL LIMIT";
+          }
           evaluation.execution_parameters.suggested_entry_price = entry;
           evaluation.execution_parameters.suggested_stop_loss = sl;
           evaluation.execution_parameters.take_profit_1 = tp1;
           evaluation.execution_parameters.take_profit_2 = tp2;
-          safeRationale += ` [Trading Central Adaptive Levels: Entry @ $${entry} (${order_type}), TP1 @ $${tp1}, TP2 @ $${tp2} (R:R 1:${tcLevels.current_rr_tp2})]`;
+          const tcRisk = Math.abs(entry - sl);
+          const tcRr = tcRisk > 0 && tp2 ? Number((Math.abs(tp2 - entry) / tcRisk).toFixed(2)) : tcLevels.current_rr_tp2;
+          safeRationale += ` [Trading Central Adaptive Levels: Entry @ $${entry} (${order_type}), TP1 @ $${tp1}, TP2 @ $${tp2} (R:R 1:${tcRr})]`;
 
           // === MANDATORY DYNAMIC ATR STOP FLOOR (1.25x Daily ATR) ===
           // On Daily Swing trades, guarantee that |entry - sl| >= 1.25x Daily ATR (or min 30 pips on Forex)
